@@ -30,6 +30,20 @@ sys.stdout.write(open(f).read())
 '''
 
 
+
+def procs_running(cmdline, under):
+    """Pids of live processes whose /proc cmdline is exactly cmdline (NUL separated) and whose
+    working directory is under the given directory (this test's own, not another run's)."""
+    found = []
+    for p in Path("/proc").glob("[0-9]*"):
+        try:
+            if ((p / "cmdline").read_bytes() == cmdline and (p / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+                    and os.path.realpath(p / "cwd").startswith(os.path.realpath(under))):
+                found.append(int(p.name))
+        except (OSError, IndexError):
+            pass
+    return found
+
 class GateTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -385,25 +399,47 @@ class GateTest(unittest.TestCase):
         r = self.cli("gate", "--run", "r", "--lane", "a", "--head", h, "--gates", "verify", "--wait", "10")
         self.assertEqual(r["state"], "pass")
         self.assertIsNone(other.poll(), "an unrelated session is never killed")
-        self.assertEqual(sorted(p.name for p in gates.glob("*.pid")), [], "finished checks leave no pid file")
+        self.assertFalse((gates / "verify-0123456789ab.pid").exists(), "the older head's pid file is forgotten")
 
     def test_local_gate_works_without_procps(self):
         fake = Path(self.tmp.name) / "bin"
         fake.mkdir()
         for d in os.environ["PATH"].split(os.pathsep):
             for f in Path(d).glob("*") if Path(d).is_dir() else []:
-                if f.name not in ("pkill", "pgrep") and not (fake / f.name).exists():
+                if f.name not in ("pkill", "pgrep", "ps") and not (fake / f.name).exists():
                     (fake / f.name).symlink_to(f)
         self.env["PATH"] = str(fake)
-        self.project({"gates": [{"kind": "local", "name": "verify", "run": "if test -f slow; then sleep 30; fi; true"}]})
+        self.project({"gates": [{"kind": "local", "name": "verify",
+                                 "run": "echo start >> ../log; if test -f slow; then sleep 31; fi; true"}]})
+        self.addCleanup(lambda: [os.kill(p, 9) for p in procs_running(b"sleep\x0031\x00", self.tmp.name)])
         wt = self.cli("worktree", "--run", "r", "--lane", "a")["worktree"]
         ha = self.commit_in(wt, "slow", "", "slow head")
-        self.assertEqual(self.cli("gate", "--run", "r", "--lane", "a", "--head", ha, "--gates", "verify", "--wait", "0")["state"], "pending")
+        for _ in range(2):
+            self.assertEqual(self.cli("gate", "--run", "r", "--lane", "a", "--head", ha, "--gates", "verify", "--wait", "0")["state"], "pending")
+            time.sleep(0.3)
+        log = Path(self.prof["worktrees"]) / "log"
+        self.assertEqual(log.read_text(), "start\n", "a poll does not start a second copy")
         self.git("rm", "-q", "slow", cwd=wt)
         self.git("commit", "-q", "-m", "fast head", cwd=wt)
         hb = self.git("rev-parse", "HEAD", cwd=wt)
         r = self.cli("gate", "--run", "r", "--lane", "a", "--head", hb, "--gates", "verify", "--wait", "10")
         self.assertEqual(r["state"], "pass", "one JSON answer, no traceback")
+        self.assertEqual(procs_running(b"sleep\x0031\x00", self.tmp.name), [], "the slow head's command, under timeout, was stopped")
+
+    def test_a_finished_checks_background_leftovers_are_stopped(self):
+        self.project({"gates": [{"kind": "local", "name": "verify", "run": "(sleep 29; echo late >> ../late) & true"}]})
+        self.addCleanup(lambda: [os.kill(p, 9) for p in procs_running(b"sleep\x0029\x00", self.tmp.name)])
+        wt = self.cli("worktree", "--run", "r", "--lane", "a")["worktree"]
+        ha = self.commit_in(wt, "f", "1", "first")
+        self.assertEqual(self.cli("gate", "--run", "r", "--lane", "a", "--head", ha, "--gates", "verify", "--wait", "10")["state"], "pass")
+        hb = self.commit_in(wt, "f", "2", "second")
+        self.cli("gate", "--run", "r", "--lane", "a", "--head", hb, "--gates", "verify", "--wait", "10")
+        gates = Path(self.prof["state"]) / "r" / "lanes" / "a" / "gates"
+        sid = json.loads((gates / f"verify-{hb[:12]}.pid").read_text())["pid"]
+        self.cli("gate", "--run", "r", "--lane", "a", "--head", self.commit_in(wt, "f", "3", "third"), "--gates", "verify", "--wait", "10")
+        # The first two heads' background sleeps were stopped when the next head started.
+        self.assertEqual(len(procs_running(b"sleep\x0029\x00", self.tmp.name)), 1, "only the newest head's leftover still runs")
+        self.assertIsNotNone(sid)
 
     def test_local_gates_of_a_lane_run_one_at_a_time(self):
         self.project({"gates": [{"kind": "local", "name": "unit", "run": "echo built > out.tmp; sleep 1; cat out.tmp"},
