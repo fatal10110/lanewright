@@ -43,6 +43,11 @@ function world(cap, scen) {
     if (sc.implNoChange) { post(slug, 'review', 'no_change', { summary: 'already fixed' }); return { status: 'no_change', summary: 'x' } }
     const resume = /RESUME:/.test(prompt)
     sc.prompts = (sc.prompts || []).concat(prompt)
+    // Implements for a long time: the first push comes only after this many watcher timeouts.
+    while (sc.slowWatches && (scen.$watches || 0) < sc.slowWatches) {
+      if (lane(slug).impl.some(m => m.kind === 'final')) return { status: lane(slug).impl.find(m => m.kind === 'final').data.reason, summary: 'told to stop' }
+      await tick(1)
+    }
     if (sc.checkpoints) {
       // Checkpoint once before the first push, once right after it, then serve the rounds.
       sc.n = (sc.n || 0) + 1
@@ -107,10 +112,16 @@ function world(cap, scen) {
     const [kind, rest] = label.split(':')
     const slug = (rest || '').split('#')[0]
     if (kind === 'status') return { lines: scen.$status || [] }
+    if (kind === 'drain') {
+      lane(slug).impl = lane(slug).impl.filter(m => m.kind !== 'final')
+      lane(slug).review = lane(slug).review.filter(m => m.kind !== 'no_change' && m.kind !== 'blocked')
+      return { lines: [] }
+    }
     if (kind === 'brief' && scen.$stopBrief) return 'STOP'
     if (kind === 'impl') return fakeImpl(slug, prompt)
     if (kind === 'review') return fakeReviewer(slug, prompt)
     if (kind === 'watch') {
+      scen.$watches = (scen.$watches || 0) + 1
       if (scen.$stop) return { messages: [], timeout: false, stop: true }
       if (/ drain /.test(prompt)) lane(slug).review = lane(slug).review.filter(m => m.kind !== 'no_change' && m.kind !== 'blocked')
       for (let i = 0; i < 20 && !lane(slug).review.length; i++) await tick()
@@ -118,7 +129,8 @@ function world(cap, scen) {
       return { messages: msgs, timeout: msgs.length === 0 }
     }
     if (kind === 'final') {
-      const m = prompt.match(/--kind final --data '(.*?)'/)
+      assert.ok(/--kind final --once --data/.test(prompt), 'the engine never sends a second final behind the reviewer')
+      const m = prompt.match(/--kind final --once --data '(.*?)'/)
       post(slug, 'impl', 'final', JSON.parse(m[1]))
       return 'ok'
     }
@@ -130,14 +142,14 @@ function world(cap, scen) {
       return evs ? { events: evs, stop: false } : { events: [], stop: true }
     }
     if (kind === 'merge') return { status: 'merged', answered: !/lane "nope"/.test(prompt), notes: '' }
-    if (kind === 'deliver') return 'ok'
+    if (kind === 'deliver') { (scen.$delivered ||= []).push(prompt); return 'ok' }
     return 'answer for ' + label
   }
   const models = []
   const takes = []
   async function agent(prompt, opts = {}) {
     models.push([opts.label || '', opts.model || null, opts.effort || null])
-    if (opts.agentType && scen.$missingTypes && /^(lanewright:)?lw-/.test(opts.agentType)) {
+    if (opts.agentType && ((scen.$missingTypes && /^(lanewright:)?lw-/.test(opts.agentType)) || (scen.$missing || []).includes(opts.agentType))) {
       refused.push(opts.agentType)
       throw new Error(`agent({agentType}): agent type '${opts.agentType}' not found. Available agents: claude`)
     }
@@ -466,6 +478,59 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.equal(t['runner:a/impl'], 'lanewright:lw-runner')
   assert.equal(t['researcher:a/impl'], null)
   assert.equal(w.models.find(([l]) => l === 'java-lookup:a/impl')[1], 'cheap')
+}
+
+// 18. Retrying an unresolved lane: the stale final of the earlier run is drained before any agent
+//     starts, and the lane resumes at stage fix with a fresh round budget.
+{
+  const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('u', 'A')] }] }
+  const r1 = await run({ run: 'sim', track: 'A', plan: one, maxRounds: 2, brief: false }, { u: { reviewRounds: 9 } })
+  assert.equal(r1.res[0].status, 'unresolved')
+  assert.ok(r1.w.rev.u.prompts[0].includes('--set status=unresolved --set stage=fix'), 'the round limit leaves a stage a retry can act on')
+  const sc = { u: { reviewRounds: 1 }, $status: ['u|unresolved|fix|100|2'] }
+  const w = world(2, sc)
+  w.preload('u', 'impl', 'final')
+  w.preload('u', 'impl', 'final')
+  const AF = Object.getPrototypeOf(async function () {}).constructor
+  const res = await new AF('args', 'agent', 'parallel', 'log', 'phase', SRC)({ run: 'sim', track: 'A', plan: one, retry: ['u'], profile: PROFILE }, w.agent, w.parallel, () => {}, () => {})
+  assert.equal(res[0].status, 'merged', JSON.stringify(res[0]))
+  assert.ok(w.labels.indexOf('drain:u') >= 0 && w.labels.indexOf('drain:u') < w.labels.indexOf('impl:u'), 'drained before the agents start')
+}
+
+// 19. Before the first push the implementation agent is working: no stall until maxImplMin,
+//     even after many watcher timeouts.
+{
+  const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('a', 'A')] }] }
+  const ok = await run({ run: 'sim', track: 'A', plan: one, brief: false, maxIdleMin: 60 }, { a: { slowWatches: 8 } })
+  assert.equal(ok.res[0].status, 'merged', 'eight watcher timeouts (76 min) under maxIdleMin 60 are not a stall')
+  const stall = await run({ run: 'sim', track: 'A', plan: one, brief: false, maxImplMin: 100 }, { a: { slowWatches: 50 } })
+  assert.equal(stall.res[0].status, 'stalled', 'maxImplMin still bounds it')
+}
+
+// 20. A helper whose agent type is missing runs on the default subagent; every request is answered.
+{
+  const profile = { helpers: { lookup: { describe: 'x', agentType: 'java-lookup' } } }
+  const scen = { $missing: ['java-lookup'], $take: [[{ id: 'h1', type: 'lookup', from: 'a/impl' }]] }
+  const { res, w } = await run({ run: 'sim', role: 'helper', plan: { tracks: ['A'], waves: [] }, profile }, scen)
+  assert.equal(res.served.length, 1)
+  assert.ok(w.refused.includes('java-lookup'))
+  assert.ok(scen.$delivered.some(d => d.includes('answer for lookup:a/impl')), 'answered by the default subagent')
+}
+
+// 21. Lane placeholders are filled in every profile text, and every {slug} of a branch template.
+{
+  const profile = {
+    branch: 'lanes/{slug}/{slug}',
+    commitTrailer: 'Lane: {{slug}}', prFooter: 'from {{branch}}',
+    text: { pr: 'Title "{{slug}}: …".', implOverrides: '- worklog {{lane_dir}}', reviewOverrides: '- review in {{review_worktree}}', stopTools: 'tool in {{worktree}} stops.' },
+  }
+  const one = { tracks: ['A'], env: '- env for {{slug}}', exclusions: 'nothing of {{slug}}', waves: [{ name: '1', lanes: [lane('a', 'A')] }] }
+  const sa = {}
+  const { w } = await run({ run: 'sim', track: 'A', plan: one, profile, brief: false }, { a: sa })
+  for (const pr of [sa.prompts[0], w.rev.a.prompts[0]]) assert.ok(!/\{\{\w+\}\}/.test(pr), 'no placeholder left: ' + (pr.match(/\{\{\w+\}\}/) || [])[0])
+  assert.ok(sa.prompts[0].includes('Your commit trailer: Lane: a') && sa.prompts[0].includes('from lanes/a/a'))
+  assert.ok(sa.prompts[0].includes('Title "a: …".') && sa.prompts[0].includes('env for a') && sa.prompts[0].includes('nothing of a'))
+  assert.ok(sa.prompts[0].includes('--branch lanes/a/a'), 'every {slug} of the template')
 }
 
 console.log('lanes_sim: all scenarios passed')

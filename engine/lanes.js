@@ -61,6 +61,8 @@ const REVIEW_CI_FIXES = A.reviewCiFixes !== false
 const WAIT_CALLS = A.waitCalls || 6
 const TAKE_CALLS = A.takeCalls || 6
 const MAX_IDLE_MIN = A.maxIdleMin || 240
+// Before the first push the implementation agent is working, not idle: it gets its own budget.
+const MAX_IMPL_MIN = A.maxImplMin || 720
 const RESTARTS = A.restarts === undefined ? 2 : A.restarts
 // A lane brief (a cheap scout gathers the lane's issues, references, code anchors and commands)
 // before the implementation agent starts, so the expensive agent does not explore with dozens of lookups.
@@ -92,7 +94,7 @@ const MB = `python3 ${TOOL} --state ${STATE}`
 const LANE_DIR = slug => `${RUNDIR}/lanes/${slug}`
 const ALL_LANES = (PLAN.waves || []).flatMap(w => w.lanes || [])
 const LANE_BY = Object.fromEntries(ALL_LANES.map(l => [l.slug, l]))
-const BRANCH = L => L.branch || (P.branch || 'wf/{slug}').replace('{slug}', L.slug)
+const BRANCH = L => L.branch || (P.branch || 'wf/{slug}').split('{slug}').join(L.slug)
 const LWT = L => `${WT}/wf-${L.slug}`
 const sq = obj => JSON.stringify(obj).replace(/'/g, '\\u0027')
 
@@ -117,7 +119,7 @@ function laneText(L) {
 const SKILL_DIR = (P.skills || {}).dir || ''
 const skill = key => (P.skills || {})[key]
 const skillRef = (name, overrides) => `the project skill \`${name}\` (Read ${SKILL_DIR}/${name}/SKILL.md with the Read tool and follow it${overrides ? ', with the LANE OVERRIDES below' : ''}; paths it names resolve from ${SKILL_DIR}/${name}/)`
-const commitTrailer = model => fill(((P.commitTrailers || {})[model || ''] || P.commitTrailer || ''))
+const commitTrailer = (model, L) => fill(((P.commitTrailers || {})[model || ''] || P.commitTrailer || ''), L)
 const issuesText = L => [].concat((L.issues || []).map(i => '#' + i), (L.tasks || []).length ? [`${L.tasks.length} task(s)`] : []).join(', ')
 const tasksBlock = L => (L.tasks || []).length ? `\nTASKS (this lane's work items; each is part of the PR):\n${L.tasks.map((t, i) => `${i + 1}. ${t}`).join('\n')}\n` : ''
 
@@ -152,20 +154,20 @@ ${fill(T.env, L)}
 - Waiting: never use sleep loops; wait only through the ${MB} commands named in your instructions, each in one Bash call with timeout 600000.
 - Follow-up issues: dedupe with \`gh api -X GET search/issues -f q='repo:${GH_REPO} is:issue <terms>' --jq '.items[]|{number,title,state}'\` and amend a matching issue instead of duplicating.
 - Where an issue offers several options, choose the one the project's rules or references settle, else the conservative one, and record it in a "Decisions" section of the PR body.
-- PRs: one "Closes #n" line per fully resolved issue, "Part of #n" for a partial one.${T.pr ? ' ' + fill(T.pr) : ''}
-${commitTrailer() ? `- Commit messages end with a blank line then the trailer your lane instructions name.\n` : ''}${P.prFooter ? `- PR bodies end with: ${fill(P.prFooter)}\n` : ''}- Put new tests in new or small test files to avoid conflicts between lanes.
-${PLAN.exclusions ? '- Never touch (other sessions / owner decisions): ' + PLAN.exclusions + '\n' : ''}${PLAN.env ? PLAN.env + '\n' : ''}- Other lanes run concurrently or later; stay within your lane and do not implement what other lanes own: ${ALL_LANES.map(l => l.slug + '=' + (l.issues || []).concat(l.tasks && l.tasks.length ? ['tasks'] : []).join('/')).join('; ')}.
+- PRs: one "Closes #n" line per fully resolved issue, "Part of #n" for a partial one.${T.pr ? ' ' + fill(T.pr, L) : ''}
+${commitTrailer('', L) ? `- Commit messages end with a blank line then the trailer your lane instructions name.\n` : ''}${P.prFooter ? `- PR bodies end with: ${fill(P.prFooter, L)}\n` : ''}- Put new tests in new or small test files to avoid conflicts between lanes.
+${PLAN.exclusions ? '- Never touch (other sessions / owner decisions): ' + fill(PLAN.exclusions, L) + '\n' : ''}${PLAN.env ? fill(PLAN.env, L) + '\n' : ''}- Other lanes run concurrently or later; stay within your lane and do not implement what other lanes own: ${ALL_LANES.map(l => l.slug + '=' + (l.issues || []).concat(l.tasks && l.tasks.length ? ['tasks'] : []).join('/')).join('; ')}.
 `
-const STOP_TOOLS = T.stopTools ? ` ${fill(T.stopTools)}` : ''
+const STOP_TOOLS = L => (T.stopTools ? ` ${fill(T.stopTools, L)}` : '')
 // The skills are written for a person at the terminal; in a lane run nobody answers questions.
 const NO_USER = `- No user is watching: never stop to ask or to show something first. Where a skill says to ask, decide by the project's rules and references, record the decision in the PR's "Decisions" section, and go on; where the decision is genuinely the owner's, comment the question on the issue and send blocked.
 - Branches and worktrees come from the worktree command below, never from git checkout or a skill's own branch step.`
-const IMPL_OVERRIDES = `LANE OVERRIDES for the skills (they win over the skill text):
-${NO_USER}${T.implOverrides ? '\n' + fill(T.implOverrides) : ''}`
-const REVIEW_OVERRIDES = `LANE OVERRIDES for the review skill (they win over the skill text):
+const IMPL_OVERRIDES = L => `LANE OVERRIDES for the skills (they win over the skill text):
+${NO_USER}${T.implOverrides ? '\n' + fill(T.implOverrides, L) : ''}`
+const REVIEW_OVERRIDES = L => `LANE OVERRIDES for the review skill (they win over the skill text):
 - Review in the review worktree below, not with gh pr checkout; verify as CHECKS says.
 - Do not show the user anything first: post the review directly (event COMMENT, verdict on the first line of the body), then write the round file below.
-- A lane with several issues or tasks was approved in the plan: one PR for them is not a finding; check every issue's and task's acceptance.${T.reviewOverrides ? '\n' + fill(T.reviewOverrides) : ''}`
+- A lane with several issues or tasks was approved in the plan: one PR for them is not a finding; check every issue's and task's acceptance.${T.reviewOverrides ? '\n' + fill(T.reviewOverrides, L) : ''}`
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -251,7 +253,7 @@ PHASE 1 — implement. ${impl ? `Load and follow ${skillRef(impl, true)}: ` : ''
 ${(L.deps || []).length ? `- This lane builds on lane(s) ${L.deps.join(', ')}, already merged to origin/${BASE}: read their merged PRs and reuse what they added.` : ''}
 - An issue already fixed on ${BASE} or stale: no code for it; comment with evidence (${BASE} SHA, file:line, merging PR), close it, leave it out of "Closes".
 - Keep ${D}/worklog.md current: decisions and why, evidence paths, what each round changed, open questions. A replacement agent resumes from it if you stop.
-- STOP: once the run is stopping, every ${MB} call prints "stop": true.${STOP_TOOLS} When you see it: update the worklog (where you are, what is left), push nothing, and return status stopped. Never spend a call of its own checking for it.
+- STOP: once the run is stopping, every ${MB} call prints "stop": true.${STOP_TOOLS(L)} When you see it: update the worklog (where you are, what is left), push nothing, and return status stopped. Never spend a call of its own checking for it.
 
 MAILBOX (each command in its own Bash call, timeout 600000):
 - To the review agent: ${MB} send --run ${RUN} --lane ${L.slug} --box review --kind <kind> --data '<json object>' [--set key=value ...]
@@ -267,9 +269,9 @@ MAILBOX (each command in its own Bash call, timeout 600000):
 - If recv times out for ${MAX_IDLE_MIN} consecutive minutes (since the last message you received), update the worklog and return status idle_exit.
 ${checkpointRules}
 - Skills: Read each SKILL.md once per agent and keep what you need in your notes; never re-read or \`cat\` it again.
-${IMPL_OVERRIDES}
+${IMPL_OVERRIDES(L)}
 ${HELPERS(L.slug, 'impl')}
-${ENV(L)}${commitTrailer(L.implModel || M.impl) ? `- Your commit trailer: ${commitTrailer(L.implModel || M.impl)}\n` : ''}
+${ENV(L)}${commitTrailer(L.implModel || M.impl, L) ? `- Your commit trailer: ${commitTrailer(L.implModel || M.impl, L)}\n` : ''}
 ${resume ? '\nRESUME: ' + resume : ''}
 Return: status, pr_number, closes, summary (what changed, key files, decisions), followups_filed.`
 }
@@ -294,7 +296,7 @@ ${fill(T.brief, L) || `3. Code anchors (worktree-relative, with line numbers): t
 4. Blockers: an open dependency, an owner decision the issue says is still needed: list it first, under BLOCKER, with evidence.
 5. Commands: the scoped test commands and the local gate (CHECKS).`}
 Write the brief as markdown, at most 250 lines: sections BLOCKER (only if any), Issues and tasks (requirements, acceptance, decisions already made in comments), References, Code anchors, Tests and commands, Open questions. Paths with line numbers; short excerpts (at most 15 lines) only where the exact text matters. Save it with one Bash call: cat > ${D}/brief.md <<'EOF_BRIEF' ... EOF_BRIEF (mkdir -p ${D} first). Your final message is the brief itself, verbatim.
-STOP: once the run is stopping (or draining), ${MB} calls print "stop": true.${STOP_TOOLS} When you see it, do nothing more and make your final message exactly STOP.
+STOP: once the run is stopping (or draining), ${MB} calls print "stop": true.${STOP_TOOLS(L)} When you see it, do nothing more and make your final message exactly STOP.
 ${ENV(L)}`
 }
 
@@ -319,7 +321,7 @@ LOOP:
 1. Round 1 (the first ready): ${reviewer ? `load ${skillRef(reviewer, true)} and follow it end to end: ` : ''}check the acceptance of every issue the PR closes or is part of and every lane task, run CHECKS in the review worktree, review correctness, tests and the project's rules; post one GitHub review with inline comments; decide the verdict. Action required = every blocker and must-fix, and every other item you did not mark "(optional)".${T.review ? '\n' + fill(T.review, L) : ''}
 2. Every round N: write ${D}/reviews/r<N>.md (verdict, the reviewed head, the numbered action list '[severity] path:line — what to do' or "none", and for N > 1 the status of each earlier item), then ${MB} state --run ${RUN} --lane ${L.slug} --set round=<N> .
    - Action required and N < ${roundLimit}: send review {"round":N,"file":"${D}/reviews/r<N>.md"} --set stage=fix, then wait.
-   - Action required and N >= ${roundLimit}: send final {"reason":"unresolved"} --set status=unresolved and return status unresolved.
+   - Action required and N >= ${roundLimit}: send final {"reason":"unresolved"} --set status=unresolved --set stage=fix and return status unresolved (a retry resumes at stage fix with this round's file).
    - Clean: go to step 4.
 3. On ready (round N+1), by reason:
    - review-fix${REVIEW_CI_FIXES ? ', ci-fix' : ''}, or conflict with "semantic": true: a DELTA re-review. Diff your last reviewed head to the new head in the review worktree; verify each earlier item is fixed; run CHECKS for what the delta touches; review the delta in full and other code only where the delta reaches. Read the author's thread replies; do not re-raise a finding rebutted with concrete evidence unless you can show the rebuttal wrong with better evidence, and do not add nits you could have raised earlier unless they are real defects. Post the re-review on GitHub, then step 2.
@@ -333,7 +335,7 @@ LOOP:
    - retry: ask again; after 6 merge requests in total, send final {"reason":"failed"} --set status=failed and return status failed.
 - If recv times out for ${MAX_IDLE_MIN} consecutive minutes (since the last message you received): send final {"reason":"stalled"} --set status=stalled; return status stalled.
 - recv or answer-wait printing "stop": true: return status stopped (no final message).
-${REVIEW_OVERRIDES}
+${REVIEW_OVERRIDES(L)}
 ${HELPERS(L.slug, 'review')}
 ${ENV(L)}
 ${resume ? '\nRESUME: ' + resume : ''}
@@ -345,7 +347,7 @@ function reviewerResume(L, why) {
   return `${why} You have no memory of earlier rounds: rebuild it once. First run ${MB} state --run ${RUN} --lane ${L.slug} ; the state it prints (stage, pr, round) is authoritative. Read every review in ${D}/reviews/ and the PR (gh api repos/${GH_REPO}/pulls/<n>, gh api repos/${GH_REPO}/pulls/<n>/reviews, and its review threads). Your next round number is the highest r<N>.md number + 1, and the last reviewed head is the one in the newest review file. Then by stage:
 - review (or impl with a PR open): a ready message may already be consumed. If the PR head differs from your last reviewed head (or there is no review yet), review it now (round 1 in full if there is none, otherwise a delta re-review); else wait.
 - fix, ci-fix or conflict: wait for the implementation agent's ready.
-- merge: check the PR first. MERGED: send final {"reason":"merged","merge_sha":"<sha>"} --set status=merged and return status merged. Otherwise look for an earlier merge request of this lane still pending (ls ${RUNDIR}/requests/taken/ | rg '^${L.slug}-review-' , newest first, with no matching ${RUNDIR}/answers/<id>.md): if one exists, keep waiting on it with answer-wait; else ask for the merge again.`
+- merge: check the PR first. MERGED: send final {"reason":"merged","merge_sha":"<sha>"} --set status=merged and return status merged. Otherwise look for an earlier merge request of this lane still pending (ls -t ${RUNDIR}/requests/new/ ${RUNDIR}/requests/taken/ | rg '^${L.slug}-review-' , newest first, with no matching ${RUNDIR}/answers/<id>.md: queued or being served): if one exists, keep waiting on it with answer-wait; else ask for the merge again.`
 }
 
 // ---------------------------------------------------------------------------
@@ -361,7 +363,12 @@ Return the last output: messages (seq, kind, and data re-encoded as a JSON strin
 
 function deliverFinalPrompt(L, data) {
   return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
-${MB} send --run ${RUN} --lane ${L.slug} --box impl --kind final --data '${sq(data)}' --set status=${data.reason}`
+${MB} send --run ${RUN} --lane ${L.slug} --box impl --kind final --once --data '${sq(data)}' --set status=${data.reason}`
+}
+
+function retryDrainPrompt(L) {
+  return `Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
+${MB} drain --run ${RUN} --lane ${L.slug} --box impl --kinds final ; ${MB} drain --run ${RUN} --lane ${L.slug} --box review --kinds no_change,blocked`
 }
 
 function statusPrompt() {
@@ -506,6 +513,8 @@ async function lifecycle(L, prev, retried) {
     await agentAs('coord', deliverFinalPrompt(L, data), { label: `final:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low' })
   }
 
+  // A retried lane may still hold the final messages of its earlier run: drop them first.
+  if (retried) await agentAs('coord', retryDrainPrompt(L), { label: `drain:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
   if (BRIEF && !resuming) {
     const b = await agentAs('brief', briefPrompt(L), { label: `brief:${slug}`, phase: 'Implement', model: M.brief })
     if (typeof b === 'string' && b.trim() === 'STOP') { STOPPING = true; return { slug, status: 'stopped', history } }
@@ -577,7 +586,7 @@ async function lifecycle(L, prev, retried) {
     }
     watchFails = 0
     idleMin += WAIT_CALLS * 9.5
-    if (idleMin > MAX_IDLE_MIN) {
+    if (idleMin > MAX_IMPL_MIN) {
       await sendFinal({ reason: 'stalled' })
       await live.impl
       return { slug, status: 'stalled', history, impl: done.impl }
@@ -757,7 +766,13 @@ async function helperMain() {
     const model = h.model || (h.role ? M[h.role] : null)
     if (model) opts.model = model
     if (h.effort) opts.effort = h.effort
-    if (h.agentType) return agent(helperPrompt(ev), Object.assign(opts, { agentType: h.agentType }))
+    if (h.agentType) {
+      return agent(helperPrompt(ev), Object.assign({}, opts, { agentType: h.agentType })).catch(e => {
+        if (!/agent type .* not found/i.test(String(e))) throw e
+        log(`helper agent type ${h.agentType} is not in this session's registry; ${ev.type} runs on the default subagent`)
+        return agent(helperPrompt(ev), opts)
+      })
+    }
     if (h.role && AT[h.role]) return agentAs(h.role, helperPrompt(ev), opts)
     return agent(helperPrompt(ev), opts)
   }
@@ -775,7 +790,7 @@ async function helperMain() {
         }
       }
       served.push(`${ev.type} ${ev.from}`)
-      pending.push(helperRun(ev).then(ans =>
+      pending.push(helperRun(ev).catch(e => { log(`helper ${ev.type} for ${ev.from} failed: ${String(e).slice(0, 200)}`); return null }).then(ans =>
         deliver(ev.id, ans ? String(ans) : `ERROR: the ${ev.type} helper failed. Research inline.`)))
     }
   })

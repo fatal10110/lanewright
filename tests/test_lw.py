@@ -383,6 +383,77 @@ class LwTest(unittest.TestCase):
                 if isinstance(v, str):
                     self.assertFalse(v.startswith("@"), f"{prof_file}: text.{k} was not inlined")
 
+    # ---- review fixes ----------------------------------------------------------
+
+    def test_send_once_skips_a_duplicate(self):
+        self.run_cli("send", "--run", "r", "--lane", "a", "--box", "impl", "--kind", "review")
+        self.run_cli("send", "--run", "r", "--lane", "a", "--box", "impl", "--kind", "final", "--data", '{"reason": "unresolved"}')
+        r = self.run_cli("send", "--run", "r", "--lane", "a", "--box", "impl", "--kind", "final", "--once",
+                         "--data", '{"reason": "unresolved"}', "--set", "status=unresolved")
+        self.assertTrue(r["skipped"])
+        self.assertEqual(self.run_cli("state", "--run", "r", "--lane", "a")["status"], "unresolved", "--set still applies")
+        got = self.run_cli("recv", "--run", "r", "--lane", "a", "--box", "impl")
+        self.assertEqual([m["kind"] for m in got["messages"]], ["review", "final"])
+        r = self.run_cli("send", "--run", "r", "--lane", "a", "--box", "impl", "--kind", "ci", "--once")
+        self.assertEqual(r["seq"], 3, "another kind goes through")
+
+    def test_resume_clears_stop_and_drain(self):
+        self.run_cli("stop", "--run", "r", "--drain")
+        self.run_cli("stop", "--run", "r")
+        self.assertEqual(sorted(self.run_cli("resume", "--run", "r")["cleared"]), ["DRAIN", "STOP"])
+        self.assertTrue(self.run_cli("recv", "--run", "r", "--lane", "a", "--box", "impl", "--wait", "0")["timeout"])
+
+    def test_validate_refuses_wave_cycles_and_self_deps(self):
+        plan = {"tracks": ["A"], "waves": [{"lanes": [
+            {"slug": "a", "track": "A", "issues": [1], "deps": ["b"]},
+            {"slug": "b", "track": "A", "issues": [2], "deps": ["a"]},
+            {"slug": "c", "track": "A", "issues": [3], "deps": ["c"]}]}]}
+        p = Path(self.tmp.name) / "plan.json"
+        p.write_text(json.dumps(plan))
+        errs = self.run_cli("validate", str(p), check=False)["errors"]
+        self.assertIn("c: depends on itself", errs)
+        self.assertTrue(any(e.startswith("dependency cycle: a -> b -> a") or e.startswith("dependency cycle: b -> a -> b") for e in errs), errs)
+
+    def test_worktree_setup_failure_is_recorded_and_rerun(self):
+        proj = self.make_project()
+        (proj / ".lanewright" / "profile.json").write_text(json.dumps({
+            "repo": "acme/widgets", "worktreeSetup": "test -f ../ok || sleep 5; echo done >> setup.log"}))
+        prof = self.run_cli("profile", "--write", cwd=proj)
+        self.env.update(LW_STATE=prof["state"], LW_SETUP_TIMEOUT="0.5")
+        wt = self.run_cli("worktree", "--run", "r", "--lane", "a")
+        self.assertEqual((wt["setup"]["ok"], wt["setup"]["timeout"]), (False, True))
+        st = self.run_cli("state", "--run", "r", "--lane", "a")
+        self.assertEqual((st["stage"], st["setup_ok"]), ("impl", False), "the lane is recorded before the setup runs")
+        (Path(prof["worktrees"]) / "ok").write_text("")
+        again = self.run_cli("worktree", "--run", "r", "--lane", "a")
+        self.assertEqual((again["created"], again["setup"]["ok"]), (False, True), "a failed setup reruns")
+        self.assertNotIn("setup", self.run_cli("worktree", "--run", "r", "--lane", "a"), "a good setup does not")
+
+    def test_ci_wait_reads_every_page_and_commit_statuses(self):
+        fake = Path(self.tmp.name) / "fakegh"
+        fake.mkdir()
+        gh = Path(self.tmp.name) / "gh"
+        gh.write_text("#!/usr/bin/env python3\nimport os,sys\np=sys.argv[2].replace('/','_').replace('?','_').replace('&','_')\n"
+                      "f=os.path.join(os.environ['FAKE_GH'],p+'.json')\nsys.stdout.write(open(f).read() if os.path.exists(f) else '{}')\n")
+        gh.chmod(0o755)
+        self.write_profile(dict(PROFILE, requiredChecks=["test", "legacy-ci"]))
+        self.env.update(LW_GH=str(gh), FAKE_GH=str(fake), LW_CI_POLL="0.05")
+        head = "a" * 40
+        base = f"repos_acme_widgets_commits_{head}_"
+        page1 = [{"id": i, "name": f"job{i}", "status": "completed", "conclusion": "success"} for i in range(100)]
+        (fake / (base + "check-runs_per_page=100_page=1.json")).write_text(json.dumps({"check_runs": page1}))
+        (fake / (base + "check-runs_per_page=100_page=2.json")).write_text(json.dumps(
+            {"check_runs": [{"id": 200, "name": "test", "status": "completed", "conclusion": "success"}]}))
+        (fake / (base + "status_per_page=100.json")).write_text(json.dumps({"statuses": [{"id": 1, "context": "legacy-ci", "state": "pending"}]}))
+        r = self.run_cli("ci-wait", "--run", "r", "--head", head, "--wait", "0")
+        self.assertEqual((r["state"], r["pending"]), ("pending", ["legacy-ci"]), "the status counts, the second page is read")
+        (fake / (base + "status_per_page=100.json")).write_text(json.dumps({"statuses": [{"id": 1, "context": "legacy-ci", "state": "failure",
+                                                                                         "target_url": "https://ci.example/1"}]}))
+        r = self.run_cli("ci-wait", "--run", "r", "--head", head, "--wait", "0")
+        self.assertEqual((r["state"], r["failed"][0]["name"]), ("failure", "legacy-ci"))
+        (fake / (base + "status_per_page=100.json")).write_text(json.dumps({"statuses": [{"id": 1, "context": "legacy-ci", "state": "success"}]}))
+        self.assertEqual(self.run_cli("ci-wait", "--run", "r", "--head", head, "--wait", "0")["passed"], 102)
+
 
 if __name__ == "__main__":
     unittest.main()
