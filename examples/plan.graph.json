@@ -1,0 +1,16 @@
+{
+  "base": "feat/retries",
+  "exclusions": "issue #90 (owner decision pending)",
+  "lanes": [
+    {"slug": "retry-policy", "issues": [101], "touches": ["src/net/retry/"],
+     "note": "the policy type, its config surface and unit tests"},
+    {"slug": "metrics", "issues": [110], "touches": ["src/metrics/"],
+     "note": "request counters and latency histograms"},
+    {"slug": "retry-client", "tasks": ["wire the policy into Client.Do", "expose it in ClientOptions"],
+     "deps": ["retry-policy"], "touches": ["src/net/client.go"], "labels": ["api"]},
+    {"slug": "retry-metrics", "issues": [111], "deps": ["retry-client", "metrics"], "touches": ["src/net/client.go", "src/metrics/"],
+     "note": "count retries; builds on both"},
+    {"slug": "retry-docs", "tasks": ["document retries in docs/retries.md", "add a retry example"],
+     "deps": ["retry-client"], "touches": ["docs/", "examples/"]}
+  ]
+}

@@ -1,8 +1,10 @@
 # lanewright
 
-A Claude Code plugin that ships big changes task by task. You group issues or tasks into **lanes**
-(one PR each). lanewright runs the lanes in parallel git worktrees and drives each PR through
-implementation, delta review, CI and a serial merge, on the Workflow tool.
+A Claude Code plugin that ships big changes task by task. The `plan` skill breaks a spec, an epic or
+an issue list into **lanes** (one PR each) wired into a dependency graph. The `run` skill runs them
+on the Workflow tool: worker workflows claim each lane as soon as its dependencies have merged and
+no running lane touches the same files, and drive its PR through implementation, delta review,
+gates and a serial merge, in parallel git worktrees.
 
 Each lane gets:
 
@@ -25,13 +27,14 @@ its saved state.
 | Path | What it is |
 | --- | --- |
 | `engine/lanes.js` | the Workflow script: lane lifecycle, tracks, waves, merger and helper brokers |
-| `cli/lw.py` | the mailbox and run-state CLI: lane boxes, request queues, barrier, worktrees, PR state, CI wait, plan validation, profile resolution |
+| `cli/lw.py` | the mailbox and run-state CLI: lane boxes, request queues, lane claims, barrier, worktrees, gates, PR state, plan validation and graph view, profile resolution |
 | `agents/lw-*.md` | slim agent types, one per role, each with only the tools it uses |
-| `skills/run/` | the skill that plans, launches, monitors and resumes a run |
+| `skills/plan/` | the skill that breaks a big piece of work into a dependency-graph plan |
+| `skills/run/` | the skill that launches, monitors and resumes a run |
 | `docs/profile.md` | the project profile reference |
-| `examples/` | an example plan, the acis_golang profile, and a gated profile (local verify, threads, owner approval) |
+| `examples/` | example plans (dependency graph, waves), the acis_golang profile, and a gated profile (local verify, threads, owner approval) |
 | `sim/lanes_sim.mjs` | offline simulation of the engine with fake agents |
-| `tests/` | CLI tests: mailbox and brokers (`test_lw.py`), gates and integration modes (`test_gates.py`) |
+| `tests/` | CLI tests: mailbox and brokers (`test_lw.py`), gates and integration modes (`test_gates.py`), graph plans and claims (`test_graph.py`) |
 
 ## Using it in a project
 
@@ -44,8 +47,8 @@ its saved state.
    [example](examples/acis/profile.json)). The profile holds everything project-specific: the
    GitHub repo, base branch, required CI checks, worktree setup, models per role, helper agents,
    the skills to follow, and the prompt text (checks, environment, brief steps, review rules).
-3. Ask Claude to "run the lanes" for a set of issues. The `run` skill builds the plan, shows it to
-   you, and launches the Workflows.
+3. Ask Claude to "plan" a spec or epic (the `plan` skill shows you the graph to approve), then to
+   "run the lanes". For a ready list of issues, "run the lanes" plans and runs in one go.
 
 ## Development
 

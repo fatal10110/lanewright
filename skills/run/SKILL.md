@@ -1,8 +1,8 @@
 ---
 name: run
 description: >
-  Plan and run a multi-PR lanewright run on the Workflow tool: group issues or tasks into lanes
-  (one PR each), waves and tracks, then fan out. Each lane gets a cheap lane brief, a long-lived
+  Run a lanewright plan on the Workflow tool: lanes (one PR each) from a dependency graph that
+  worker workflows claim as their deps merge, or from waves and tracks, fanned out in parallel. Each lane gets a cheap lane brief, a long-lived
   implementation agent that implements and fixes every review round, CI failure and merge
   conflict (handing over to a fresh agent at context checkpoints), and one long-lived review agent
   that reviews the first push in full, re-reviews only each new delta, and requests the merge. A
@@ -21,7 +21,11 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
 
 ## What a run is
 
-- **track** (one Workflow per track) works the track's lanes wave by wave. Per lane (one PR):
+- **worker** (one Workflow per worker; for a dependency-graph plan) claims the next ready lane
+  (`lw claim`: its deps merged, no `hot` or `touches` overlap with a running lane) and runs it, until
+  nothing is left. Lanes whose deps will not land are skipped. Or, for a waves plan, a **track**
+  (one Workflow per track) works its lanes wave by wave, and every track meets at a barrier after
+  each wave. Per lane (one PR), either way:
   1. a **brief** agent gathers the issues, references, code anchors and commands into
      `lanes/<slug>/brief.md`, which goes into the implementation agent's prompt;
   2. the **implementation** agent implements and opens the PR, then fixes every review round,
@@ -30,8 +34,7 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
   3. the **review** agent starts at the first push and lives until the PR merges: round 1 is a
      full review, every later round a delta re-review; when the PR is clean it asks the merger.
   Before the first push a cheap watcher holds the second slot. The script replaces either agent if
-  it dies; a replacement rebuilds its context once from the worklog or the review files. At the
-  end of each wave every track meets at a file barrier.
+  it dies; a replacement rebuilds its context once from the worklog or the review files.
 - **merger** (one Workflow) runs one merge agent per merge request, one at a time across all
   tracks: it checks the head is the one the reviewer approved, updates the branch when behind,
   runs the lane's gates (`lw gate`: CI, review threads, local checks, owner approval), and lands
@@ -61,36 +64,44 @@ every Workflow below. Every `lw` command below is `python3 <plugin>/cli/lw.py --
 
 ## Step 1: the plan
 
+A big or open-ended request (a spec, an epic, "build X"): use the **`plan` skill** to break it
+into a dependency-graph plan, then come back here. A ready list of issues: build the plan here.
+
 Load only the issues or tasks the user put in scope. Rules:
 
 - **Lane** = one PR. A lane holds GitHub `issues` (numbers), free-text `tasks`, or both. Combine
   items that touch the same function or file for the same reason, share an origin, or would
   conflict with each other. Keep a lane to one reviewable change.
-- **Wave** = lanes that can start together. A dependency on another lane goes to an earlier wave,
-  or to the same wave on the **same track** (it then waits for that lane to merge).
-- **Track**: lanes that share a hot file (`hot` group) in the same wave go on one track; `lw
-  validate` refuses a hot group split across tracks. Balance the tracks by expected size.
+- **deps**: a lane that needs another lane's code waits until that lane merges.
+- **touches** (files and directories the lane changes) and **hot** groups (a shared generated file,
+  registry or golden): lanes that overlap never run at the same time.
 - Leave out items that need an owner decision, are blocked, belong to another session's
   uncommitted work, or are trackers. Put them in `exclusions` and list them for the user.
 - An audit-only lane (close done issues, file follow-ups) says so in `note`; it ends `no_change`.
 
-Shape (also `<plugin>/examples/plan.example.json`):
+**Dependency graph** (the default; `<plugin>/examples/plan.graph.json`):
 
 ```json
-{"tracks": ["A", "B"], "exclusions": "…", "env": "optional extra rule lines",
- "waves": [{"name": "1", "lanes": [
-   {"slug": "retry-core", "track": "A", "issues": [101, 102], "milestone": "M3",
-    "note": "one PR: …", "hot": ["client"], "deps": []},
-   {"slug": "retry-docs", "track": "A", "tasks": ["document the retry policy"], "deps": ["retry-core"]}]}]}
+{"exclusions": "…", "lanes": [
+  {"slug": "retry-policy", "issues": [101], "touches": ["src/net/retry/"], "note": "…"},
+  {"slug": "retry-client", "tasks": ["wire the policy into Client.Do"], "deps": ["retry-policy"],
+   "touches": ["src/net/client.go"]}]}
 ```
 
-Plan-level, optional: `base` (an integration branch every lane branches from and lands on) and
-`integrate` (`squash`, `pr-only`, `local`; default the profile's). Per lane, optional: `labels`
-(matched by the profile's gate and text `when` rules), `gates` (extra gate names), `branch`
-(default: the profile's `branch` template), `implModel`,
-`reviewModel`, `implEffort`, `reviewEffort` (low|medium|high|xhigh|max). Save the plan as
-`<state>/<run>/plan.json` and validate it with `lw validate <plan.json>`. Show the user the
-plan (waves, tracks, lanes, exclusions) before launching unless they approved it already.
+**Waves and tracks** (when you want to fix the order by hand; `<plugin>/examples/plan.example.json`):
+`{"tracks": ["A", "B"], "waves": [{"name": "1", "lanes": [{"slug": …, "track": "A", …}]}]}`. A
+dependency goes to an earlier wave or the same wave on the same track; lanes sharing a `hot` group
+in one wave share a track.
+
+Plan-level, optional: `base` (an integration branch every lane branches from and lands on),
+`integrate` (`squash`, `pr-only`, `local`; default the profile's), `exclusions`, `env` (extra rule
+lines for every agent). Per lane, optional: `labels` (matched by the profile's gate and text `when`
+rules), `gates` (extra gate names), `branch` (default: the profile's `branch` template),
+`implModel`, `reviewModel`, `implEffort`, `reviewEffort` (low|medium|high|xhigh|max).
+
+Save the plan as `<state>/<run>/plan.json`, then `lw validate <plan.json>` and, for a graph,
+`lw graph <plan.json>` (levels, conflicts, a mermaid diagram). Show the user the plan before
+launching unless they approved it already.
 
 ## Step 2: preflight
 
@@ -105,9 +116,21 @@ plan (waves, tracks, lanes, exclusions) before launching unless they approved it
 ## Step 3: launch
 
 The Workflow tool caps concurrent agents per workflow at `min(16, CPUs - 2)`; a lane needs 2 slots
-(implementation + review, or + watcher), so one track runs `floor(slots / 2)` lanes at a time.
-Parallel PRs come from several track workflows. Launch one Workflow per track, one merger and one
-helper, all in the same turn, with the same `run`, `epoch`, `plan` and `profile`:
+(implementation + review, or + watcher), so one worker or track runs `floor(slots / 2)` lanes at a
+time. Parallel PRs come from several worker (or track) workflows. Launch them, one merger and one
+helper, all in the same turn, with the same `run`, `epoch`, `plan` and `profile`.
+
+A dependency graph: pick the number of workers from the widest level of `lw graph` and the
+machine, name them, and pass the same `workers` list to every Workflow:
+
+```text
+Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "merger", workers: ["w1", "w2"], plan, profile}})
+Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "helper", workers: ["w1", "w2"], plan, profile}})
+Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w1", workers: ["w1", "w2"], plan, profile}})
+Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w2", workers: ["w1", "w2"], plan, profile}})
+```
+
+Waves and tracks:
 
 ```text
 Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "merger", plan, profile}})
@@ -140,7 +163,10 @@ Optional args: `slots` (2), `lanesPerTrack`, `maxRounds` (8), `reviewCiFixes` (t
   launch the same Workflows with a **new `epoch`**. Never use `resumeFromRunId`. Finished lanes are
   skipped; active lanes get replacement agents that rebuild from the worklog, reviews and PR.
 - A dead merger or helper is relaunched alone with the same `epoch`; its first take re-serves
-  what the dead one took. A crashed track is relaunched alone with the same `epoch`.
+  what the dead one took. A crashed worker or track is relaunched alone with the same `epoch`: a
+  worker first releases the lanes its dead instance claimed and resumes them.
+- Graph runs: a lane waiting behind an `awaiting_owner` dep stays pending (not skipped); once the
+  owner's lane has merged, relaunch with a new epoch and the workers pick it up.
 
 ## Owner approval
 
