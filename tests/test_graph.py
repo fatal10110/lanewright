@@ -103,6 +103,47 @@ class GraphTest(unittest.TestCase):
         self.set("s", "merged")
         self.assertEqual(self.claim("w1", "--epoch", "2")["lane"], "t")
 
+    def test_lanes_further_behind_a_waiting_lane_do_not_hold_the_run_open(self):
+        self.plan([lane("a"), lane("s", deps=["a"]), lane("t", deps=["s"]), lane("u", deps=["t"])])
+        self.assertEqual(self.claim("w1")["lane"], "a")
+        self.set("a", "awaiting_owner")
+        r = self.claim("w1", "--done", "a=awaiting_owner")
+        self.assertEqual((r["done"], r["skipped"], r["waiting_owner"]), (True, [], ["s", "t", "u"]))
+        self.set("a", "merged")
+        self.assertEqual(self.claim("w1", "--epoch", "2")["lane"], "s", "a relaunch after the approval runs them")
+
+    def test_retrying_a_lane_whose_dep_is_still_dead_ends_the_run(self):
+        self.plan([lane("a"), lane("d", deps=["a"]), lane("s", deps=["d"])])
+        self.assertEqual(self.claim("w1")["lane"], "a")
+        r = self.claim("w1", "--done", "a=failed")
+        self.assertEqual((r["done"], r["skipped"]), (True, ["d", "s"]))
+        r = self.claim("w1", "--epoch", "2", "--retry", "d")
+        self.assertTrue(r["done"], "d cannot run while a is dead, so s cannot either: " + json.dumps(r))
+        self.assertEqual(r["skipped"], ["d"], "d is skipped again; s stays skipped")
+        self.assertEqual(self.cli("state", "--run", "r", "--lane", "s")["status"], "skipped")
+        # Its dep waiting on the owner instead: d and s wait, the run still ends.
+        self.set("a", "awaiting_owner")
+        r = self.claim("w1", "--epoch", "3", "--retry", "d")
+        self.assertEqual((r["done"], r["waiting_owner"]), (True, ["d", "s"]))
+
+    def test_validate_and_graph_report_malformed_plans_instead_of_crashing(self):
+        bad = [{"tracks": ["A"], "waves": [{"lanes": ["oops", {"slug": "a", "track": "A", "issues": [1], "deps": 5, "hot": 7}]}, "x"]},
+               {"lanes": ["oops", {"slug": "a", "issues": [1], "deps": 5}]}]
+        for plan in bad:
+            p = Path(self.tmp.name) / "bad.json"
+            p.write_text(json.dumps(plan))
+            for cmd in ("validate", "graph"):
+                r = subprocess.run([sys.executable, str(SCRIPT), cmd, str(p)], capture_output=True, text=True, env=self.env)
+                self.assertNotIn("Traceback", r.stderr, cmd)
+                got = json.loads(r.stdout)
+                self.assertFalse(got["ok"])
+                self.assertTrue(any("oops" in e or "lane" in e for e in got["errors"]), got)
+
+    def test_a_merged_lane_is_never_retried(self):
+        self.plan([lane("a")])
+        self.set("a", "merged")
+        self.assertTrue(self.claim("w1", "--epoch", "2", "--retry", "a")["done"])
+
     def test_resume_and_retry(self):
         self.plan([lane("a"), lane("b"), lane("c", deps=["b"])])
         self.assertEqual(self.claim("w1")["lane"], "a")

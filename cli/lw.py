@@ -1302,7 +1302,7 @@ def lane_errors(l, mode, gate_names):
 def plan_lanes(plan):
     if "lanes" in plan:
         return list(plan.get("lanes") or [])
-    return [l for w in plan.get("waves") or [] for l in w.get("lanes", [])]
+    return [l for w in plan.get("waves") or [] if isinstance(w, dict) for l in w.get("lanes") or [] if isinstance(w.get("lanes"), list)]
 
 
 def find_cycle(deps):
@@ -1333,6 +1333,12 @@ def find_cycle(deps):
     return None
 
 
+def str_list(l, key):
+    """A lane's list field with only its strings (lane_errors reports anything else)."""
+    v = l.get(key, [])
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
 def validate(plan):
     errs = []
     mode = plan.get("integrate") or Config.integrate
@@ -1361,7 +1367,7 @@ def validate(plan):
                 continue
             if s in deps:
                 errs.append(f"duplicate slug {s}")
-            deps[s] = [d for d in l.get("deps", []) if isinstance(d, str)]
+            deps[s] = str_list(l, "deps")
         for s, ds in deps.items():
             for d in ds:
                 if d == s:
@@ -1379,6 +1385,12 @@ def validate(plan):
         if not isinstance(t, str) or not NAME_RE.fullmatch(t):
             errs.append(f"bad track name {t!r}")
     waves = plan.get("waves") or []
+    for wi, w in enumerate(waves):
+        if not isinstance(w, dict) or not isinstance(w.get("lanes", []), list):
+            errs.append(f"wave {wi}: must be an object with a lanes list")
+    # Only well-formed waves and lane objects go on: lane_errors reports the rest.
+    waves = [w if isinstance(w, dict) and isinstance(w.get("lanes", []), list) else {} for w in waves]
+    lanes_of = lambda w: [l for l in w.get("lanes", []) if isinstance(l, dict)]
     where = {}
     for wi, w in enumerate(waves):
         for l in w.get("lanes", []):
@@ -1394,9 +1406,9 @@ def validate(plan):
                 errs.append(f"{s}: track {l.get('track')!r} not in plan.tracks")
     for wi, w in enumerate(waves):
         hot_owner = {}
-        for l in w.get("lanes", []):
+        for l in lanes_of(w):
             s = l.get("slug")
-            for d in l.get("deps", []):
+            for d in str_list(l, "deps"):
                 if d == s:
                     errs.append(f"{s}: depends on itself")
                     continue
@@ -1408,10 +1420,10 @@ def validate(plan):
                     errs.append(f"{s}: dep {d} is in a later wave")
                 elif dw == wi and dt != l.get("track"):
                     errs.append(f"{s}: same-wave dep {d} is on another track ({dt})")
-            for h in l.get("hot", []):
+            for h in str_list(l, "hot"):
                 if hot_owner.setdefault(h, l.get("track")) != l.get("track"):
                     errs.append(f"wave {wi}: hot group {h} spans tracks {hot_owner[h]} and {l.get('track')}")
-    deps = {l.get("slug"): [d for d in l.get("deps", []) if d != l.get("slug")] for w in waves for l in w.get("lanes", [])}
+    deps = {l.get("slug"): [d for d in str_list(l, "deps") if d != l.get("slug")] for w in waves for l in lanes_of(w)}
     cyc = find_cycle(deps)
     if cyc:
         errs.append("dependency cycle: " + " -> ".join(cyc))
@@ -1549,10 +1561,38 @@ def claim_once(a, plan, retry, holding):
     status = lambda s: (states.get(s) or {}).get("status") or ""
     claim = lambda s: (states.get(s) or {}).get("claim") or {}
     worked = lambda s: claim(s).get("epoch") == a.epoch and bool(claim(s).get("done"))
-    # A dep is dead when it ended without landing and will not run again in this epoch: not retried,
-    # or retried and already worked (it failed again).
-    dead = lambda d: status(d) in DEAD and (d not in retry or worked(d))
+    # A merged lane is never retried, even when a relaunch keeps it in the retry list.
+    retryable = lambda s: s in retry and status(s) != "merged" and not worked(s)
     running = [s for s in by if claim(s).get("epoch") == a.epoch and not claim(s).get("done") and status(s) not in FINISHED]
+    deps_of = lambda s: (by.get(s) or {}).get("deps", [])
+    memo_dead, memo_held = {}, {}
+
+    def dead(d):
+        """d will end this epoch without landing: it did (and is not run again), or a dep of it is
+        dead, so it will be skipped. Transitive, so a retried lane whose own dep is dead counts."""
+        if d not in memo_dead:
+            st = status(d)
+            if st in SATISFIED or d in running:
+                memo_dead[d] = False
+            elif worked(d) or (st in DEAD and st != "skipped" and not retryable(d)):
+                memo_dead[d] = st in DEAD
+            else:
+                memo_dead[d] = any(dead(x) for x in deps_of(d))
+        return memo_dead[d]
+
+    def held(d):
+        """d waits for its owner (or stays open, ready), or builds on a lane that does: nothing in
+        this epoch lands it, so its dependents wait for a later relaunch."""
+        if d not in memo_held:
+            st = status(d)
+            if st in SATISFIED or d in running:
+                memo_held[d] = False
+            elif st in WAITING and not retryable(d):
+                memo_held[d] = True
+            else:
+                memo_held[d] = any(held(x) for x in deps_of(d))
+        return memo_held[d]
+
     # This worker claimed a lane in this epoch that it is not running (the answer was lost on the way
     # to the workflow): offer it again before anything else.
     for s in running:
@@ -1563,7 +1603,7 @@ def claim_once(a, plan, retry, holding):
         s = l["slug"]
         st = status(s)
         ds = l.get("deps", [])
-        retried = s in retry and claim(s).get("epoch") != a.epoch
+        retried = retryable(s) and claim(s).get("epoch") != a.epoch
         if s in running or worked(s):
             continue
         # A skipped lane runs after all once no dep of it is dead any more (retried, or landed by hand).
@@ -1573,10 +1613,10 @@ def claim_once(a, plan, retry, holding):
         deads = [d for d in ds if dead(d)]
         if deads:
             update_state(a.run, s, {"status": "skipped", "notes": "deps did not land: " + ", ".join(deads)})
-            states[s] = dict(states.get(s) or {}, status="skipped")  # its own dependents skip in this pass
+            states[s] = dict(states.get(s) or {}, status="skipped")
             skipped.append(s)
             continue
-        if any(status(d) in WAITING for d in ds):
+        if any(held(d) for d in ds):
             waiting_owner.append(s)
             continue
         if not all(status(d) in SATISFIED for d in ds):

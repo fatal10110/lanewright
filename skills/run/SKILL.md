@@ -167,11 +167,13 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
 - A dead merger or helper is relaunched alone with the same `epoch`; its first take re-serves
   what the dead one took. A crashed worker or track is relaunched alone with the same `epoch`: a
   worker first releases the lanes its dead instance claimed and resumes them.
-- Graph runs: a lane waiting behind an `awaiting_owner` dep stays pending (not skipped); once the
-  owner's lane has merged, relaunch with a new epoch and the workers pick it up. `retry` reruns the
-  listed lanes once per epoch, resumed from their saved state; a lane skipped because of a dep runs
+- Graph runs: a lane anywhere behind an `awaiting_owner` (or `ready`) dep stays pending, not
+  skipped, and the run ends listing it under `waiting_owner`; once the owner's lane has merged,
+  relaunch with a new epoch and the workers pick it up. `retry` reruns the listed lanes once per
+  epoch, resumed from their saved state (never a merged one); a lane skipped because of a dep runs
   again by itself once that dep is retried or lands (also a dep you merged by hand and marked
-  `merged`), and is skipped again if the retried dep fails again. Pass the same `workers` list to
+  `merged`), and is skipped again if the retried dep fails again. Retrying a lane whose own dep is
+  still dead skips it again: retry the dead dep too. Pass the same `workers` list to
   the merger and the helper: they end when every listed worker has finished.
 
 ## Owner approval

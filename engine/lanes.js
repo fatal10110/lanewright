@@ -810,6 +810,7 @@ async function workerMain() {
   const results = []
   let done = [] // slug=status of lanes finished since the last claim
   let finished = false
+  let gaveUp = false
   let fails = 0
   log(`worker ${TRACK}: claiming lanes, ${LANES} at a time`)
   for (;;) {
@@ -823,7 +824,7 @@ async function workerMain() {
         // No answer, or one this worker cannot use (an unknown lane): report the lanes again next
         // time, and never loop on it. A lane the CLI claimed but the answer lost is offered again.
         done = sent.concat(done)
-        if (++fails > 3) { finished = true; log(`worker ${TRACK}: the claim step failed repeatedly; finishing the lanes under way`) }
+        if (++fails > 3) { finished = gaveUp = true; log(`worker ${TRACK}: the claim step failed repeatedly; finishing the lanes under way`) }
       } else {
         fails = 0
         if ((c.skipped || []).length) log(`worker ${TRACK}: skipped (deps did not land): ${c.skipped.join(', ')}`)
@@ -857,6 +858,9 @@ async function workerMain() {
     await Promise.race(active.values())
   }
   if (done.length) await agentAs('coord', claimPrompt(done, 1, true), { label: 'claim:record', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
+  // A claim whose answer was lost stays open under this worker: free it, or other workers wait on it
+  // (and its conflicts) forever.
+  if (gaveUp) await agentAs('coord', workerStartPrompt(), { label: 'release:end', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
   await agentAs('coord', workerFinishPrompt(), { label: 'finish', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
   return results.map(r => ({ slug: r.slug, status: r.status, pr: r.pr, rounds: r.rounds, merge_sha: r.merge_sha, notes: r.notes, history: r.history,
     summary: r.impl ? r.impl.summary : undefined, closes: r.impl ? r.impl.closes : undefined, followups: r.impl ? r.impl.followups_filed : undefined,

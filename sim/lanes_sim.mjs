@@ -159,6 +159,7 @@ function world(cap, scen) {
   // running lane, dead deps skip, nothing left -> done.
   const claimed = {}
   async function fakeClaim(prompt) {
+    if (scen.$claimDown && !/--record-only/.test(prompt)) return null
     const done = prompt.match(/--done (\S+)/)
     if (done) for (const it of done[1].split(',')) {
       const [sl, st] = it.split('=')
@@ -763,6 +764,17 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.ok(!w.labels.includes('brief:b') && !w.labels.includes('watch:b'), 'resumed, not restarted')
   assert.ok(w.rev.b.prompts[0].includes('RESUME:') && w.rev.b.prompts[0].includes('N >= 11'), 'the retried lane gets a fresh round budget on top of its rounds')
   await assert.rejects(run({ run: 'sim', role: 'merger', plan }, { $take: [] }), /needs args.workers/)
+}
+
+// 30. A worker whose claim step keeps failing gives up, and releases the claims it may hold (an
+//     answer lost on the way) before it finishes, so other workers are not held on them.
+{
+  const plan = { lanes: [{ slug: 'a', issues: [1] }] }
+  const { res, w } = await run({ run: 'sim', role: 'worker', worker: 'w1', workers: ['w1'], plan }, { $plan: plan, $claimDown: true })
+  assert.deepEqual(res, [])
+  assert.equal(w.labels.filter(l => l === 'claim').length, 4)
+  const coord = w.labels.filter(l => /^(release|finish)/.test(l))
+  assert.deepEqual(coord, ['release', 'release:end', 'finish'], 'released before finishing')
 }
 
 console.log('lanes_sim: all scenarios passed')
