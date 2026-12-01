@@ -452,6 +452,52 @@ class LwTest(unittest.TestCase):
         self.assertEqual((root / "runs").read_text(), "run\nrun\n")
         self.assertNotIn("setup", self.run_cli("worktree", "--run", "r", "--lane", "a"), "a good setup does not")
 
+    def test_review_worktree_is_not_reset_under_a_running_setup(self):
+        proj = self.make_project()
+        (proj / ".lanewright" / "profile.json").write_text(json.dumps({
+            "repo": "acme/widgets", "worktreeSetup": "echo run >> ../runs; touch generated.txt; sleep 1.5"}))
+        prof = self.run_cli("profile", "--write", cwd=proj)
+        self.env.update(LW_STATE=prof["state"], LW_SETUP_TIMEOUT="10")
+        wt = self.run_cli("worktree", "--run", "r", "--lane", "a")
+        self.git("push", "-q", "origin", "wf/a", cwd=Path(wt["worktree"]))
+        self.env["LW_SETUP_TIMEOUT"] = "0.3"
+        rv = self.run_cli("worktree", "--run", "r", "--lane", "a", "--review")
+        self.assertTrue(rv["setup"]["pending"])
+        gen = Path(rv["worktree"]) / "generated.txt"
+        self.assertTrue(gen.exists())
+        again = self.run_cli("worktree", "--run", "r", "--lane", "a", "--review")
+        self.assertTrue(again["setup"]["pending"])
+        self.assertTrue(gen.exists(), "no reset or clean while the setup runs")
+        self.env["LW_SETUP_TIMEOUT"] = "10"
+        done = self.run_cli("worktree", "--run", "r", "--lane", "a", "--review")
+        self.assertNotIn("setup", done, "the waited-for setup is recorded, not run again")
+        self.assertEqual((Path(prof["worktrees"]) / "runs").read_text(), "run\nrun\n", "one setup per worktree")
+
+    def test_a_reused_setup_pid_is_not_taken_for_the_setup(self):
+        proj = self.make_project()
+        (proj / ".lanewright" / "profile.json").write_text(json.dumps({"repo": "acme/widgets", "worktreeSetup": "echo run >> ../runs"}))
+        prof = self.run_cli("profile", "--write", cwd=proj)
+        self.env.update(LW_STATE=prof["state"], LW_SETUP_TIMEOUT="5")
+        self.run_cli("worktree", "--run", "r", "--lane", "a")
+        lane = Path(prof["state"]) / "r" / "lanes" / "a"
+        other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        # The setup died with the container; its pid now belongs to another group leader.
+        (lane / "setup-impl.rc").unlink()
+        (lane / "setup-impl.pid").write_text(json.dumps({"pid": other.pid, "started": "Mon Jan  1 00:00:00 2001"}))
+        self.run_cli("state", "--run", "r", "--lane", "a", "--set", "setup_ok=false")
+        again = self.run_cli("worktree", "--run", "r", "--lane", "a")
+        self.assertTrue(again["setup"]["ok"], again)
+        self.assertEqual((Path(prof["worktrees"]) / "runs").read_text(), "run\nrun\n")
+
+    def test_profile_refuses_a_bad_setup_wait(self):
+        proj = self.make_project()
+        for bad in ("8m", 600, 0, True):
+            (proj / ".lanewright" / "profile.json").write_text(json.dumps({"repo": "acme/widgets", "worktreeSetupWait": bad}))
+            r = self.run_cli("profile", cwd=proj, check=False)
+            self.assertFalse(r["ok"], bad)
+            self.assertTrue(any(e.startswith("worktreeSetupWait") for e in r["errors"]), r)
+
     def test_worktree_setup_reruns_when_its_call_was_cut_off(self):
         proj = self.make_project()
         (proj / ".lanewright" / "profile.json").write_text(json.dumps({"repo": "acme/widgets", "worktreeSetup": "echo run >> ../runs"}))
