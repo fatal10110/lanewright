@@ -1,0 +1,63 @@
+{
+  "repo": "fatal10110/acis_golang",
+  "root": "acis_golang",
+  "base": "main",
+  "branch": "wf/{slug}",
+  "requiredChecks": ["go", "lint", "test"],
+  "paths": {
+    "outer": ".",
+    "java": "aCis_gameserver/java/net/sf/l2j/gameserver",
+    "datapack": "aCis_datapack/data"
+  },
+  "toolsDir": "scripts/agent-tools",
+  "skills": {
+    "dir": ".claude/skills",
+    "implement": "acis-golang",
+    "review": "acis-pr-review",
+    "fixComments": "acis-pr-review-comments"
+  },
+  "models": {
+    "brief": "sonnet",
+    "merge": "haiku",
+    "coord": "haiku",
+    "deliver": "haiku",
+    "scout": "haiku",
+    "runner": "haiku"
+  },
+  "helpers": {
+    "java-lookup": {
+      "describe": "one exact fact from the Java reference (symbol, constant, opcode, caller list, narrow behavior).",
+      "agentType": "java-lookup"
+    },
+    "java-researcher": {
+      "describe": "one batched multi-file Java behavior investigation (call chains, packet order, formulas, rejection branches).",
+      "agentType": "java-researcher",
+      "perLane": 1
+    },
+    "go-scout": {
+      "describe": "locate Go code in a given worktree (read-only).",
+      "role": "scout"
+    },
+    "runner": {
+      "describe": "run the commands you list, in the given worktree, through acis-heavy, and return a compressed result (pass/fail, failing tests, first error lines with file:line).",
+      "role": "runner",
+      "task": "@prompts/runner.md"
+    }
+  },
+  "text": {
+    "checks": "@prompts/checks.md",
+    "env": "@prompts/env.md",
+    "brief": "@prompts/brief.md",
+    "implement": "Follow TDD: full-flow scenario tests in tests/<domain>/ through gameservertest.Boot for behavior; unit tests only for pure units. The PR body carries the gap audit line CLAUDE.md requires.",
+    "conflict": "A census.golden/apimap.txt conflict is mechanical: union the apimap rows and regenerate with cmd/scriptfp. Any EnterWorld burst reorder is semantic.",
+    "review": "Review against the Java reference and the acceptance criteria of every issue the PR closes or is part of. Datapack coverage is part of every round: CI cannot run the datapack suites, so check that the PR's \"Datapack suites\" line names the related suites and run them yourself at the head you review (ACIS_REQUIRE_DATAPACK=1, scoped). A related suite that is missing, skipped or failing is a [must-fix].",
+    "merge": "A flake is a failing test with an open flaky-test issue (search \"Flaky <TestName>\") or one that fails the same way on the latest main CI run; file a new flaky-test issue in \"M14 - Hardening, parity sign-off, release\".",
+    "implOverrides": "- Where a skill names mcp__github__* tools, use the gh equivalents from the environment rules.",
+    "reviewOverrides": "- Only [blocker]/[must-fix]/[should-fix]/non-optional [nit] items count as action required.",
+    "stopTools": "{{tools}}/look.py prints \"### STOP\", and {{worktrees}}/.tools/acis-heavy prints it and refuses to run.",
+    "preflight": "docker ps shows acis-test-mariadb (else docker start acis-test-mariadb); {{worktrees}}/.tools/acis-heavy and {{worktrees}}/aCis_datapack exist.",
+    "lanes": [
+      {"when": {"milestone": "^M(9|10)\\b"}, "text": "@prompts/script-engine.md"}
+    ]
+  }
+}

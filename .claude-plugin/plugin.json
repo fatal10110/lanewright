@@ -1,0 +1,7 @@
+{
+  "name": "lanewright",
+  "version": "0.1.0",
+  "description": "Ships big changes task by task: plans work into lanes, runs them in parallel worktrees, and drives each PR through implementation, delta review, gates and serial merge.",
+  "repository": "https://github.com/fatal10110/lanewright",
+  "keywords": ["workflow", "multi-agent", "orchestration", "git-worktree", "code-review"]
+}

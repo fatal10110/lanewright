@@ -1,0 +1,4 @@
+3. Java ({{java}}/): find each class the issue names with rg --files -g '<Class>.java'; give path, line count, parent chain up to the base class (for scripts), the hook/override methods with line ranges, and the engine calls each class makes.
+4. Go anchors (worktree-relative, with line numbers): the catalog rows to fill, the target package directory and the closest existing sibling package to copy, the newest merged PR of the issue and its file list, the apimap rows for every Java engine call the classes make, any call with no row (an API gap: list it), and the test files and scenarios to copy.
+5. Blockers: a parent class still nil in the catalog on origin/main, or an API gap the issue does not allow fixing here, goes first, under BLOCKER, with evidence.
+6. Commands: the scoped test commands through acis-heavy, the related datapack suites, and the generators the change will need (cmd/scriptfp for census.golden/apimap.txt).

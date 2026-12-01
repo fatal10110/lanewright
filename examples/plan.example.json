@@ -1,0 +1,25 @@
+{
+  "tracks": ["A", "B"],
+  "exclusions": "issue #90 (owner decision pending); the uncommitted files in the primary checkout",
+  "env": "- Every new public function gets a doc comment.",
+  "waves": [
+    {
+      "name": "1",
+      "lanes": [
+        {"slug": "retry-core", "track": "A", "issues": [101, 102], "milestone": "M3 - Reliability",
+         "note": "one PR: the retry policy (#101) and its config surface (#102) share client.go", "hot": ["client"]},
+        {"slug": "retry-docs", "track": "A", "tasks": ["document the retry policy in docs/retries.md", "add a retry example to examples/"],
+         "note": "docs for the policy retry-core adds", "hot": ["client"], "deps": ["retry-core"]},
+        {"slug": "metrics", "track": "B", "issues": [110], "milestone": "M3 - Reliability",
+         "note": "request counters and latency histograms", "implEffort": "high"}
+      ]
+    },
+    {
+      "name": "2",
+      "lanes": [
+        {"slug": "retry-metrics", "track": "A", "issues": [111], "note": "count retries", "deps": ["retry-core"]},
+        {"slug": "flaky-dial", "track": "B", "issues": [120], "note": "the flaky TestDialTimeout"}
+      ]
+    }
+  ]
+}
