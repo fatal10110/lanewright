@@ -166,6 +166,8 @@ Types:
 ${HELPER_NAMES.map(n => `- ${n}: ${fill(HELPERS_DEF[n].describe)}${HELPERS_DEF[n].perLane ? ` At most ${HELPERS_DEF[n].perLane} per lane: put everything in one question.` : ''}`).join('\n')}
 The call prints {"answer": ...}, or {"pending": true, "id": ...} (keep waiting with \`${MB} answer-wait --run ${RUN} --id <id> --wait 570\`, or work on and check later with --wait 0), or {"error": ...} (broker down: do it inline), or {"stop": true} (the run is stopping: wrap up as your stop rule says). Add --nowait to fire a request and keep working. Answer inline when a search or a targeted read settles it in a few calls. Verify a helper's evidence paths before relying on them.
 ` : ''
+// Where agents record decisions: the PR body, or the worklog in a local run (no PR, no GitHub writes).
+const DECISIONS = LOCAL ? 'a "Decisions" section of the lane worklog' : 'a "Decisions" section of the PR body'
 const ENV = L => `
 Environment rules (all agents):
 - Repository: ${ROOT} is the primary checkout of GitHub ${GH_REPO} (base branch ${BASE}). Never write in the primary checkout; edits happen only in lane worktrees under ${WT}/, based on ${BASE_REF}. Your inherited cwd may be an unrelated worktree: ignore it and use absolute paths.
@@ -179,9 +181,8 @@ ${fill(T.env, L)}
 - Editing: the Edit tool needs a Read of that file first (a cat/sed view does not count): Read the range, then Edit. For several mechanical edits at once a python heredoc in one call is fine.
 - Waiting: never use sleep loops; wait only through the ${MB} commands named in your instructions, each in one Bash call with timeout 600000.
 ${LOCAL ? '- This run is local: write nothing to GitHub (no comments, issues or closes). List follow-ups in your result and the worklog instead.' : `- Follow-up issues: dedupe with \`gh api -X GET search/issues -f q='repo:${GH_REPO} is:issue <terms>' --jq '.items[]|{number,title,state}'\` and amend a matching issue instead of duplicating.`}
-- Where an issue offers several options, choose the one the project's rules or references settle, else the conservative one, and record it in a "Decisions" section of the PR body.
-- PRs: one "Closes #n" line per fully resolved issue, "Part of #n" for a partial one.${T.pr ? ' ' + fill(T.pr, L) : ''}
-${commitTrailer('', L) ? `- Commit messages end with a blank line then the trailer your lane instructions name.\n` : ''}${P.prFooter ? `- PR bodies end with: ${fill(P.prFooter, L)}\n` : ''}- Put new tests in new or small test files to avoid conflicts between lanes.
+- Where an issue offers several options, choose the one the project's rules or references settle, else the conservative one, and record it in ${DECISIONS}.
+${LOCAL ? '' : `- PRs: one "Closes #n" line per fully resolved issue, "Part of #n" for a partial one.${T.pr ? ' ' + fill(T.pr, L) : ''}\n`}${commitTrailer('', L) ? `- Commit messages end with a blank line then the trailer your lane instructions name.\n` : ''}${P.prFooter ? `- PR bodies end with: ${fill(P.prFooter, L)}\n` : ''}- Put new tests in new or small test files to avoid conflicts between lanes.
 ${PLAN.exclusions ? '- Never touch (other sessions / owner decisions): ' + fill(PLAN.exclusions, L) + '\n' : ''}${PLAN.env ? fill(PLAN.env, L) + '\n' : ''}- Other lanes run concurrently or later; stay within your lane and do not implement what other lanes own: ${ALL_LANES.map(l => l.slug + '=' + (l.issues || []).concat(l.tasks && l.tasks.length ? ['tasks'] : []).join('/')).join('; ')}.
 `
 // The merge answers a reviewer can get, by how the run lands lanes.
@@ -189,7 +190,7 @@ const ANSWERS = L => (needsOwner(L) ? ['ready'] : LOCAL ? ['merged'] : MODE === 
   .concat(['conflict', 'ci_failed'], LOCAL ? [] : ['threads_open'], ['awaiting_owner', 'head_moved', 'merge_blocked', 'retry']).join('|')
 const STOP_TOOLS = L => (T.stopTools ? ` ${fill(T.stopTools, L)}` : '')
 // The skills are written for a person at the terminal; in a lane run nobody answers questions.
-const NO_USER = `- No user is watching: never stop to ask or to show something first. Where a skill says to ask, decide by the project's rules and references, record the decision in the PR's "Decisions" section, and go on; where the decision is genuinely the owner's, comment the question on the issue and send blocked.
+const NO_USER = `- No user is watching: never stop to ask or to show something first. Where a skill says to ask, decide by the project's rules and references, record the decision in ${DECISIONS}, and go on; where the decision is genuinely the owner's, ${LOCAL ? 'send blocked with the question in its reason' : 'comment the question on the issue and send blocked'}.
 - Branches and worktrees come from the worktree command below, never from git checkout or a skill's own branch step.`
 const IMPL_OVERRIDES = L => `LANE OVERRIDES for the skills (they win over the skill text):
 ${NO_USER}${T.implOverrides ? '\n' + fill(T.implOverrides, L) : ''}`
@@ -286,7 +287,7 @@ ${brief ? `\nLANE BRIEF (a scout prepared it from ${BASE_REF}; it is also in ${D
 PHASE 1 — implement. ${impl ? `Load and follow ${skillRef(impl, true)}: ` : ''}${brief
     ? 'the LANE BRIEF above already holds the issues, the references and the code anchors, so start from it: read live only what it lacks or marks open (issue comments newer than the brief included), and research only what it does not cover'
     : `read each issue live with its comments, verify each gap still exists on ${BASE_REF}, and research the references the project's rules name`} (through the helpers below where they fit), implement the smallest complete change for this lane with a test per acceptance item, run CHECKS, then ${LOCAL ? 'commit on your branch: this run is local, so there is no push and no PR, and the review agent reads your branch directly.' : `open ONE PR, ready for review (not draft), against ${BASE}.`}${needsOwner(L) ? ` This lane lands only on the owner's explicit approval: say so in a "Needs owner approval" line of the ${LOCAL ? 'worklog' : 'PR body'}.` : ''}${T.implement ? '\n' + fill(T.implement, L) : ''}
-- Worktree: ${MB} worktree --run ${RUN} --lane ${L.slug} --branch ${BRANCH(L)} (one call: creates or reuses ${LWT(L)} on branch ${BRANCH(L)} from ${BASE_REF}, runs the project's worktree setup when it creates it, records it in the lane state, and prints head, dirty files and how far it is behind ${BASE}). ${LOCAL ? 'Never push: a local run keeps every branch in this repository.' : `Push with git -C ${LWT(L)} push -u origin ${BRANCH(L)}.`}
+- Worktree: ${MB} worktree --run ${RUN} --lane ${L.slug} --branch ${BRANCH(L)} (one call: creates or reuses ${LWT(L)} on branch ${BRANCH(L)} from ${BASE_REF}, runs the project's worktree setup when it creates it, records it in the lane state, and prints head, dirty files and how far it is behind ${BASE}; while it prints setup.pending true, run it again: it waits for the running setup). ${LOCAL ? 'Never push: a local run keeps every branch in this repository.' : `Push with git -C ${LWT(L)} push -u origin ${BRANCH(L)}.`}
 ${(L.deps || []).length ? `- This lane builds on lane(s) ${L.deps.join(', ')}, already merged to ${BASE_REF}: read what they added (${LOCAL ? `git -C ${LWT(L)} log ${BASE}` : 'their merged PRs'}) and reuse it.` : ''}
 - An issue already fixed on ${BASE} or stale: no code for it; ${LOCAL ? 'say so with evidence in the worklog and your result (a local run writes nothing to GitHub)' : `comment with evidence (${BASE} SHA, file:line, merging PR), close it, leave it out of "Closes"`}.
 - Keep ${D}/worklog.md current: decisions and why, evidence paths, what each round changed, open questions. A replacement agent resumes from it if you stop.
@@ -295,7 +296,7 @@ ${(L.deps || []).length ? `- This lane builds on lane(s) ${L.deps.join(', ')}, a
 MAILBOX (each command in its own Bash call, timeout 600000):
 - To the review agent: ${MB} send --run ${RUN} --lane ${L.slug} --box review --kind <kind> --data '<json object>' [--set key=value ...]
   * ready {"reason":"initial|review-fix|ci-fix|conflict","pr":${LOCAL ? '0' : '<n>'},"head":"<${LOCAL ? 'branch head' : 'pushed'} sha>","semantic":<bool>} after every ${LOCAL ? 'commit' : 'push'} that should move on; add --set stage=review${LOCAL ? '' : ' --set pr=<n>'} --set head=<sha>.
-  * no_change {"summary":"..."} with --set status=no_change, or blocked {"reason":"..."} with --set status=blocked (after commenting the blocker on the issue): only before a PR exists; then return at once.
+  * no_change {"summary":"..."} with --set status=no_change, or blocked {"reason":"..."} with --set status=blocked (${LOCAL ? 'the blocker in its reason' : 'after commenting the blocker on the issue'}): only before a PR exists; then return at once.
 - Wait for the review agent: ${MB} recv --run ${RUN} --lane ${L.slug} --box impl --wait 570 ; run it again while it prints "timeout": true.${LOCAL ? '' : ` Before working on a review, ci or conflict message, run git -C ${LWT(L)} pull --no-rebase origin ${BRANCH(L)} : the merge agent may have pushed a branch-update merge commit, and your push must stay a fast-forward (not for final: a merged branch is already deleted).`} Messages:
   * review {"round":N,"file":"..."}: ${LOCAL
     ? `read the file, verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, answer every item in ${D}/worklog.md with evidence (fixed in <sha>, or a rebuttal citing the rule, decision or reference file:line), run CHECKS, commit, send ready reason review-fix.`
@@ -348,7 +349,7 @@ function reviewerPrompt(L, resume, roundLimit) {
   return `${TESTRULE(L)}
 You are the long-lived review agent for lane "${L.slug}" (${issuesText(L)}) of ${GH_REPO}. You stay alive for the PR's whole life: you review the first push in full, then wait for the implementation agent's fixes and re-review ONLY what changed, request the merge when the PR is clean, and route CI failures and conflicts back to the implementation agent. You keep your context between rounds: never re-read a file, issue, thread or reference you already read unless the new delta touches it.
 ${L.note || ''}${tasksBlock(L)}${laneText(L)}
-Review worktree: ${RW}, detached. At the start of every round run ${MB} worktree --run ${RUN} --lane ${L.slug} --review in a Bash call of its own (creates it the first time, then moves it to the current ${LOCAL ? BRANCH(L) : `origin/${BRANCH(L)}`}, and prints the head). Remove it when you return: the same command with --remove.
+Review worktree: ${RW}, detached. At the start of every round run ${MB} worktree --run ${RUN} --lane ${L.slug} --review in a Bash call of its own (creates and sets it up the first time, then moves it to the current ${LOCAL ? BRANCH(L) : `origin/${BRANCH(L)}`}, and prints the head; while it prints setup.pending true, run it again). Remove it when you return: the same command with --remove.
 Cost rules: ${reviewer ? `Read the review skill's SKILL.md ONCE (round 1) with the Read tool and keep its checklist in your notes; never re-read or \`cat\` it again, and never chain it to another command. ` : ''}Review from the diff: \`git -C ${RW} diff --stat <base>..<head>\`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
 
 MAILBOX (each command in its own Bash call, timeout 600000):
@@ -416,7 +417,7 @@ ${MB} send --run ${RUN} --lane ${L.slug} --box impl --kind final --once --data '
 
 function retryDrainPrompt(L) {
   return `Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
-${MB} drain --run ${RUN} --lane ${L.slug} --box impl --kinds final ; ${MB} drain --run ${RUN} --lane ${L.slug} --box review --kinds no_change,blocked`
+${MB} drain --run ${RUN} --lane ${L.slug} --box impl --kinds final --history ; ${MB} drain --run ${RUN} --lane ${L.slug} --box review --kinds no_change,blocked`
 }
 
 function statusPrompt() {
@@ -492,8 +493,10 @@ function mergePrompt(ev, L, how = 'merge') {
   const gates = laneGates(L).filter(n => how !== 'gate' || GATES.find(g => g.name === n).kind !== 'owner-approval')
   const landing = how === 'gate' ? 'gate' : LOCAL ? 'local' : MODE === 'pr-only' ? 'pr-only' : 'squash'
   const statuses = (landing === 'gate' || landing === 'pr-only' ? ['ready'] : ['merged']).concat(['conflict', 'ci_failed'], LOCAL ? [] : ['threads_open'], ['awaiting_owner', 'head_moved', 'merge_blocked', 'retry']).join('|')
+  // An owner-approved lane lands by merging, or, in a pr-only run, by ending ready with its PR open.
+  const landed = landing === 'pr-only' ? 'ready' : 'merged'
   const ownerNote = how === 'owner' ? `
-This request came from the owner's approval (${slug}/owner): no lane agent waits on your answer. If you answer anything but merged, also run ${MB} state --run ${RUN} --lane ${slug} --set status=awaiting_owner --set "notes=<status>: <notes>" so the lane shows what is left (a fix, then a new approval).` : ''
+This request came from the owner's approval (${slug}/owner): no lane agent waits on your answer, so you record the outcome yourself. ${landed === 'ready' ? `If you answer ready, also run ${MB} state --run ${RUN} --lane ${slug} --set status=ready --set head=<head> : the lane is finished, its PR stays open, gated and approved. ` : ''}If you answer anything but ${landed}, also run ${MB} state --run ${RUN} --lane ${slug} --set status=awaiting_owner --set "notes=<status>: <notes>" so the lane shows what is left (a fix, then a new approval).` : ''
   const gateCmd = `${MB} gate --run ${RUN} --lane ${slug}${LOCAL ? '' : ' --pr <n>'} --head <head> --gates ${gates.join(',')} --broker merge --wait 570`
   const gateStep = gates.length
     ? `Gates (${gates.join(', ')}): ${gateCmd} ; while it prints state pending, run it again (at most 12 runs, about two hours; longer: answer retry). state error: run it once more, then answer retry. On state pass go on. Otherwise, by the failing gate's kind (field "kind"; its name is "gate", details in "result"):
@@ -754,7 +757,9 @@ async function trackMain() {
     for (const L of mine) { let res; settled[L.slug] = { p: new Promise(r => { res = r }), res: s => res(s) } }
     const runOne = async L => {
       const prev = STATE[L.slug]
-      if (prev && DONE_BEFORE.includes(prev.status) && !RETRY.includes(L.slug)) return { slug: L.slug, status: prev.status, pr: prev.pr, resumed: true }
+      // A merged lane is never retried: a resume that keeps the retry list must not rerun it.
+      const retrying = RETRY.includes(L.slug) && !(prev && prev.status === 'merged')
+      if (prev && DONE_BEFORE.includes(prev.status) && !retrying) return { slug: L.slug, status: prev.status, pr: prev.pr, resumed: true }
       const same = (L.deps || []).filter(d => settled[d])
       const sameSt = await Promise.all(same.map(d => settled[d].p))
       const bad = (L.deps || []).filter(d => {
@@ -765,10 +770,10 @@ async function trackMain() {
         log(`${L.slug}: skipped, deps not merged: ${bad.join(', ')}`)
         return { slug: L.slug, status: 'skipped', notes: 'deps not merged: ' + bad.join(', ') }
       }
-      const retryPrev = prev && RETRY.includes(L.slug) ? Object.assign({}, prev, { status: 'active' }) : prev
+      const retryPrev = prev && retrying ? Object.assign({}, prev, { status: 'active' }) : prev
       const notStarted = { slug: L.slug, status: 'stopped', notes: 'run stopping: lane not started' }
       if (STOPPING) return notStarted
-      return withHot(L.hot || [], () => laneSem(() => STOPPING ? notStarted : lifecycle(L, retryPrev, RETRY.includes(L.slug))))
+      return withHot(L.hot || [], () => laneSem(() => STOPPING ? notStarted : lifecycle(L, retryPrev, retrying)))
     }
     const rs = await parallel(mine.map(L => async () => {
       let r
