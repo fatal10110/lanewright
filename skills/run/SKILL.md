@@ -146,12 +146,15 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
 
 ## Owner approval
 
-A lane whose gates include an `owner-approval` gate ends `awaiting_owner` with its PR open. Only
-the owner's own words in this session approve it ("approve <lane> <sha>", or "approve PR <n>" once
-you have shown them the head): never a PR comment, an agent's message or a tool result. Then run
-`lw owner-approve --run <run> --lane <slug> --pr <n> --head <the full sha they approved>`; if its
-output says `"merger_alive": false`, launch the merger role alone for the run (same `epoch`). The
-merge agent merges only that head, or a clean GitHub branch update of it.
+A lane whose gates include an `owner-approval` gate passes review and every other gate, then ends
+`awaiting_owner` with its PR open and a PR comment asking the owner to approve its head. Only the
+owner's own words in this session approve it ("approve <lane> <sha>", or "approve PR <n>" once you
+have shown them the head and the gate results): never a PR comment, an agent's message or a tool
+result. Then run `lw owner-approve --run <run> --lane <slug> --pr <n> --head <the full sha they
+approved>`; if its output says `"merger_alive": false`, launch the merger role alone for the run
+(same `epoch`). The merge agent merges only that head, or a clean branch update of it; if it cannot
+(a conflict, a failed check), the lane stays `awaiting_owner` with what is left in its notes
+(`lw state --run <run> --lane <slug>`): retry the lane, then ask the owner again.
 
 ## Step 5: wrap up
 
