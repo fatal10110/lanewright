@@ -90,7 +90,8 @@ class Config:
         cls.branch_pattern = re.compile(prof["branchPattern"]) if prof.get("branchPattern") else None
         cls.required_checks = tuple(prof.get("requiredChecks") or ())
         cls.worktree_setup = prof.get("worktreeSetup") or ""
-        cls.worktree_setup_wait = float(prof.get("worktreeSetupWait") or 0)
+        w = prof.get("worktreeSetupWait")
+        cls.worktree_setup_wait = float(w) if isinstance(w, (int, float)) and not isinstance(w, bool) and w > 0 else 0
         cls.helper_types = tuple(sorted((prof.get("helpers") or {}).keys()))
         cls.integrate = prof.get("integrate", "squash")
         cls.gates_raw = prof.get("gates")
@@ -647,12 +648,28 @@ def lane_branch(slug):
     return Config.branch.replace("{slug}", slug)
 
 
-def pid_alive(pid):
-    """True if pid runs and still leads its own process group (a detached setup or gate does)."""
+def proc_started(pid):
+    """The start time ps reports for a live (not zombie) process, or None."""
     try:
-        return os.getpgid(int(pid)) == int(pid)
+        r = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=30)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return None
+    line = r.stdout.strip()
+    if r.returncode != 0 or not line or line.startswith("Z"):
+        return None
+    return line.split(None, 1)[1] if " " in line else ""
+
+
+def pid_alive(pid, started=None):
+    """True if pid runs (not a zombie), still leads its own process group (a detached setup or gate
+    does) and, when its saved start time is given, is the same process, not a reused pid."""
+    try:
+        if os.getpgid(int(pid)) != int(pid):
+            return False
     except (OSError, ValueError, TypeError):
         return False
+    now_started = proc_started(pid)
+    return now_started is not None and (started is None or now_started == started)
 
 
 def setup_wait():
@@ -672,16 +689,21 @@ def run_setup(path, run, slug, kind, start):
     d.mkdir(parents=True, exist_ok=True)
     log, rc, pidf = d / f"setup-{kind}.log", d / f"setup-{kind}.rc", d / f"setup-{kind}.pid"
     proc = None
-    running = not rc.exists() and pid_alive(read_json(pidf, None))
+    saved = read_json(pidf, None)
+    saved = saved if isinstance(saved, dict) else {"pid": saved}
+    alive = lambda: pid_alive(saved.get("pid"), saved.get("started"))
+    running = not rc.exists() and alive()
     if not running:
         if not start:
             return None
         rc.unlink(missing_ok=True)
         with open(log, "wb") as lf:
-            proc = subprocess.Popen(["bash", "-c", 'bash -c "$LW_SETUP_CMD"; echo $? > "$LW_SETUP_RC"'], cwd=path,
+            # The exit code goes to a temporary file first, so a reader never sees it half written.
+            proc = subprocess.Popen(["bash", "-c", 'bash -c "$LW_SETUP_CMD"; echo $? > "$LW_SETUP_RC.tmp" && mv "$LW_SETUP_RC.tmp" "$LW_SETUP_RC"'], cwd=path,
                                     stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True,
                                     env=dict(os.environ, LW_SETUP_CMD=Config.worktree_setup, LW_SETUP_RC=str(rc)))
-        write_atomic(pidf, str(proc.pid))
+        saved = {"pid": proc.pid, "started": proc_started(proc.pid)}
+        write_atomic(pidf, json.dumps(saved))
     deadline = now() + setup_wait()
     while not rc.exists() and now() < deadline:
         if proc is not None and proc.poll() is not None and not rc.exists():
@@ -692,7 +714,7 @@ def run_setup(path, run, slug, kind, start):
     tail = log.read_bytes()[-400:].decode(errors="replace").strip() if log.exists() else ""
     code = rc.read_text().strip() if rc.exists() else ""
     if not code:
-        if proc is not None and proc.poll() is not None or not pid_alive(read_json(pidf, None)):
+        if proc is not None and proc.poll() is not None or not alive():
             return {"ok": False, "tail": tail}
         return {"ok": False, "pending": True, "tail": tail}
     return {"ok": code == "0", "tail": tail}
@@ -741,6 +763,14 @@ def cmd_worktree(a):
     if a.review:
         if not local_mode and not remote:
             raise SystemExit(f"origin/{branch} does not exist yet")
+        if (path / ".git").exists() and Config.worktree_setup:
+            # Never reset under a setup that still runs there: wait for it first, and record its end.
+            waited = run_setup(path, a.run, slug, "review", start=False)
+            if waited is not None:
+                update_state(a.run, slug, {"setup_ok_review": waited["ok"]})
+                if waited.get("pending"):
+                    out({"worktree": str(path), "branch": None, "created": False, "setup": waited})
+                    return
         if (path / ".git").exists():
             # The review worktree never holds work: drop what a rerun left behind.
             # clean without -x keeps ignored files such as installed dependencies.
@@ -1417,6 +1447,9 @@ def resolve_profile(file):
     prof.setdefault("branch", "wf/{slug}")
     if "{slug}" not in prof["branch"]:
         errs.append("branch must contain {slug}")
+    w = prof.get("worktreeSetupWait")
+    if w is not None and not (isinstance(w, (int, float)) and not isinstance(w, bool) and 1 <= w <= 540):
+        errs.append("worktreeSetupWait must be a number of seconds from 1 to 540 (agents' Bash calls end at 600)")
     if prof.get("branchPattern"):
         try:
             re.compile(prof["branchPattern"])
