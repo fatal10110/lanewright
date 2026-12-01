@@ -71,6 +71,7 @@ class Config:
     branch_pattern = None
     required_checks = ()  # check-run names CI must report green before a merge
     worktree_setup = ""   # shell command run in a newly created worktree
+    worktree_setup_wait = 0  # seconds one worktree call waits for the setup (0: 480)
     helper_types = ()     # helper request types the helper broker serves
     integrate = "squash"  # squash | pr-only | local (a plan's "integrate" wins for its run)
     gates_raw = None      # the profile's gates as written; None: the default for the run's mode
@@ -89,6 +90,7 @@ class Config:
         cls.branch_pattern = re.compile(prof["branchPattern"]) if prof.get("branchPattern") else None
         cls.required_checks = tuple(prof.get("requiredChecks") or ())
         cls.worktree_setup = prof.get("worktreeSetup") or ""
+        cls.worktree_setup_wait = float(prof.get("worktreeSetupWait") or 0)
         cls.helper_types = tuple(sorted((prof.get("helpers") or {}).keys()))
         cls.integrate = prof.get("integrate", "squash")
         cls.gates_raw = prof.get("gates")
@@ -292,10 +294,14 @@ def cmd_recv(a):
 
 
 def cmd_drain(a):
-    """Discard unconsumed messages: all of them, or only the given kinds (leaving the rest queued)."""
+    """Discard unconsumed messages: all of them, or only the given kinds (leaving the rest queued).
+
+    --history also retires messages of those kinds that were already read, so `send --once` no
+    longer takes an earlier run's final for a duplicate of the next one.
+    """
     bd = box_dir(a.run, a.lane, a.box)
     kinds = {k for k in (a.kinds or "").split(",") if k}
-    after = read_json(bd / ".cursor", 0)
+    after = 0 if a.history else read_json(bd / ".cursor", 0)
     n = 0
     for m in pending_messages(bd, after):
         if not kinds or m["kind"] in kinds:
@@ -641,21 +647,55 @@ def lane_branch(slug):
     return Config.branch.replace("{slug}", slug)
 
 
-def run_setup(path):
-    """Run the profile's worktreeSetup command in a lane worktree (install deps, seed builds).
-
-    It stays inside one agent call's budget (LW_SETUP_TIMEOUT, default 480 s); a setup that fails
-    or runs out of time is reported and rerun by the next worktree call.
-    """
-    if not Config.worktree_setup:
-        return None
+def pid_alive(pid):
+    """True if pid runs and still leads its own process group (a detached setup or gate does)."""
     try:
-        r = subprocess.run(["bash", "-c", Config.worktree_setup], cwd=path, capture_output=True, text=True,
-                           timeout=float(os.environ.get("LW_SETUP_TIMEOUT", "480")))
-    except subprocess.TimeoutExpired as e:
-        tail = ((e.stdout or b"") + (e.stderr or b"")).decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "") + (e.stderr or "")
-        return {"ok": False, "timeout": True, "tail": tail.strip()[-400:]}
-    return {"ok": r.returncode == 0, "tail": (r.stdout + r.stderr).strip()[-400:]}
+        return os.getpgid(int(pid)) == int(pid)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def setup_wait():
+    return float(os.environ.get("LW_SETUP_TIMEOUT") or Config.worktree_setup_wait or 480)
+
+
+def run_setup(path, run, slug, kind, start):
+    """Run (or wait for) the profile's worktreeSetup command in a lane worktree.
+
+    The setup runs detached, in its own session, logging to the lane's setup-<kind>.log and writing
+    its exit code to setup-<kind>.rc, so a killed agent call does not kill it and a setup longer
+    than one call keeps going. Each call waits at most worktreeSetupWait seconds (LW_SETUP_TIMEOUT
+    overrides, default 480): a setup still running then reports pending, and the next call waits
+    for it instead of starting another. With start false, only a running setup is waited for.
+    """
+    d = lane_dir(run, slug)
+    d.mkdir(parents=True, exist_ok=True)
+    log, rc, pidf = d / f"setup-{kind}.log", d / f"setup-{kind}.rc", d / f"setup-{kind}.pid"
+    proc = None
+    running = not rc.exists() and pid_alive(read_json(pidf, None))
+    if not running:
+        if not start:
+            return None
+        rc.unlink(missing_ok=True)
+        with open(log, "wb") as lf:
+            proc = subprocess.Popen(["bash", "-c", 'bash -c "$LW_SETUP_CMD"; echo $? > "$LW_SETUP_RC"'], cwd=path,
+                                    stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True,
+                                    env=dict(os.environ, LW_SETUP_CMD=Config.worktree_setup, LW_SETUP_RC=str(rc)))
+        write_atomic(pidf, str(proc.pid))
+    deadline = now() + setup_wait()
+    while not rc.exists() and now() < deadline:
+        if proc is not None and proc.poll() is not None and not rc.exists():
+            break  # the wrapper died without writing its code
+        time.sleep(0.2)
+    if proc is not None and rc.exists():
+        proc.wait()
+    tail = log.read_bytes()[-400:].decode(errors="replace").strip() if log.exists() else ""
+    code = rc.read_text().strip() if rc.exists() else ""
+    if not code:
+        if proc is not None and proc.poll() is not None or not pid_alive(read_json(pidf, None)):
+            return {"ok": False, "tail": tail}
+        return {"ok": False, "pending": True, "tail": tail}
+    return {"ok": code == "0", "tail": tail}
 
 
 def cmd_worktree(a):
@@ -663,7 +703,7 @@ def cmd_worktree(a):
 
     Default: the implementation worktree wf-<slug> on --branch (default: the profile's branch
     template; reused if it exists, else from the local branch, else from origin/<branch>, else new
-    from origin/<base>). A newly created implementation worktree runs the profile's worktreeSetup.
+    from origin/<base>). A new worktree (implementation or review) runs the profile's worktreeSetup.
     --review: the detached review worktree review-<slug>, moved to the current origin/<branch>
     (in local mode: the local branch). The base is the run plan's "base", else the profile's.
     --remove: remove the worktree (and, for the implementation one, the local branch).
@@ -728,16 +768,21 @@ def cmd_worktree(a):
     counts = git("-C", path, "rev-list", "--left-right", "--count", f"{base_ref}...HEAD").stdout.split()
     res = {"worktree": str(path), "branch": None if a.review else branch, "head": head, "created": created,
            "dirty_files": dirty, "behind_base": int(counts[0]), "ahead_of_base": int(counts[1])}
+    st = read_json(lane_dir(a.run, slug) / "state.json", {})
     if not a.review:
-        st = read_json(lane_dir(a.run, slug) / "state.json", {})
         changes = {"worktree": str(path), "branch": branch}
         if not st.get("stage"):
             changes["stage"] = "impl"
         update_state(a.run, slug, changes)
-        # A new worktree, or one whose earlier setup failed or ran out of time, (re)runs the setup.
-        if Config.worktree_setup and (created or st.get("setup_ok") is False):
-            res["setup"] = run_setup(path)
-            update_state(a.run, slug, {"setup_ok": res["setup"]["ok"]})
+    if Config.worktree_setup:
+        # A new worktree, or one whose setup never finished well (failed, still running, or cut
+        # off with the agent call that ran it), (re)runs the setup or waits for the running one.
+        kind = "review" if a.review else "impl"
+        key = f"setup_ok_{kind}" if a.review else "setup_ok"
+        if created or st.get(key) is not True:
+            update_state(a.run, slug, {key: False})
+            res["setup"] = run_setup(path, a.run, slug, kind, start=True)
+            update_state(a.run, slug, {key: res["setup"]["ok"]})
     out(res)
 
 
@@ -902,14 +947,6 @@ def gate_ci(a, g):
 def gate_threads(a, g):
     open_ = unresolved_threads(a.pr)
     return {"state": "pass"} if not open_ else {"state": "fail", "threads": open_}
-
-
-def pid_alive(pid):
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, ValueError, TypeError):
-        return False
 
 
 def gate_local(a, g):
@@ -1446,6 +1483,7 @@ def main(argv=None):
     s.add_argument("--lane", required=True)
     s.add_argument("--box", required=True)
     s.add_argument("--kinds", help="comma-separated kinds to discard; default all")
+    s.add_argument("--history", action="store_true", help="also retire messages of these kinds already read")
 
     s = add("state", cmd_state)
     s.add_argument("--lane", required=True)

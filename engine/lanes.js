@@ -271,7 +271,7 @@ ${brief ? `\nLANE BRIEF (a scout prepared it from ${BASE_REF}; it is also in ${D
 PHASE 1 — implement. ${impl ? `Load and follow ${skillRef(impl, true)}: ` : ''}${brief
     ? 'the LANE BRIEF above already holds the issues, the references and the code anchors, so start from it: read live only what it lacks or marks open (issue comments newer than the brief included), and research only what it does not cover'
     : `read each issue live with its comments, verify each gap still exists on ${BASE_REF}, and research the references the project's rules name`} (through the helpers below where they fit), implement the smallest complete change for this lane with a test per acceptance item, run CHECKS, then ${LOCAL ? 'commit on your branch: this run is local, so there is no push and no PR, and the review agent reads your branch directly.' : `open ONE PR, ready for review (not draft), against ${BASE}.`}${needsOwner(L) ? ` This lane lands only on the owner's explicit approval: say so in a "Needs owner approval" line of the ${LOCAL ? 'worklog' : 'PR body'}.` : ''}${T.implement ? '\n' + fill(T.implement, L) : ''}
-- Worktree: ${MB} worktree --run ${RUN} --lane ${L.slug} --branch ${BRANCH(L)} (one call: creates or reuses ${LWT(L)} on branch ${BRANCH(L)} from ${BASE_REF}, runs the project's worktree setup when it creates it, records it in the lane state, and prints head, dirty files and how far it is behind ${BASE}). ${LOCAL ? 'Never push: a local run keeps every branch in this repository.' : `Push with git -C ${LWT(L)} push -u origin ${BRANCH(L)}.`}
+- Worktree: ${MB} worktree --run ${RUN} --lane ${L.slug} --branch ${BRANCH(L)} (one call: creates or reuses ${LWT(L)} on branch ${BRANCH(L)} from ${BASE_REF}, runs the project's worktree setup when it creates it, records it in the lane state, and prints head, dirty files and how far it is behind ${BASE}; while it prints setup.pending true, run it again: it waits for the running setup). ${LOCAL ? 'Never push: a local run keeps every branch in this repository.' : `Push with git -C ${LWT(L)} push -u origin ${BRANCH(L)}.`}
 ${(L.deps || []).length ? `- This lane builds on lane(s) ${L.deps.join(', ')}, already merged to ${BASE_REF}: read what they added (${LOCAL ? `git -C ${LWT(L)} log ${BASE}` : 'their merged PRs'}) and reuse it.` : ''}
 - An issue already fixed on ${BASE} or stale: no code for it; ${LOCAL ? 'say so with evidence in the worklog and your result (a local run writes nothing to GitHub)' : `comment with evidence (${BASE} SHA, file:line, merging PR), close it, leave it out of "Closes"`}.
 - Keep ${D}/worklog.md current: decisions and why, evidence paths, what each round changed, open questions. A replacement agent resumes from it if you stop.
@@ -333,7 +333,7 @@ function reviewerPrompt(L, resume, roundLimit) {
   return `${TESTRULE(L)}
 You are the long-lived review agent for lane "${L.slug}" (${issuesText(L)}) of ${GH_REPO}. You stay alive for the PR's whole life: you review the first push in full, then wait for the implementation agent's fixes and re-review ONLY what changed, request the merge when the PR is clean, and route CI failures and conflicts back to the implementation agent. You keep your context between rounds: never re-read a file, issue, thread or reference you already read unless the new delta touches it.
 ${L.note || ''}${tasksBlock(L)}${laneText(L)}
-Review worktree: ${RW}, detached. At the start of every round run ${MB} worktree --run ${RUN} --lane ${L.slug} --review in a Bash call of its own (creates it the first time, then moves it to the current ${LOCAL ? BRANCH(L) : `origin/${BRANCH(L)}`}, and prints the head). Remove it when you return: the same command with --remove.
+Review worktree: ${RW}, detached. At the start of every round run ${MB} worktree --run ${RUN} --lane ${L.slug} --review in a Bash call of its own (creates and sets it up the first time, then moves it to the current ${LOCAL ? BRANCH(L) : `origin/${BRANCH(L)}`}, and prints the head; while it prints setup.pending true, run it again). Remove it when you return: the same command with --remove.
 Cost rules: ${reviewer ? `Read the review skill's SKILL.md ONCE (round 1) with the Read tool and keep its checklist in your notes; never re-read or \`cat\` it again, and never chain it to another command. ` : ''}Review from the diff: \`git -C ${RW} diff --stat <base>..<head>\`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
 
 MAILBOX (each command in its own Bash call, timeout 600000):
@@ -401,7 +401,7 @@ ${MB} send --run ${RUN} --lane ${L.slug} --box impl --kind final --once --data '
 
 function retryDrainPrompt(L) {
   return `Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
-${MB} drain --run ${RUN} --lane ${L.slug} --box impl --kinds final ; ${MB} drain --run ${RUN} --lane ${L.slug} --box review --kinds no_change,blocked`
+${MB} drain --run ${RUN} --lane ${L.slug} --box impl --kinds final --history ; ${MB} drain --run ${RUN} --lane ${L.slug} --box review --kinds no_change,blocked`
 }
 
 function statusPrompt() {
@@ -719,7 +719,9 @@ async function trackMain() {
     for (const L of mine) { let res; settled[L.slug] = { p: new Promise(r => { res = r }), res: s => res(s) } }
     const runOne = async L => {
       const prev = STATE[L.slug]
-      if (prev && DONE_BEFORE.includes(prev.status) && !RETRY.includes(L.slug)) return { slug: L.slug, status: prev.status, pr: prev.pr, resumed: true }
+      // A merged lane is never retried: a resume that keeps the retry list must not rerun it.
+      const retrying = RETRY.includes(L.slug) && !(prev && prev.status === 'merged')
+      if (prev && DONE_BEFORE.includes(prev.status) && !retrying) return { slug: L.slug, status: prev.status, pr: prev.pr, resumed: true }
       const same = (L.deps || []).filter(d => settled[d])
       const sameSt = await Promise.all(same.map(d => settled[d].p))
       const bad = (L.deps || []).filter(d => {
@@ -730,10 +732,10 @@ async function trackMain() {
         log(`${L.slug}: skipped, deps not merged: ${bad.join(', ')}`)
         return { slug: L.slug, status: 'skipped', notes: 'deps not merged: ' + bad.join(', ') }
       }
-      const retryPrev = prev && RETRY.includes(L.slug) ? Object.assign({}, prev, { status: 'active' }) : prev
+      const retryPrev = prev && retrying ? Object.assign({}, prev, { status: 'active' }) : prev
       const notStarted = { slug: L.slug, status: 'stopped', notes: 'run stopping: lane not started' }
       if (STOPPING) return notStarted
-      return withHot(L.hot || [], () => laneSem(() => STOPPING ? notStarted : lifecycle(L, retryPrev, RETRY.includes(L.slug))))
+      return withHot(L.hot || [], () => laneSem(() => STOPPING ? notStarted : lifecycle(L, retryPrev, retrying)))
     }
     const rs = await parallel(mine.map(L => async () => {
       let r

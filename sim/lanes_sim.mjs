@@ -118,6 +118,7 @@ function world(cap, scen) {
     const slug = (rest || '').split('#')[0]
     if (kind === 'status') return { lines: scen.$status || [] }
     if (kind === 'drain') {
+      scen.$drainPrompts = (scen.$drainPrompts || []).concat(prompt)
       lane(slug).impl = lane(slug).impl.filter(m => m.kind !== 'final')
       lane(slug).review = lane(slug).review.filter(m => m.kind !== 'no_change' && m.kind !== 'blocked')
       return { lines: [] }
@@ -578,6 +579,16 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   const res = await new AF('args', 'agent', 'parallel', 'log', 'phase', SRC)({ run: 'sim', track: 'A', plan: one, retry: ['u'], profile: PROFILE }, w.agent, w.parallel, () => {}, () => {})
   assert.equal(res[0].status, 'merged', JSON.stringify(res[0]))
   assert.ok(w.labels.indexOf('drain:u') >= 0 && w.labels.indexOf('drain:u') < w.labels.indexOf('impl:u'), 'drained before the agents start')
+  assert.ok(sc.$drainPrompts[0].includes('--box impl --kinds final --history'), 'finals already read are retired too, so send --once does not skip the next one')
+}
+
+// 18b. A merged lane is never retried, even when a resume keeps it in the retry list.
+{
+  const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('m', 'A')] }] }
+  const { res, w } = await run({ run: 'sim', track: 'A', plan: one, retry: ['m'], brief: false }, { $status: ['m|merged|merge|100|1'] })
+  assert.equal(res[0].status, 'merged')
+  assert.equal(res[0].resumed, true)
+  assert.ok(!w.labels.some(l => /^(impl|review|drain):m/.test(l)), 'no agent runs for a merged lane: ' + w.labels.join(' '))
 }
 
 // 22. Before the first push the implementation agent is working: no stall until maxImplMin,
