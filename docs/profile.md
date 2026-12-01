@@ -32,7 +32,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `integrate` | `squash` | how a clean lane lands: `squash` (merge its PR), `pr-only` (leave the PR open, reviewed and gated), `local` (no remote: squash the lane branch into a local branch); a plan's `integrate` wins for its run |
 | `gates` | unset: `["ci"]`, or `[]` for a local run | what must pass on a lane's head before it lands (below); unset, each run gets its own mode's default |
 | `worktreeSetup` | none | shell command run in a newly created lane worktree and review worktree (install dependencies, seed builds). It runs detached, so an interrupted agent call does not cut it off; a setup that failed or never finished runs again on the next `lw worktree` call |
-| `worktreeSetupWait` | 480 | seconds one `lw worktree` call waits for the setup; a longer setup reports `pending` and the next call waits for it again. Keep it under the agents' Bash timeout (600 s) |
+| `worktreeSetupWait` | 480 | seconds (1 to 540) one `lw worktree` call waits for the setup; a longer setup reports `pending` and the next call waits for it again |
 | `paths` | `{}` | named paths, made absolute, usable as `{{name}}` in every text |
 | `toolsDir` | none | the project's own agent tools, `{{tools}}` in texts |
 | `skills` | `{}` | `dir` (the skills directory), `implement`, `review`, `fixComments`: skill names the agents Read and follow; leave one out and the agent gets generic steps |
