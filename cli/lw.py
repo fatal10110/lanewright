@@ -1391,8 +1391,17 @@ def str_list(l, key):
     return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
 
 
+def plan_shape_errors(plan):
+    """The top-level shape every later check relies on."""
+    if not isinstance(plan, dict):
+        return ["the plan must be a JSON object"]
+    return [f"plan.{k} must be a list" for k in ("lanes", "waves", "tracks") if k in plan and not isinstance(plan[k], list)]
+
+
 def validate(plan):
-    errs = []
+    errs = plan_shape_errors(plan)
+    if errs:
+        return errs
     mode = plan.get("integrate") or Config.integrate
     if mode not in INTEGRATE_MODES:
         errs.append(f"integrate must be one of {', '.join(INTEGRATE_MODES)}")
@@ -1542,8 +1551,8 @@ def graph_levels(lanes):
 def cmd_graph(a):
     """The plan as a dependency graph: levels, conflicts between lanes, and a mermaid diagram."""
     plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
-    lanes = plan_lanes(plan)
     errs = validate(plan)
+    lanes = [] if errs else plan_lanes(plan)
     if errs:
         out({"ok": False, "errors": errs})
         sys.exit(1)

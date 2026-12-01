@@ -128,7 +128,8 @@ class GraphTest(unittest.TestCase):
 
     def test_validate_and_graph_report_malformed_plans_instead_of_crashing(self):
         bad = [{"tracks": ["A"], "waves": [{"lanes": ["oops", {"slug": "a", "track": "A", "issues": [1], "deps": 5, "hot": 7}]}, "x"]},
-               {"lanes": ["oops", {"slug": "a", "issues": [1], "deps": 5}]}]
+               {"lanes": ["oops", {"slug": "a", "issues": [1], "deps": 5}]},
+               {"tracks": ["A"], "waves": 5}, {"lanes": 5}, {"tracks": 5, "waves": []}, []]
         for plan in bad:
             p = Path(self.tmp.name) / "bad.json"
             p.write_text(json.dumps(plan))
@@ -137,7 +138,7 @@ class GraphTest(unittest.TestCase):
                 self.assertNotIn("Traceback", r.stderr, cmd)
                 got = json.loads(r.stdout)
                 self.assertFalse(got["ok"])
-                self.assertTrue(any("oops" in e or "lane" in e for e in got["errors"]), got)
+                self.assertTrue(got["errors"], got)
 
     def test_a_merged_lane_is_never_retried(self):
         self.plan([lane("a")])
