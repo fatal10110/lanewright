@@ -28,7 +28,9 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `base` | `main` | the branch lanes start from and merge into |
 | `branch` | `wf/{slug}` | a lane's branch; a lane's own `branch` wins |
 | `branchPattern` | none | a regex every lane branch must match (`lw validate`) |
-| `requiredChecks` | `[]` | check-run names that must be present and green before a merge (a name matches itself or `name (…)`) |
+| `requiredChecks` | `[]` | check-run names the `ci` gate needs present and green (a name matches itself or `name (…)`) |
+| `integrate` | `squash` | how a clean lane lands: `squash` (merge its PR), `pr-only` (leave the PR open, reviewed and gated), `local` (no remote: squash the lane branch into a local branch); a plan's `integrate` wins for its run |
+| `gates` | unset: `["ci"]`, or `[]` for a local run | what must pass on a lane's head before it lands (below); unset, each run gets its own mode's default |
 | `worktreeSetup` | none | shell command run in a newly created lane worktree and review worktree (install dependencies, seed builds). It runs detached, so an interrupted agent call does not cut it off; a setup that failed or never finished runs again on the next `lw worktree` call |
 | `worktreeSetupWait` | 480 | seconds (1 to 540) one `lw worktree` call waits for the setup; a longer setup reports `pending` and the next call waits for it again |
 | `paths` | `{}` | named paths, made absolute, usable as `{{name}}` in every text |
@@ -41,6 +43,70 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `commitTrailers` | `{}` | trailer per model alias, for lanes that run on another model (`implModel`) |
 | `prFooter` | none | the line PR bodies end with |
 | `text` | `{}` | prompt fragments (below) |
+
+## Gates
+
+The merge agent runs a lane's gates with `lw gate` before it merges; the first failing gate goes
+back to the lane. A gate is a name (`"ci"`) or an object:
+
+```json
+"gates": [
+  "ci",
+  "threads",
+  {"name": "verify", "kind": "local", "run": "corepack yarn verify", "timeoutMin": 40},
+  {"name": "owner", "kind": "owner-approval", "when": {"labels": "^safety$"}}
+]
+```
+
+| Kind | Passes when | On failure |
+| --- | --- | --- |
+| `ci` | every check run on the head finished green and `requiredChecks` are present | flake rerun, else a `ci/c<N>.md` file to the implementation agent |
+| `threads` | the PR has no unresolved review thread (GraphQL, or the REST route where GraphQL is refused) | `threads_open`: the reviewer triages them as its next round |
+| `local` | `run` exits 0 in a detached `gate-<lane>` worktree at the head, after `setup` (default `worktreeSetup`), within `timeoutMin` (default 30); runs in the background, once per head, and a lane's local gates run one at a time since they share the worktree (a newer head stops everything still running for an older one; `--rerun` forgets a finished result) | the log tail as a `ci/` file to the implementation agent |
+| `owner-approval` | the owner approved this PR head (`lw owner-approve`), or the head is a clean branch update of it (`lw head-check`) | `awaiting_owner` |
+
+A gate applies to a lane when it has no `when`, its `when` matches the lane (every listed lane
+field matches its regex: `labels`, `milestone`, `slug`, …), or the lane lists it in its own
+`gates`. Gates run in their listed order.
+
+### Owner approval
+
+A lane with an `owner-approval` gate never merges on its reviewer's request. When its review is
+clean, the reviewer asks the merger for a gate check: the merge agent runs every other gate of the
+lane on the head (CI, threads, local checks) and answers `ready` without merging. Only then does
+the reviewer ask the owner, on the PR, to approve that exact head sha (with the gate results), and
+the lane ends `awaiting_owner`, PR open. The owner approves in the session that runs the lanes,
+which then runs:
+
+```bash
+lw owner-approve --run <run> --lane <slug> --pr <n> --head <full sha>
+```
+
+That records the approval and queues a merge request from `<slug>/owner`; the merger serves it
+(relaunch the merger alone if it has ended) with all the lane's gates, the owner's included: it
+passes only for the approved head, or for a clean branch update of it (`lw head-check`: merges of
+the base whose tree is exactly the automatic merge; a hand-resolved conflict or extra edits need a
+new approval). If that merge does not happen (a conflict, a failed check), the merge agent records
+`awaiting_owner` with what is left in the lane's notes. Dependents of an `awaiting_owner` lane are
+skipped; relaunch with a new epoch once it has merged.
+
+The protection is in the prompts and the merger: no lane agent is told the approval command, a
+lane's own requests never merge it, and only the session the owner talks to runs `owner-approve`,
+on the owner's own words. The CLI itself cannot tell who runs it, so an agent that ignored its
+instructions could still call it; keep that in mind before using owner approval as a security
+boundary.
+
+## Integration branches and local runs
+
+- A plan's `"base": "feat/big"` makes every lane of that run branch from and land on `feat/big`
+  instead of the profile's base. `lw ensure-base --run <run>` creates it from the profile's base.
+  Open the integration PR yourself when the run is done.
+- `integrate: "local"` never talks to a remote: lanes commit on local branches, the reviewer
+  reads them, reviews live in the round files, and the merge agent squashes each lane into the
+  run's base with `lw local-merge` (plumbing only, no checkout). The base must be a branch no
+  worktree has checked out (`lw ensure-base` checks); only `local` and `owner-approval` gates apply.
+- `integrate: "pr-only"` reviews and gates every PR and leaves it open (status `ready`); lanes
+  cannot depend on each other, since nothing merges.
 
 ## Helpers
 

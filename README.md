@@ -12,8 +12,10 @@ Each lane gets:
   and conflict, handing over to a fresh agent at checkpoints to keep its context small;
 - a long-lived **review agent**. It reviews the first push in full, then re-reviews only each delta,
   keeping its context between rounds, and asks for the merge once the PR is clean;
-- a **merger** that works one PR at a time: it checks the approved head, updates the branch, waits
-  for CI and squash-merges.
+- a **merger** that works one lane at a time: it checks the approved head, updates the branch, runs
+  the lane's **gates** (CI, open review threads, local checks such as a full verify, the owner's
+  approval for sensitive lanes) and lands the lane: squash-merge, leave the PR open (`pr-only`), or
+  squash into a local branch with no remote at all (`local`).
 
 The agents talk through a file mailbox (`cli/lw.py`), so a run survives restarts and resumes from
 its saved state.
@@ -27,9 +29,9 @@ its saved state.
 | `agents/lw-*.md` | slim agent types, one per role, each with only the tools it uses |
 | `skills/run/` | the skill that plans, launches, monitors and resumes a run |
 | `docs/profile.md` | the project profile reference |
-| `examples/` | an example plan and the acis_golang profile |
+| `examples/` | an example plan, the acis_golang profile, and a gated profile (local verify, threads, owner approval) |
 | `sim/lanes_sim.mjs` | offline simulation of the engine with fake agents |
-| `tests/test_lw.py` | CLI tests |
+| `tests/` | CLI tests: mailbox and brokers (`test_lw.py`), gates and integration modes (`test_gates.py`) |
 
 ## Using it in a project
 

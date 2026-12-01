@@ -101,6 +101,11 @@ function world(cap, scen) {
       }
       const out = merge()
       if (out === 'merged') { post(slug, 'impl', 'final', { reason: 'merged' }); set(slug, { status: 'merged' }); return { status: 'merged', pr_number: sc.pr || 100, rounds: r.round, merge_sha: 'sha-' + slug, summary: '' } }
+      if (out === 'awaiting_owner' || out === 'ready') {
+        // An owner lane's clean gate check (ready) becomes a request to the owner.
+        const st = out === 'ready' && /lands only on the owner's explicit approval/.test(prompt) ? 'awaiting_owner' : out
+        post(slug, 'impl', 'final', { reason: st }); set(slug, { status: st }); return { status: st, pr_number: sc.pr || 100, rounds: r.round, summary: '' }
+      }
       if (out === 'ci_failed') post(slug, 'impl', 'ci', { file: 'c1' })
       if (out === 'conflict') post(slug, 'impl', 'conflict', { notes: 'x' })
     }
@@ -142,7 +147,7 @@ function world(cap, scen) {
       if (evs && evs.$reply) return evs.$reply
       return evs ? { events: evs, stop: false } : { events: [], stop: true }
     }
-    if (kind === 'merge') return { status: 'merged', answered: !/lane "nope"/.test(prompt), notes: '' }
+    if (kind === 'merge') { (scen.$mergePrompts ||= []).push(prompt); return { status: 'merged', answered: !/lane "nope"/.test(prompt), notes: '' } }
     if (kind === 'deliver') { (scen.$delivered ||= []).push(prompt); return 'ok' }
     return 'answer for ' + label
   }
@@ -481,7 +486,101 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.equal(w.models.find(([l]) => l === 'java-lookup:a/impl')[1], 'cheap')
 }
 
-// 18. Retrying an unresolved lane: the stale final of the earlier run is drained before any agent
+// 18. Gates per lane: a gate applies when it has no `when`, its `when` matches, or the lane names it;
+//     an owner-approval lane never asks for a merge and ends awaiting_owner, its dependents wait.
+{
+  const profile = { gates: ['ci', { kind: 'local', name: 'verify', run: 'make verify', when: { labels: '^ui$' } },
+    { kind: 'owner-approval', name: 'owner', when: { labels: '^safety$' } }] }
+  const lanes = [
+    { slug: 'plain', track: 'A', issues: [1] },
+    { slug: 'ui', track: 'A', issues: [2], labels: ['ui'] },
+    { slug: 'named', track: 'A', issues: [3], gates: ['verify'] },
+    { slug: 'dose', track: 'A', issues: [4], labels: ['safety'] },
+    { slug: 'after', track: 'A', issues: [5], deps: ['dose'] }]
+  const plan = { tracks: ['A'], waves: [{ name: '1', lanes }] }
+  const sc = { dose: { merges: ['ready'] } }
+  const { res, w } = await run({ run: 'sim', track: 'A', plan, profile, brief: false }, sc)
+  const r = by(res)
+  assert.equal(r.dose.status, 'awaiting_owner')
+  assert.equal(r.after.status, 'skipped', 'a lane waiting for its owner does not satisfy a dependency')
+  const rp = w.rev.dose.prompts[0]
+  assert.ok(rp.includes('your request never merges') && rp.includes('--type merge'), 'the owner lane asks for a gate check, not a merge')
+  assert.ok(rp.includes('ready (every gate but the owner') && rp.includes('send final {"reason":"awaiting_owner"}'))
+  assert.ok(rp.includes('"status":"ready|conflict|ci_failed|threads_open|awaiting_owner|head_moved|merge_blocked|retry"'), 'answers listed for the lane')
+  assert.ok(w.rev.plain.prompts[0].includes('--type merge'))
+  assert.ok(sc.dose.prompts[0].includes('"Needs owner approval"'))
+
+  // The merger: the gate list follows the lane; an owner lane's reviewer request runs every gate but
+  // the owner's and never merges; the owner's own request runs them all and records what is left.
+  const mscen = { $take: [[
+    { id: 'm1', type: 'merge', from: 'plain/review' }, { id: 'm2', type: 'merge', from: 'ui/review' },
+    { id: 'm3', type: 'merge', from: 'named/review' }, { id: 'm4', type: 'merge', from: 'dose/review' },
+    { id: 'm5', type: 'merge', from: 'dose/owner' }]] }
+  const m = await run({ run: 'sim', role: 'merger', plan, profile }, mscen)
+  const mp = Object.fromEntries(mscen.$mergePrompts.map(x => [x.match(/lane "([a-z-]+)"/)[1], x]))
+  assert.ok(mp.plain.includes('--gates ci --broker'), 'no when: every lane')
+  assert.ok(mp.ui.includes('--gates ci,verify --broker'), 'when matches')
+  assert.ok(mp.named.includes('--gates ci,verify --broker'), 'named by the lane')
+  const dose = mscen.$mergePrompts.filter(x => x.includes('lane "dose"'))
+  assert.equal(dose.length, 2)
+  assert.ok(dose[0].includes('--gates ci --broker') && dose[0].includes('never merge') && !dose[0].includes('merge_method=squash'), 'gate check only')
+  assert.ok(dose[1].includes('--gates ci,owner --broker') && dose[1].includes('merge_method=squash') && dose[1].includes('no lane agent waits on your answer'))
+  assert.ok(mp.plain.includes(' head-check --run sim --lane plain --approved <requested head>'), 'the head check goes through lw head-check')
+  assert.ok(mp.plain.includes('field "kind"'))
+  assert.equal(m.res.handled.length, 5)
+}
+
+// 19. pr-only: the merge agent gates the PR and never merges; the lane ends ready.
+{
+  const one = { tracks: ['A'], integrate: 'pr-only', waves: [{ name: '1', lanes: [lane('a', 'A')] }] }
+  const { res, w } = await run({ run: 'sim', track: 'A', plan: one, brief: false }, { a: { merges: ['ready'] } })
+  assert.equal(res[0].status, 'ready')
+  assert.ok(w.rev.a.prompts[0].includes('ready (this run leaves PRs open)'))
+  const mscen = { $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  await run({ run: 'sim', role: 'merger', plan: one }, mscen)
+  const mp = mscen.$mergePrompts[0]
+  assert.ok(mp.includes('never merge') && mp.includes('Answer ready') && !mp.includes('merge_method=squash'))
+}
+
+// 19b. pr-only with an owner-approval lane: the owner's approved head ends the lane ready (its PR
+//      open), not awaiting_owner again; a reviewer's request is only a gate check.
+{
+  const profile = { gates: ['ci', { kind: 'owner-approval', name: 'owner', when: { labels: '^safety$' } }] }
+  const one = { tracks: ['A'], integrate: 'pr-only', waves: [{ name: '1', lanes: [{ slug: 'dose', track: 'A', issues: [4], labels: ['safety'] }] }] }
+  const mscen = { $take: [[{ id: 'm1', type: 'merge', from: 'dose/review' }, { id: 'm2', type: 'merge', from: 'dose/owner' }]] }
+  await run({ run: 'sim', role: 'merger', plan: one, profile }, mscen)
+  const [gate, owner] = mscen.$mergePrompts
+  assert.ok(gate.includes('--gates ci --broker') && !gate.includes('--set status=ready'))
+  assert.ok(owner.includes('--gates ci,owner --broker') && !owner.includes('merge_method=squash'))
+  assert.ok(/If you answer ready, also run [^:]*? state --run sim --lane dose --set status=ready/.test(owner), 'the approved lane is recorded as finished')
+  assert.ok(owner.includes('If you answer anything but ready, also run'), 'ready is not sent back to the owner')
+}
+
+// 20. local: no push, no PR, no GitHub review; the merge agent squashes with lw local-merge, and
+//     the run's base (an integration branch) is what lanes branch from.
+{
+  const one = { tracks: ['A'], integrate: 'local', base: 'lanes/r1', waves: [{ name: '1', lanes: [lane('a', 'A')] }] }
+  const sa = {}
+  const { res, w } = await run({ run: 'sim', track: 'A', plan: one, brief: false }, { a: sa })
+  assert.equal(res[0].status, 'merged')
+  const ip = sa.prompts[0]
+  assert.ok(ip.includes('Never push') && ip.includes('no push and no PR') && !ip.includes('open ONE PR'))
+  assert.ok(ip.includes('from lanes/r1,') && !ip.includes('origin/lanes/r1'), 'local lanes branch from the local base')
+  assert.ok(ip.includes('"pr":0'))
+  assert.ok(ip.includes('write nothing to GitHub') && !ip.includes('close it, leave it out of "Closes"'), 'a local run writes nothing to GitHub')
+  for (const gh of ['comment the question on the issue', 'commenting the blocker on the issue', 'section of the PR body', '"Closes #n"']) assert.ok(!ip.includes(gh), 'local run told: ' + gh)
+  assert.ok(ip.includes('"Decisions" section of the lane worklog') && ip.includes('send blocked with the question in its reason'))
+  assert.ok(ip.includes('Report the checks you ran and their results in the lane worklog'), 'local default checks text')
+  const rp = w.rev.a.prompts[0]
+  assert.ok(rp.includes('the review lives only in the round file') && !rp.includes('post one GitHub review'))
+  const mscen = { $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  await run({ run: 'sim', role: 'merger', plan: one }, mscen)
+  const mp = mscen.$mergePrompts[0]
+  assert.ok(mp.includes(' local-merge --run sim --lane a --head <head>') && !mp.includes('pr-state'))
+  assert.ok(mp.includes('Gates: this lane has none'), 'local mode has no default CI gate')
+}
+
+// 21. Retrying an unresolved lane: the stale final of the earlier run is drained before any agent
 //     starts, and the lane resumes at stage fix with a fresh round budget.
 {
   const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('u', 'A')] }] }
@@ -508,7 +607,7 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.ok(!w.labels.some(l => /^(impl|review|drain):m/.test(l)), 'no agent runs for a merged lane: ' + w.labels.join(' '))
 }
 
-// 19. Before the first push the implementation agent is working: no stall until maxImplMin,
+// 22. Before the first push the implementation agent is working: no stall until maxImplMin,
 //     even after many watcher timeouts.
 {
   const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('a', 'A')] }] }
@@ -518,7 +617,7 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.equal(stall.res[0].status, 'stalled', 'maxImplMin still bounds it')
 }
 
-// 20. A helper whose agent type is missing runs on the default subagent; every request is answered.
+// 23. A helper whose agent type is missing runs on the default subagent; every request is answered.
 {
   const profile = { helpers: { lookup: { describe: 'x', agentType: 'java-lookup' } } }
   const scen = { $missing: ['java-lookup'], $take: [[{ id: 'h1', type: 'lookup', from: 'a/impl' }]] }
@@ -528,7 +627,7 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.ok(scen.$delivered.some(d => d.includes('answer for lookup:a/impl')), 'answered by the default subagent')
 }
 
-// 21. Lane placeholders are filled in every profile text, and every {slug} of a branch template.
+// 24. Lane placeholders are filled in every profile text, and every {slug} of a branch template.
 {
   const profile = {
     branch: 'lanes/{slug}/{slug}',
