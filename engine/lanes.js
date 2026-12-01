@@ -25,12 +25,15 @@ const WT = P.worktrees
 const STATE = P.state
 const TOOL = P.cli
 const RUN = A.run
-const ROLE = A.role === 'broker' ? 'helper' : (A.role || 'track')
+const ROLE = A.role === 'broker' ? 'helper' : (A.role || (Array.isArray((A.plan || {}).lanes) ? 'worker' : 'track'))
 const PLAN = A.plan || {}
 // A plan's base (an integration branch) wins over the profile's for its run.
 const BASE = PLAN.base || P.base || 'main'
-const TRACKS = PLAN.tracks || []
-const TRACK = A.track
+// A plan is waves and tracks, or a dependency graph (`lanes` with deps) that worker workflows
+// claim lanes from (lw claim). Workers stand in for tracks in the brokers' end condition.
+const GRAPH = Array.isArray(PLAN.lanes)
+const TRACKS = GRAPH ? (A.workers || ['w1']) : (PLAN.tracks || [])
+const TRACK = GRAPH ? A.worker : A.track
 const RUNDIR = STATE + '/' + RUN
 // Models per role. Nothing is hard-coded: a role the profile (or args.models) does not name runs on
 // the session model. impl/review: a lane's implModel/reviewModel overrides them for that lane.
@@ -89,9 +92,13 @@ if (!RUN) throw new Error('args.run is required')
 if (!ROOT || !String(ROOT).startsWith('/') || !WT || !STATE || !TOOL) throw new Error('args.profile must be the resolved profile that `lw profile` prints (root, worktrees, state and cli are missing)')
 if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(GH_REPO || '')) throw new Error('profile.repo must be owner/name')
 if (!['squash', 'pr-only', 'local'].includes(MODE)) throw new Error('integrate must be squash, pr-only or local')
-if (!['track', 'merger', 'helper'].includes(ROLE)) throw new Error('args.role must be track, merger or helper')
+if (!['track', 'worker', 'merger', 'helper'].includes(ROLE)) throw new Error('args.role must be track, worker, merger or helper')
+if (ROLE === 'track' && GRAPH) throw new Error('this plan is a dependency graph (lanes): launch workers (role worker), not tracks')
+if (ROLE === 'worker' && !GRAPH) throw new Error('role worker needs a dependency-graph plan (lanes); this plan has waves: launch tracks')
 if (ROLE === 'track' && !TRACKS.includes(TRACK)) throw new Error(`args.track ${TRACK} is not in plan.tracks ${TRACKS.join(',')}`)
-for (const L of (PLAN.waves || []).flatMap(w => w.lanes || [])) {
+if (GRAPH && ['merger', 'helper'].includes(ROLE) && !Array.isArray(A.workers)) throw new Error('a dependency-graph run needs args.workers (every worker\'s name) for the merger and the helper too: they end when every worker has finished')
+if (ROLE === 'worker' && !TRACKS.includes(TRACK)) throw new Error(`args.worker ${TRACK} is not in args.workers ${TRACKS.join(',')}`)
+for (const L of GRAPH ? PLAN.lanes : (PLAN.waves || []).flatMap(w => w.lanes || [])) {
   if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(L.slug || '')) throw new Error(`bad lane slug ${JSON.stringify(L.slug)}: run lw validate on the plan`)
 }
 if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(RUN) || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(EPOCH)) throw new Error('args.run and args.epoch must be simple names')
@@ -99,7 +106,7 @@ if (LANES * 2 > SLOTS) log(`warning: ${LANES} lanes need ${LANES * 2} agent slot
 
 const MB = `python3 ${TOOL} --state ${STATE}`
 const LANE_DIR = slug => `${RUNDIR}/lanes/${slug}`
-const ALL_LANES = (PLAN.waves || []).flatMap(w => w.lanes || [])
+const ALL_LANES = GRAPH ? PLAN.lanes : (PLAN.waves || []).flatMap(w => w.lanes || [])
 const LANE_BY = Object.fromEntries(ALL_LANES.map(l => [l.slug, l]))
 const BRANCH = L => L.branch || (P.branch || 'wf/{slug}').split('{slug}').join(L.slug)
 const LWT = L => `${WT}/wf-${L.slug}`
@@ -241,6 +248,14 @@ const LINES_SCHEMA = {
   properties: { passed: { type: 'boolean' }, stop: { type: 'boolean' }, lines: { type: 'array', items: { type: 'string' } } },
   required: ['lines'],
 }
+const CLAIM_SCHEMA = {
+  type: 'object',
+  properties: {
+    lane: { type: 'string' }, prev_line: { type: 'string' }, retried: { type: 'boolean' },
+    done: { type: 'boolean' }, wait: { type: 'boolean' }, stop: { type: 'boolean' }, drain: { type: 'boolean' }, recorded: { type: 'boolean' },
+    skipped: { type: 'array', items: { type: 'string' } }, waiting_owner: { type: 'array', items: { type: 'string' } },
+  },
+}
 const TAKE_SCHEMA = {
   type: 'object',
   properties: {
@@ -264,7 +279,7 @@ function implPrompt(L, resume, brief, canCheckpoint) {
   const impl = skill('implement')
   const fixer = skill('fixComments')
   return `${TESTRULE(L)}
-You are the long-lived implementation agent for lane "${L.slug}" (wave ${L.wave}, track ${TRACK}) of ${GH_REPO}: ${issuesText(L)}.
+You are the long-lived implementation agent for lane "${L.slug}" (${GRAPH ? `worker ${TRACK}` : `wave ${L.wave}, track ${TRACK}`}) of ${GH_REPO}: ${issuesText(L)}.
 ${L.note || ''}${tasksBlock(L)}${laneText(L)}
 You own this PR's code: you implement it and fix every review round, CI failure and merge conflict, handing over to a fresh implementation agent at the CHECKPOINTS below so no agent carries a huge context. One long-lived review agent reviews every push and routes merge results back through the lane mailbox. You never merge.
 ${brief ? `\nLANE BRIEF (a scout prepared it from ${BASE_REF}; it is also in ${D}/brief.md). Rely on it instead of repeating its searches; verify only what you change or what looks wrong:\n${brief}\n` : resume ? `\nThe lane brief is in ${D}/brief.md: Read it once if the lane is still at stage impl; review, CI and conflict rounds rarely need it.\n` : ''}
@@ -414,6 +429,26 @@ function barrierPrompt(wi, finish) {
 1. ${MB} barrier --run ${RUN} --epoch ${EPOCH} --wave ${wi} --track ${TRACK} --tracks ${TRACKS.join(',')} --wait 570
    While it prints "passed": false without "stop", run it again: at most 30 runs.
 ${finish ? `2. If it passed: ${MB} finish-track --run ${RUN} --epoch ${EPOCH} --track ${TRACK}\n` : ''}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).`
+}
+
+// Worker role: claim lanes from the dependency graph. --done reports the lanes this worker finished
+// since its last claim (engine-only outcomes such as failed or skipped reach the state that way).
+function claimPrompt(done, calls, recordOnly, holding) {
+  const cmd = `${MB} claim --run ${RUN} --worker ${TRACK} --epoch ${EPOCH}${RETRY.length ? ' --retry ' + RETRY.join(',') : ''}${recordOnly ? '' : ` --holding ${(holding || []).join(',') || '-'}`}`
+  if (recordOnly) return `Run only this Bash command (timeout 600000), copied exactly, once, and return its output fields:
+${cmd} --done ${done.join(',')} --record-only --wait 0`
+  return `You are a lane claimer. Run only this Bash command (timeout 600000), copied exactly:
+${cmd}${done.length ? ` --done ${done.join(',')}` : ''} --wait 570
+${done.length ? 'Drop the " --done ..." part on every later run.\n' : ''}While it prints "wait": true, run it again: at most ${calls} runs in total. Do nothing else.
+Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner), copied exactly.`
+}
+
+function workerStartPrompt() {
+  return `Run only this Bash command (timeout 600000), copied exactly, and return its "lines" array verbatim (empty if absent): ${MB} release-worker --run ${RUN} --worker ${TRACK} --epoch ${EPOCH}`
+}
+
+function workerFinishPrompt() {
+  return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${MB} finish-track --run ${RUN} --epoch ${EPOCH} --track ${TRACK}`
 }
 
 // One take agent polls up to TAKE_CALLS times (~9.5 min each) before it returns, so an idle broker
@@ -764,6 +799,75 @@ async function trackMain() {
 }
 
 // ---------------------------------------------------------------------------
+// Worker role: one lane after another from the dependency graph, up to LANES at a time. lw claim
+// decides what is ready (deps merged, no hot or touches conflict with a running lane) across all
+// workers; the lane itself runs the same lifecycle as in a track.
+// ---------------------------------------------------------------------------
+async function workerMain() {
+  phase('Coordinate')
+  await agentAs('coord', workerStartPrompt(), { label: 'release', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  const active = new Map()
+  const results = []
+  let done = [] // slug=status of lanes finished since the last claim
+  let finished = false
+  let gaveUp = false
+  let fails = 0
+  log(`worker ${TRACK}: claiming lanes, ${LANES} at a time`)
+  for (;;) {
+    if (!finished && !STOPPING && active.size < LANES) {
+      // Lanes that finish while this call runs land in `done` again; only what it carries is cleared.
+      const sent = done
+      done = []
+      const c = await agentAs('coord', claimPrompt(sent, active.size ? 1 : WAIT_CALLS, false, [...active.keys()]), { label: 'claim', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
+      const L0 = c && c.lane && LANE_BY[c.lane]
+      if (!c || !(L0 || c.stop || c.done || c.wait)) {
+        // No answer, or one this worker cannot use (an unknown lane): report the lanes again next
+        // time, and never loop on it. A lane the CLI claimed but the answer lost is offered again.
+        done = sent.concat(done)
+        if (++fails > 3) { finished = gaveUp = true; log(`worker ${TRACK}: the claim step failed repeatedly; finishing the lanes under way`) }
+      } else {
+        fails = 0
+        if ((c.skipped || []).length) log(`worker ${TRACK}: skipped (deps did not land): ${c.skipped.join(', ')}`)
+        const L = c.lane && LANE_BY[c.lane]
+        if (L) {
+          const prev = parseLines([c.prev_line || ''])[L.slug]
+          if (prev && c.retried) prev.status = 'active' // a retried lane resumes, whatever it ended with
+          const lane = Object.assign({ wave: '-' }, L)
+          active.set(L.slug, lifecycle(lane, prev, !!c.retried)
+            .catch(e => ({ slug: L.slug, status: 'failed', notes: String(e) }))
+            .then(r => {
+              active.delete(L.slug)
+              results.push(r)
+              done.push(`${r.slug}=${r.status}`)
+              if (r.status === 'stopped') STOPPING = true
+              return r
+            }))
+          continue
+        }
+        if (c.stop) STOPPING = true
+        if (c.stop || c.done) {
+          finished = true
+          if ((c.waiting_owner || []).length) log(`worker ${TRACK}: waiting for an owner-approved dep: ${c.waiting_owner.join(', ')}`)
+        } else if (c.wait) continue // claim again: lanes other workers finish free new ones (one call at a time)
+      }
+    }
+    if (!active.size) {
+      if (finished || STOPPING) break
+      continue
+    }
+    await Promise.race(active.values())
+  }
+  if (done.length) await agentAs('coord', claimPrompt(done, 1, true), { label: 'claim:record', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
+  // A claim whose answer was lost stays open under this worker: free it, or other workers wait on it
+  // (and its conflicts) forever.
+  if (gaveUp) await agentAs('coord', workerStartPrompt(), { label: 'release:end', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  await agentAs('coord', workerFinishPrompt(), { label: 'finish', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  return results.map(r => ({ slug: r.slug, status: r.status, pr: r.pr, rounds: r.rounds, merge_sha: r.merge_sha, notes: r.notes, history: r.history,
+    summary: r.impl ? r.impl.summary : undefined, closes: r.impl ? r.impl.closes : undefined, followups: r.impl ? r.impl.followups_filed : undefined,
+    review: r.review ? r.review.summary : undefined }))
+}
+
+// ---------------------------------------------------------------------------
 // Brokers: the merger and the helper broker each poll their request queue with a cheap take agent.
 // ---------------------------------------------------------------------------
 // A take that reports stop without events may come from a poller that never ran take; one short
@@ -865,4 +969,5 @@ async function helperMain() {
 
 if (ROLE === 'merger') return await mergerMain()
 if (ROLE === 'helper') return await helperMain()
+if (ROLE === 'worker') return await workerMain()
 return await trackMain()

@@ -1357,6 +1357,53 @@ def cmd_stop(a):
     out({"stop": True})
 
 
+def lane_errors(l, mode, gate_names):
+    """Checks every lane gets, whatever the plan's shape. Returns (slug or None, errors)."""
+    errs = []
+    if not isinstance(l, dict):
+        return None, [f"a lane must be an object, not {l!r}"]
+    s = l.get("slug")
+    if not isinstance(s, str) or not SLUG_RE.fullmatch(s):
+        return None, [f"bad slug {s!r} (lowercase letters, digits, '-')"]
+    issues, tasks = l.get("issues", []), l.get("tasks", [])
+    if not issues and not tasks:
+        errs.append(f"{s}: no issues and no tasks")
+    if not (isinstance(issues, list) and all(isinstance(i, int) and i > 0 for i in issues)):
+        errs.append(f"{s}: issues must be a list of issue numbers")
+    if not (isinstance(tasks, list) and all(isinstance(t, str) and t.strip() for t in tasks)):
+        errs.append(f"{s}: tasks must be a list of task descriptions")
+    for k in ("hot", "touches", "labels", "deps", "gates"):
+        v = l.get(k, [])
+        if not (isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)):
+            errs.append(f"{s}: {k} must be a list of strings")
+    for t in l.get("touches", []) if isinstance(l.get("touches", []), list) else []:
+        if isinstance(t, str) and (re.search(r"[*?\[\]{}]", t) or ".." in t.split("/") or t.startswith("/")):
+            errs.append(f"{s}: touches {t!r} must be a repo-relative file or directory path (no globs, .. or leading /)")
+    branch = l.get("branch", lane_branch(s))
+    if not (isinstance(branch, str) and BRANCH_RE.fullmatch(branch)):
+        errs.append(f"{s}: bad branch {branch!r}")
+    elif Config.branch_pattern and not Config.branch_pattern.fullmatch(branch):
+        errs.append(f"{s}: branch {branch!r} does not match the profile's branchPattern {Config.branch_pattern.pattern!r}")
+    if mode == "pr-only" and l.get("deps"):
+        errs.append(f"{s}: pr-only runs merge nothing, so lanes cannot depend on each other; use squash into an integration branch (plan \"base\")")
+    for gname in l.get("gates", []) if isinstance(l.get("gates", []), list) else []:
+        if Config.state and gname not in gate_names:
+            errs.append(f"{s}: unknown gate {gname!r}")
+    for k in ("implModel", "reviewModel"):
+        if k in l and not (isinstance(l[k], str) and l[k].strip()):
+            errs.append(f"{s}: {k} must be a model name or alias")
+    for k in ("implEffort", "reviewEffort"):
+        if k in l and l[k] not in ("low", "medium", "high", "xhigh", "max"):
+            errs.append(f"{s}: {k} must be low, medium, high, xhigh or max")
+    return s, errs
+
+
+def plan_lanes(plan):
+    if "lanes" in plan:
+        return list(plan.get("lanes") or [])
+    return [l for w in plan.get("waves") or [] if isinstance(w, dict) for l in w.get("lanes") or [] if isinstance(w.get("lanes"), list)]
+
+
 def find_cycle(deps):
     """One dependency cycle as a list of slugs (first == last), or None."""
     color, stack = {}, []
@@ -1385,8 +1432,23 @@ def find_cycle(deps):
     return None
 
 
+def str_list(l, key):
+    """A lane's list field with only its strings (lane_errors reports anything else)."""
+    v = l.get(key, [])
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
+def plan_shape_errors(plan):
+    """The top-level shape every later check relies on."""
+    if not isinstance(plan, dict):
+        return ["the plan must be a JSON object"]
+    return [f"plan.{k} must be a list" for k in ("lanes", "waves", "tracks") if k in plan and not isinstance(plan[k], list)]
+
+
 def validate(plan):
-    errs = []
+    errs = plan_shape_errors(plan)
+    if errs:
+        return errs
     mode = plan.get("integrate") or Config.integrate
     if mode not in INTEGRATE_MODES:
         errs.append(f"integrate must be one of {', '.join(INTEGRATE_MODES)}")
@@ -1398,6 +1460,32 @@ def validate(plan):
         for g in gates:
             if g["kind"] in ("ci", "threads"):
                 errs.append(f"gate {g['name']!r}: {g['kind']} gates need GitHub PRs; this run is local")
+    if "lanes" in plan:
+        # A dependency graph: workers claim lanes as their deps merge (lw claim).
+        if plan.get("waves") or plan.get("tracks"):
+            errs.append("a plan has either lanes (a dependency graph) or waves and tracks, not both")
+        lanes = plan.get("lanes") or []
+        if not lanes:
+            errs.append("plan.lanes is empty")
+        deps = {}
+        for l in lanes:
+            s, le = lane_errors(l, mode, gate_names)
+            errs += le
+            if s is None:
+                continue
+            if s in deps:
+                errs.append(f"duplicate slug {s}")
+            deps[s] = str_list(l, "deps")
+        for s, ds in deps.items():
+            for d in ds:
+                if d == s:
+                    errs.append(f"{s}: depends on itself")
+                elif d not in deps:
+                    errs.append(f"{s}: unknown dep {d}")
+        cyc = find_cycle(deps)
+        if cyc:
+            errs.append("dependency cycle: " + " -> ".join(cyc))
+        return errs
     tracks = plan.get("tracks") or []
     if not tracks:
         errs.append("plan.tracks is empty")
@@ -1405,46 +1493,30 @@ def validate(plan):
         if not isinstance(t, str) or not NAME_RE.fullmatch(t):
             errs.append(f"bad track name {t!r}")
     waves = plan.get("waves") or []
+    for wi, w in enumerate(waves):
+        if not isinstance(w, dict) or not isinstance(w.get("lanes", []), list):
+            errs.append(f"wave {wi}: must be an object with a lanes list")
+    # Only well-formed waves and lane objects go on: lane_errors reports the rest.
+    waves = [w if isinstance(w, dict) and isinstance(w.get("lanes", []), list) else {} for w in waves]
+    lanes_of = lambda w: [l for l in w.get("lanes", []) if isinstance(l, dict)]
     where = {}
     for wi, w in enumerate(waves):
         for l in w.get("lanes", []):
-            s = l.get("slug")
-            if not isinstance(s, str) or not SLUG_RE.fullmatch(s):
-                errs.append(f"wave {wi}: bad slug {s!r} (lowercase letters, digits, '-')")
+            s, le = lane_errors(l, mode, gate_names)
+            if s is None:
+                errs += [f"wave {wi}: {e}" for e in le]
                 continue
+            errs += le
             if s in where:
                 errs.append(f"duplicate slug {s}")
             where[s] = (wi, l.get("track"))
             if l.get("track") not in tracks:
                 errs.append(f"{s}: track {l.get('track')!r} not in plan.tracks")
-            issues, tasks = l.get("issues", []), l.get("tasks", [])
-            if not issues and not tasks:
-                errs.append(f"{s}: no issues and no tasks")
-            if not (isinstance(issues, list) and all(isinstance(i, int) and i > 0 for i in issues)):
-                errs.append(f"{s}: issues must be a list of issue numbers")
-            if not (isinstance(tasks, list) and all(isinstance(t, str) and t.strip() for t in tasks)):
-                errs.append(f"{s}: tasks must be a list of task descriptions")
-            branch = l.get("branch", lane_branch(s))
-            if not (isinstance(branch, str) and BRANCH_RE.fullmatch(branch)):
-                errs.append(f"{s}: bad branch {branch!r}")
-            elif Config.branch_pattern and not Config.branch_pattern.fullmatch(branch):
-                errs.append(f"{s}: branch {branch!r} does not match the profile's branchPattern {Config.branch_pattern.pattern!r}")
-            if mode == "pr-only" and l.get("deps"):
-                errs.append(f"{s}: pr-only runs merge nothing, so lanes cannot depend on each other; use squash into an integration branch (plan \"base\")")
-            for gname in l.get("gates", []):
-                if Config.state and gname not in gate_names:
-                    errs.append(f"{s}: unknown gate {gname!r}")
-            for k in ("implModel", "reviewModel"):
-                if k in l and not (isinstance(l[k], str) and l[k].strip()):
-                    errs.append(f"{s}: {k} must be a model name or alias")
-            for k in ("implEffort", "reviewEffort"):
-                if k in l and l[k] not in ("low", "medium", "high", "xhigh", "max"):
-                    errs.append(f"{s}: {k} must be low, medium, high, xhigh or max")
     for wi, w in enumerate(waves):
         hot_owner = {}
-        for l in w.get("lanes", []):
+        for l in lanes_of(w):
             s = l.get("slug")
-            for d in l.get("deps", []):
+            for d in str_list(l, "deps"):
                 if d == s:
                     errs.append(f"{s}: depends on itself")
                     continue
@@ -1456,14 +1528,259 @@ def validate(plan):
                     errs.append(f"{s}: dep {d} is in a later wave")
                 elif dw == wi and dt != l.get("track"):
                     errs.append(f"{s}: same-wave dep {d} is on another track ({dt})")
-            for h in l.get("hot", []):
+            for h in str_list(l, "hot"):
                 if hot_owner.setdefault(h, l.get("track")) != l.get("track"):
                     errs.append(f"wave {wi}: hot group {h} spans tracks {hot_owner[h]} and {l.get('track')}")
-    deps = {l.get("slug"): [d for d in l.get("deps", []) if d != l.get("slug")] for w in waves for l in w.get("lanes", [])}
+    deps = {l.get("slug"): [d for d in str_list(l, "deps") if d != l.get("slug")] for w in waves for l in lanes_of(w)}
     cyc = find_cycle(deps)
     if cyc:
         errs.append("dependency cycle: " + " -> ".join(cyc))
     return errs
+
+
+# ---- dependency graph: workers claim lanes ---------------------------------
+
+SATISFIED = {"merged", "no_change"}
+# A dep in one of these never lands in this run: its dependents are skipped. A dep waiting for its
+# owner (awaiting_owner) or left open (ready) keeps them pending for a later relaunch.
+DEAD = {"blocked", "unresolved", "stalled", "merge_blocked", "failed", "skipped"}
+WAITING = {"awaiting_owner", "ready"}
+# Lanes no worker picks up again in this run. A stopped lane is not finished: a relaunch resumes it.
+FINISHED = (TERMINAL_STATUSES - {"stopped"}) | WAITING
+
+
+def norm_path(p):
+    """A repo-relative path in one spelling: no ./ segments, no doubled or edge slashes."""
+    return "/".join(x for x in p.strip().split("/") if x not in ("", "."))
+
+
+def touch_overlap(a, b):
+    """Do two path lists overlap (one path equal to, or a directory prefix of, another)?"""
+    norm = norm_path
+    for x in map(norm, a):
+        for y in map(norm, b):
+            if x == y or x.startswith(y + "/") or y.startswith(x + "/") or not x or not y:
+                return f"{x or '/'} ~ {y or '/'}"
+    return None
+
+
+def conflict(l1, l2):
+    """Why two lanes must not run at the same time (shared hot group or overlapping touches), or None."""
+    hot = sorted(set(l1.get("hot", [])) & set(l2.get("hot", [])))
+    if hot:
+        return "hot " + ",".join(hot)
+    t = touch_overlap(l1.get("touches", []), l2.get("touches", []))
+    return f"touches {t}" if t else None
+
+
+def graph_levels(lanes):
+    """Longest-path layers: level 0 has no deps; a lane sits one level after its deepest dep."""
+    by = {l["slug"]: l for l in lanes}
+    level = {}
+
+    def lv(s, seen=()):
+        if s in level:
+            return level[s]
+        if s in seen:
+            return 0
+        ds = [d for d in by[s].get("deps", []) if d in by]
+        level[s] = 1 + max((lv(d, seen + (s,)) for d in ds), default=-1)
+        return level[s]
+
+    for s in by:
+        lv(s)
+    out_ = [[] for _ in range(max(level.values(), default=-1) + 1)]
+    for l in lanes:
+        out_[level[l["slug"]]].append(l["slug"])
+    return out_
+
+
+def cmd_graph(a):
+    """The plan as a dependency graph: levels, conflicts between lanes, and a mermaid diagram."""
+    plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+    errs = validate(plan)
+    lanes = [] if errs else plan_lanes(plan)
+    if errs:
+        out({"ok": False, "errors": errs})
+        sys.exit(1)
+    conflicts = []
+    for i, l1 in enumerate(lanes):
+        for l2 in lanes[i + 1:]:
+            why = conflict(l1, l2)
+            if why:
+                conflicts.append([l1["slug"], l2["slug"], why])
+    lines = ["graph LR"]
+    for l in lanes:
+        what = ", ".join([f"#{i}" for i in l.get("issues", [])] + ([f"{len(l['tasks'])} task(s)"] if l.get("tasks") else []))
+        lines.append(f'  {l["slug"].replace("-", "_")}["{l["slug"]}<br/>{what}"]')
+    for l in lanes:
+        for d in l.get("deps", []):
+            lines.append(f'  {d.replace("-", "_")} --> {l["slug"].replace("-", "_")}')
+    for x, y, why in conflicts:
+        lines.append(f'  {x.replace("-", "_")} -.-|{why}| {y.replace("-", "_")}')
+    out({"ok": True, "levels": graph_levels(lanes), "conflicts": conflicts, "mermaid": "\n".join(lines)})
+
+
+def lane_states(run):
+    return {l: read_json(run_dir(run) / "lanes" / l / "state.json", {}) for l in
+            (p.name for p in (run_dir(run) / "lanes").glob("*") if p.is_dir())} if (run_dir(run) / "lanes").exists() else {}
+
+
+def cmd_release_worker(a):
+    """A worker (re)starts: the lanes its earlier instance claimed in this epoch become claimable."""
+    check(a.worker, NAME_RE, "worker")
+    with flock(run_dir(a.run) / ".claim.lock"):
+        freed = []
+        for slug, st in lane_states(a.run).items():
+            c = st.get("claim") or {}
+            if c.get("worker") == a.worker and c.get("epoch") == a.epoch and not c.get("done"):
+                update_state(a.run, slug, {"claim": None})
+                freed.append(slug)
+    out({"released": freed})
+
+
+def record_done(a):
+    """Record the lanes a worker finished (--done slug=status,...). Its claim stays, marked done: a
+    lane is worked at most once per epoch."""
+    for item in [x for x in (a.done or "").split(",") if x]:
+        slug, _, status = item.partition("=")
+        check(slug, SLUG_RE, "lane slug")
+        if status in TERMINAL_STATUSES | WAITING:
+            st = read_json(lane_dir(a.run, slug) / "state.json", {})
+            changes = {"claim": dict(st.get("claim") or {"worker": a.worker, "epoch": a.epoch}, done=True)}
+            if st.get("status") not in FINISHED:
+                changes["status"] = status
+            update_state(a.run, slug, changes)
+    a.done = ""
+
+
+def claim_answer(s, prev, retried, **extra):
+    # A retried (or recovered) lane resumes as active, whatever status it ended with before.
+    shown = dict(prev, status="active") if retried and prev else prev
+    return dict({"lane": s, "prev": prev, "prev_line": status_line(s, shown) if shown else "", "retried": retried, "skipped": []}, **extra)
+
+
+def claim_once(a, plan, retry, holding):
+    """One pass over the graph under the claim lock: skip lanes whose deps can never land, and claim
+    the first lane that is ready. Returns the answer, or None to wait."""
+    lanes = plan_lanes(plan)
+    by = {l["slug"]: l for l in lanes}
+    states = lane_states(a.run)
+    status = lambda s: (states.get(s) or {}).get("status") or ""
+    claim = lambda s: (states.get(s) or {}).get("claim") or {}
+    worked = lambda s: claim(s).get("epoch") == a.epoch and bool(claim(s).get("done"))
+    # A merged lane is never retried, even when a relaunch keeps it in the retry list.
+    retryable = lambda s: s in retry and status(s) != "merged" and not worked(s)
+    running = [s for s in by if claim(s).get("epoch") == a.epoch and not claim(s).get("done") and status(s) not in FINISHED]
+    deps_of = lambda s: (by.get(s) or {}).get("deps", [])
+    memo_dead, memo_held = {}, {}
+
+    def dead(d):
+        """d will end this epoch without landing: it did (and is not run again), or a dep of it is
+        dead, so it will be skipped. Transitive, so a retried lane whose own dep is dead counts."""
+        if d not in memo_dead:
+            st = status(d)
+            if st in SATISFIED or d in running:
+                memo_dead[d] = False
+            elif worked(d) or (st in DEAD and st != "skipped" and not retryable(d)):
+                memo_dead[d] = st in DEAD
+            else:
+                memo_dead[d] = any(dead(x) for x in deps_of(d))
+        return memo_dead[d]
+
+    def held(d):
+        """d waits for its owner (or stays open, ready), or builds on a lane that does: nothing in
+        this epoch lands it, so its dependents wait for a later relaunch."""
+        if d not in memo_held:
+            st = status(d)
+            if st in SATISFIED or d in running:
+                memo_held[d] = False
+            elif st in WAITING and not retryable(d):
+                memo_held[d] = True
+            else:
+                memo_held[d] = any(held(x) for x in deps_of(d))
+        return memo_held[d]
+
+    # This worker claimed a lane in this epoch that it is not running (the answer was lost on the way
+    # to the workflow): offer it again before anything else.
+    for s in running:
+        if claim(s).get("worker") == a.worker and s not in holding:
+            return claim_answer(s, dict(states.get(s) or {}), bool(claim(s).get("retried")), reclaimed=True)
+    pending, waiting_owner, skipped = [], [], []
+    for l in lanes:
+        s = l["slug"]
+        st = status(s)
+        ds = l.get("deps", [])
+        retried = retryable(s) and claim(s).get("epoch") != a.epoch
+        if s in running or worked(s):
+            continue
+        # A skipped lane runs after all once no dep of it is dead any more (retried, or landed by hand).
+        recovered = st == "skipped" and not retried and not any(dead(d) for d in ds)
+        if st in FINISHED and not retried and not recovered:
+            continue
+        deads = [d for d in ds if dead(d)]
+        if deads:
+            update_state(a.run, s, {"status": "skipped", "notes": "deps did not land: " + ", ".join(deads)})
+            states[s] = dict(states.get(s) or {}, status="skipped")
+            skipped.append(s)
+            continue
+        if any(held(d) for d in ds):
+            waiting_owner.append(s)
+            continue
+        if not all(status(d) in SATISFIED for d in ds):
+            pending.append(s)
+            continue
+        if next((r for r in running if conflict(l, by[r])), None):
+            pending.append(s)
+            continue
+        if (run_dir(a.run) / "DRAIN").exists() and not (states.get(s) or {}).get("worktree"):
+            pending.append(s)
+            continue
+        prev = dict(states.get(s) or {})
+        update_state(a.run, s, {"claim": {"worker": a.worker, "epoch": a.epoch, "ts": round(now()), "retried": retried},
+                                **({"status": "active"} if retried or recovered else {})})
+        return claim_answer(s, prev, retried, skipped=skipped)
+    if not running and not pending:
+        return {"done": True, "skipped": skipped, "waiting_owner": waiting_owner}
+    if not running and (run_dir(a.run) / "DRAIN").exists():
+        return {"done": True, "drain": True, "skipped": skipped, "pending": pending}
+    return None
+
+
+def cmd_claim(a):
+    """Claim the next ready lane of a dependency-graph run for a worker, waiting up to --wait.
+
+    Prints {lane, prev (its saved state), retried}, {done: true} when nothing is left to claim and
+    nothing runs, {wait: true} at the deadline, or {stop: true}. --done records the lanes the
+    worker finished (slug=status,...) in the same call.
+    """
+    check(a.worker, NAME_RE, "worker")
+    check(a.epoch, NAME_RE, "epoch")
+    plan = run_plan(a.run)
+    if "lanes" not in plan:
+        raise SystemExit(f"{run_dir(a.run)}/plan.json is not a dependency-graph plan (it needs lanes)")
+    retry = {x for x in (a.retry or "").split(",") if x}
+    holding = {x for x in (a.holding or "").split(",") if x and x != "-"}
+    # Finished lanes are recorded first, whatever happens next (a STOP included).
+    with flock(run_dir(a.run) / ".claim.lock"):
+        record_done(a)
+    if a.record_only:
+        out({"recorded": True})
+        return
+    deadline = now() + wait_secs(a.wait)
+    while True:
+        if stop_requested(a.run):
+            out({"stop": True})
+            return
+        with flock(run_dir(a.run) / ".claim.lock"):
+            res = claim_once(a, plan, retry, holding)
+        if res:
+            out(res)
+            return
+        if now() >= deadline:
+            out({"wait": True})
+            return
+        time.sleep(POLL)
 
 
 # ---- profile -------------------------------------------------------------
@@ -1719,6 +2036,22 @@ def main(argv=None):
     s = add("validate", cmd_validate, run=False)
     s.add_argument("plan")
 
+    s = add("graph", cmd_graph, run=False)
+    s.add_argument("plan")
+
+    s = add("claim", cmd_claim)
+    s.add_argument("--worker", required=True)
+    s.add_argument("--epoch", default="1")
+    s.add_argument("--done", help="lanes this worker finished since its last claim: slug=status,...")
+    s.add_argument("--retry", help="comma-separated slugs to run again although their state says they ended")
+    s.add_argument("--record-only", action="store_true", help="only record --done; claim nothing")
+    s.add_argument("--holding", help="lanes this worker is running (comma-separated, or -); its other open claims are offered again")
+    s.add_argument("--wait", type=float, default=MAX_WAIT)
+
+    s = add("release-worker", cmd_release_worker)
+    s.add_argument("--worker", required=True)
+    s.add_argument("--epoch", default="1")
+
     s = add("profile", cmd_profile, run=False)
     s.add_argument("--file", default=".lanewright/profile.json", help="the project's profile (default .lanewright/profile.json)")
     s.add_argument("--write", action="store_true", help="also write the resolved profile to <state>/profile.json")
@@ -1727,7 +2060,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.state:
         Config.load(a.state)
-    elif a.fn not in (cmd_profile, cmd_validate, cmd_pause):
+    elif a.fn not in (cmd_profile, cmd_validate, cmd_pause, cmd_graph):
         raise SystemExit("--state (or LW_STATE) is required: the state dir that `lw profile --write` printed")
     global _STOP_RUN
     _STOP_RUN = getattr(a, "run", None)

@@ -117,6 +117,8 @@ function world(cap, scen) {
     const [kind, rest] = label.split(':')
     const slug = (rest || '').split('#')[0]
     if (kind === 'status') return { lines: scen.$status || [] }
+    if (kind === 'release' || kind === 'finish') { (scen.$coord ||= []).push(kind + ' ' + (prompt.match(/--worker (\S+)|--track (\S+)/) || []).slice(1).join('')); return { lines: [] } }
+    if (kind === 'claim') return fakeClaim(prompt)
     if (kind === 'drain') {
       scen.$drainPrompts = (scen.$drainPrompts || []).concat(prompt)
       lane(slug).impl = lane(slug).impl.filter(m => m.kind !== 'final')
@@ -153,6 +155,37 @@ function world(cap, scen) {
   }
   const models = []
   const takes = []
+  // A stand-in for lw claim over the world's lane state: deps merged, no hot conflict with a
+  // running lane, dead deps skip, nothing left -> done.
+  const claimed = {}
+  async function fakeClaim(prompt) {
+    if (scen.$claimDown && !/--record-only/.test(prompt)) return null
+    const done = prompt.match(/--done (\S+)/)
+    if (done) for (const it of done[1].split(',')) {
+      const [sl, st] = it.split('=')
+      if (!['merged', 'no_change'].includes((state[sl] || {}).status)) set(sl, { status: st })
+      claimed[sl] = 'done'
+    }
+    if (/--record-only/.test(prompt)) return { recorded: true }
+    if (scen.$stop) return { stop: true }
+    const lanes = scen.$plan.lanes
+    const st = s => (state[s] || {}).status || ''
+    const running = lanes.filter(l => claimed[l.slug] === 'run' && !['merged', 'no_change', 'unresolved', 'failed', 'stopped', 'awaiting_owner'].includes(st(l.slug)))
+    const skipped = []
+    for (const l of lanes) {
+      if (claimed[l.slug] || ['merged', 'no_change', 'skipped', 'unresolved', 'failed', 'awaiting_owner'].includes(st(l.slug)) && !(scen.$retry || []).includes(l.slug)) continue
+      const deps = l.deps || []
+      if (deps.some(d => ['unresolved', 'failed', 'skipped'].includes(st(d)))) { set(l.slug, { status: 'skipped' }); skipped.push(l.slug); continue }
+      if (!deps.every(d => ['merged', 'no_change'].includes(st(d)))) continue
+      if (running.some(r => (r.hot || []).some(h => (l.hot || []).includes(h)))) continue
+      claimed[l.slug] = 'run'
+      const prev = state[l.slug]
+      return { lane: l.slug, prev_line: prev ? `${l.slug}|${prev.status || 'active'}|${prev.stage || ''}|${prev.pr || ''}|${prev.round || ''}` : '', retried: (scen.$retry || []).includes(l.slug), skipped }
+    }
+    if (!running.length && !lanes.some(l => !claimed[l.slug] && !st(l.slug))) return { done: true, skipped }
+    await tick(3)
+    return { wait: true, skipped }
+  }
   async function agent(prompt, opts = {}) {
     models.push([opts.label || '', opts.model || null, opts.effort || null])
     if (opts.agentType && ((scen.$missingTypes && /^(lanewright:)?lw-/.test(opts.agentType)) || (scen.$missing || []).includes(opts.agentType))) {
@@ -580,7 +613,66 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.ok(mp.includes('Gates: this lane has none'), 'local mode has no default CI gate')
 }
 
-// 21. Retrying an unresolved lane: the stale final of the earlier run is drained before any agent
+// 21. Dependency graph: two workers claim lanes from one plan; deps gate, hot lanes never overlap,
+//     a lane behind a dep that will not land is skipped, and every worker finishes its track.
+{
+  const plan = { lanes: [
+    { slug: 'a', issues: [1] }, { slug: 'b', issues: [2], deps: ['a'] },
+    { slug: 'c', issues: [3], hot: ['theme'] }, { slug: 'd', issues: [4], hot: ['theme'] },
+    { slug: 'f', issues: [5] }, { slug: 'e', tasks: ['after f'], deps: ['f'] }] }
+  const scen = { $plan: plan, f: { reviewRounds: 9 } }
+  const w = world(8, scen)
+  const AF = Object.getPrototypeOf(async function () {}).constructor
+  const fn = new AF('args', 'agent', 'parallel', 'log', 'phase', SRC)
+  const go = worker => fn({ run: 'sim', role: 'worker', worker, workers: ['w1', 'w2'], plan, profile: PROFILE, brief: false, maxRounds: 2 }, w.agent, w.parallel, () => {}, () => {})
+  const [r1, r2] = await Promise.race([Promise.all([go('w1'), go('w2')]),
+    new Promise((_, rej) => setTimeout(() => rej(new Error('graph hang: ' + w.labels.slice(-8).join(' > '))), 5000))])
+  const all = by([...r1, ...r2])
+  for (const s of ['a', 'b', 'c', 'd']) assert.equal(all[s].status, 'merged', s)
+  assert.equal(all.f.status, 'unresolved')
+  assert.equal(w.state.e.status, 'skipped', 'e waits on f, which will not land')
+  assert.ok(!all.e, 'a skipped lane never starts')
+  assert.ok(r1.length && r2.length, 'both workers ran lanes')
+  assert.ok(w.labels.indexOf('impl:b') > w.labels.indexOf('review:a'), 'b starts after a was reviewed and merged')
+  assert.deepEqual(scen.$coord.filter(x => x.startsWith('finish')).sort(), ['finish w1', 'finish w2'])
+  assert.ok(!w.labels.some(l => l.startsWith('barrier')), 'no wave barrier in graph mode')
+}
+
+// 22. Graph resume: a claimed lane's saved state reaches its lifecycle (no new brief, both agents).
+{
+  const plan = { lanes: [{ slug: 'a', issues: [1] }] }
+  const scen = { $plan: plan, a: {} }
+  const { res, w } = await run({ run: 'sim', role: 'worker', worker: 'w1', plan }, scen)
+  assert.equal(res[0].status, 'merged')
+  const scen2 = { $plan: plan, a: { pr: 100 } }
+  const w2 = world(2, scen2)
+  w2.state.a = { status: 'active', stage: 'fix', pr: 100, round: 1 }
+  const AF = Object.getPrototypeOf(async function () {}).constructor
+  const r2 = await new AF('args', 'agent', 'parallel', 'log', 'phase', SRC)({ run: 'sim', role: 'worker', worker: 'w1', plan, profile: PROFILE }, w2.agent, w2.parallel, () => {}, () => {})
+  assert.equal(r2[0].status, 'merged')
+  assert.ok(!w2.labels.includes('brief:a') && !w2.labels.includes('watch:a'), 'a resumed lane skips the brief and the first-push watch')
+  assert.ok(w2.rev.a.prompts[0].includes('RESUME:'))
+  // A graph plan refuses the track role, and a waves plan the worker role.
+  await assert.rejects(run({ run: 'sim', role: 'track', track: 'A', plan }, {}), /dependency graph/)
+  await assert.rejects(run({ run: 'sim', role: 'worker', worker: 'w1', plan: { tracks: ['A'], waves: [] } }, {}), /needs a dependency-graph plan/)
+}
+
+// 23. The example graph plan runs to the end on two workers.
+{
+  const plan = JSON.parse(readFileSync(fileURLToPath(new URL('../examples/plan.graph.json', import.meta.url)), 'utf8'))
+  const scen = { $plan: plan }
+  const w = world(8, scen)
+  const AF = Object.getPrototypeOf(async function () {}).constructor
+  const fn = new AF('args', 'agent', 'parallel', 'log', 'phase', SRC)
+  const go = worker => fn({ run: 'sim', role: 'worker', worker, workers: ['w1', 'w2'], plan, profile: PROFILE }, w.agent, w.parallel, () => {}, () => {})
+  const rs = (await Promise.all([go('w1'), go('w2')])).flat()
+  assert.deepEqual(rs.map(r => r.status).sort(), Array(plan.lanes.length).fill('merged'), JSON.stringify(rs.map(r => [r.slug, r.status])))
+  assert.ok(w.labels.filter(l => l.startsWith('impl:')).every(l => /impl:[a-z-]+$/.test(l)))
+  const impl = w.labels.indexOf('impl:retry-metrics')
+  assert.ok(impl > w.labels.indexOf('review:retry-client') && impl > w.labels.indexOf('review:metrics'), 'a lane starts after all its deps')
+}
+
+// 24. Retrying an unresolved lane: the stale final of the earlier run is drained before any agent
 //     starts, and the lane resumes at stage fix with a fresh round budget.
 {
   const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('u', 'A')] }] }
@@ -607,7 +699,7 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.ok(!w.labels.some(l => /^(impl|review|drain):m/.test(l)), 'no agent runs for a merged lane: ' + w.labels.join(' '))
 }
 
-// 22. Before the first push the implementation agent is working: no stall until maxImplMin,
+// 25. Before the first push the implementation agent is working: no stall until maxImplMin,
 //     even after many watcher timeouts.
 {
   const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('a', 'A')] }] }
@@ -617,7 +709,7 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.equal(stall.res[0].status, 'stalled', 'maxImplMin still bounds it')
 }
 
-// 23. A helper whose agent type is missing runs on the default subagent; every request is answered.
+// 26. A helper whose agent type is missing runs on the default subagent; every request is answered.
 {
   const profile = { helpers: { lookup: { describe: 'x', agentType: 'java-lookup' } } }
   const scen = { $missing: ['java-lookup'], $take: [[{ id: 'h1', type: 'lookup', from: 'a/impl' }]] }
@@ -627,7 +719,7 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.ok(scen.$delivered.some(d => d.includes('answer for lookup:a/impl')), 'answered by the default subagent')
 }
 
-// 24. Lane placeholders are filled in every profile text, and every {slug} of a branch template.
+// 27. Lane placeholders are filled in every profile text, and every {slug} of a branch template.
 {
   const profile = {
     branch: 'lanes/{slug}/{slug}',
@@ -641,6 +733,48 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.ok(sa.prompts[0].includes('Your commit trailer: Lane: a') && sa.prompts[0].includes('from lanes/a/a'))
   assert.ok(sa.prompts[0].includes('Title "a: …".') && sa.prompts[0].includes('env for a') && sa.prompts[0].includes('nothing of a'))
   assert.ok(sa.prompts[0].includes('--branch lanes/a/a'), 'every {slug} of the template')
+}
+
+// 28. A worker running two lanes at once: a lane that ends while a claim call is in flight is still
+//     reported (engine-only outcomes reach the state only through --done).
+{
+  const plan = { lanes: [{ slug: 'slow', issues: [1] }, { slug: 'dies', issues: [2] }, { slug: 'after', issues: [3], deps: ['slow'] }] }
+  const scen = { $plan: plan, dies: { implDies: true, implDied: false }, slow: { slowWatches: 6 } }
+  scen.dies.implDies = true
+  const w = world(6, scen)
+  const AF = Object.getPrototypeOf(async function () {}).constructor
+  const fn = new AF('args', 'agent', 'parallel', 'log', 'phase', SRC)
+  const rs = await Promise.race([fn({ run: 'sim', role: 'worker', worker: 'w1', workers: ['w1'], plan, profile: PROFILE, slots: 4, restarts: 0, brief: false }, w.agent, w.parallel, () => {}, () => {}),
+    new Promise((_, rej) => setTimeout(() => rej(new Error('hang: ' + w.labels.slice(-6).join(' > '))), 5000))])
+  const r = by(rs)
+  assert.equal(r.dies.status, 'failed')
+  assert.equal(w.state.dies.status, 'failed', 'the failed lane reached the state through --done')
+  assert.equal(r.after.status, 'merged')
+}
+
+// 29. A retried graph lane resumes from its saved state as active (no new brief, no watcher).
+{
+  const plan = { lanes: [{ slug: 'b', issues: [1] }] }
+  const scen = { $plan: plan, $retry: ['b'], b: { pr: 100 } }
+  const w = world(2, scen)
+  w.state.b = { status: 'failed', stage: 'fix', pr: 100, round: 3 }
+  const AF = Object.getPrototypeOf(async function () {}).constructor
+  const rs = await new AF('args', 'agent', 'parallel', 'log', 'phase', SRC)({ run: 'sim', role: 'worker', worker: 'w1', workers: ['w1'], plan, profile: PROFILE, retry: ['b'] }, w.agent, w.parallel, () => {}, () => {})
+  assert.equal(rs[0].status, 'merged')
+  assert.ok(!w.labels.includes('brief:b') && !w.labels.includes('watch:b'), 'resumed, not restarted')
+  assert.ok(w.rev.b.prompts[0].includes('RESUME:') && w.rev.b.prompts[0].includes('N >= 11'), 'the retried lane gets a fresh round budget on top of its rounds')
+  await assert.rejects(run({ run: 'sim', role: 'merger', plan }, { $take: [] }), /needs args.workers/)
+}
+
+// 30. A worker whose claim step keeps failing gives up, and releases the claims it may hold (an
+//     answer lost on the way) before it finishes, so other workers are not held on them.
+{
+  const plan = { lanes: [{ slug: 'a', issues: [1] }] }
+  const { res, w } = await run({ run: 'sim', role: 'worker', worker: 'w1', workers: ['w1'], plan }, { $plan: plan, $claimDown: true })
+  assert.deepEqual(res, [])
+  assert.equal(w.labels.filter(l => l === 'claim').length, 4)
+  const coord = w.labels.filter(l => /^(release|finish)/.test(l))
+  assert.deepEqual(coord, ['release', 'release:end', 'finish'], 'released before finishing')
 }
 
 console.log('lanes_sim: all scenarios passed')
