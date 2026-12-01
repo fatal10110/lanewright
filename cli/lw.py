@@ -1099,8 +1099,9 @@ def gate_local(a, g, start=True):
     # whatever still runs there belongs to an older head. Stop all of it first (its whole session:
     # `timeout` moves the command into a process group of its own), so two checks never share files.
     for old in d.glob("*.pid"):
-        if old != pid_f:
-            stop_gate(old)
+        # Its own pid file too: a check whose leader died without a result (killed alone) may have
+        # left its command running there.
+        stop_gate(old)
     go = Config.need_repo()
     path = Config.worktrees / f"gate-{a.lane}"
     if run_mode(a.run) != "local":
