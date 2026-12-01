@@ -1,0 +1,11 @@
+{
+  "name": "lanewright",
+  "owner": {"name": "fatal10110"},
+  "plugins": [
+    {
+      "name": "lanewright",
+      "source": "./",
+      "description": "Parallel lane runner for Claude Code: plan, implement, review, merge, one PR per lane."
+    }
+  ]
+}

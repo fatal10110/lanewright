@@ -1,0 +1,806 @@
+export const meta = {
+  name: 'lanewright',
+  description: 'lanewright lane runner: per lane (one PR) a long-lived implementation agent and a long-lived review agent loop through a file mailbox until the PR is clean and merged; merger and helper roles run the cheap merge and helper agents',
+  whenToUse: 'Run by the lanewright run skill: one Workflow per track (role track), one merger and one helper broker over the same plan and profile',
+  phases: [
+    { title: 'Implement', detail: 'lane brief, then a long-lived implementation agent per PR; fixes every review, CI and conflict round' },
+    { title: 'Review', detail: 'long-lived review agent per PR; delta re-reviews; requests the merge' },
+    { title: 'Merge', detail: 'merger: head check, branch update, CI wait, squash merge' },
+    { title: 'Coordinate', detail: 'first-push watch, final delivery, wave barrier, status' },
+    { title: 'Helpers', detail: 'helper broker: the helper agents the profile defines' },
+  ],
+}
+
+// ---------------------------------------------------------------------------
+// Arguments: {run, epoch, role: 'track'|'merger'|'helper', track, plan, profile, ...}
+// `profile` is the resolved project profile that `lw profile` prints. Every project-specific word
+// of every prompt comes from it; this file holds only the protocol.
+// ---------------------------------------------------------------------------
+const A = args || {}
+const P = A.profile || {}
+const T = P.text || {}
+const ROOT = P.root
+const GH_REPO = P.repo
+const BASE = P.base || 'main'
+const WT = P.worktrees
+const STATE = P.state
+const TOOL = P.cli
+const RUN = A.run
+const ROLE = A.role === 'broker' ? 'helper' : (A.role || 'track')
+const PLAN = A.plan || {}
+const TRACKS = PLAN.tracks || []
+const TRACK = A.track
+const RUNDIR = STATE + '/' + RUN
+// Models per role. Nothing is hard-coded: a role the profile (or args.models) does not name runs on
+// the session model. impl/review: a lane's implModel/reviewModel overrides them for that lane.
+const M = Object.assign({ merge: null, coord: null, deliver: null, scout: null, runner: null, brief: null, impl: null, review: null }, P.models || {}, A.models || {})
+// Slim agent types: each role runs as a type that lists only the tools it uses, so no agent pays for
+// the session's MCP tools, skill listing or deferred-tool list. The plugin ships them as lw-<role>;
+// installed as a plugin they are namespaced. A candidate missing from the session's registry is
+// dropped once, and a role with no candidate left runs on the default workflow subagent.
+const ROLES = ['coord', 'deliver', 'merge', 'impl', 'review', 'runner', 'scout', 'brief']
+const AT = Object.fromEntries(ROLES.map(r => [r, ['lanewright:lw-' + r, 'lw-' + r]]))
+for (const [r, t] of Object.entries(Object.assign({}, P.agentTypes || {}, A.agentTypes || {}))) AT[r] = t ? [].concat(t) : []
+async function agentAs(role, prompt, opts) {
+  while ((AT[role] || []).length) {
+    const type = AT[role][0]
+    try {
+      return await agent(prompt, Object.assign({}, opts, { agentType: type }))
+    } catch (e) {
+      if (!/agent type .* not found/i.test(String(e))) throw e
+      log(`agent type ${type} is not in this session's registry; ${role} agents try the next candidate`)
+      AT[role] = AT[role].filter(t => t !== type)
+    }
+  }
+  return agent(prompt, opts)
+}
+const SLOTS = A.slots || 2
+const LANES = A.lanesPerTrack || Math.max(1, Math.floor(SLOTS / 2))
+const MAX_ROUNDS = A.maxRounds || 8
+const REVIEW_CI_FIXES = A.reviewCiFixes !== false
+const WAIT_CALLS = A.waitCalls || 6
+const TAKE_CALLS = A.takeCalls || 6
+const MAX_IDLE_MIN = A.maxIdleMin || 240
+// Before the first push the implementation agent is working, not idle: it gets its own budget.
+const MAX_IMPL_MIN = A.maxImplMin || 720
+const RESTARTS = A.restarts === undefined ? 2 : A.restarts
+// A lane brief (a cheap scout gathers the lane's issues, references, code anchors and commands)
+// before the implementation agent starts, so the expensive agent does not explore with dozens of lookups.
+const BRIEF = A.brief !== false
+// An implementation agent returns "checkpoint" to hand over to a fresh agent with an empty context;
+// checkpoints are not failures and do not use the restart budget.
+const MAX_CHECKPOINTS = A.maxCheckpoints === undefined ? 6 : A.maxCheckpoints
+const EPOCH = String(A.epoch || '1')
+const RETRY = A.retry || []
+const HELPERS_DEF = P.helpers || {}
+const SATISFIED = ['merged', 'no_change']
+const DONE_BEFORE = ['merged', 'no_change', 'blocked', 'unresolved', 'stalled', 'merge_blocked', 'failed', 'skipped']
+// Set once any lane of this track has seen STOP: lanes not started yet then return without starting.
+let STOPPING = false
+const FINAL = ['merged', 'unresolved', 'stalled', 'merge_blocked', 'failed', 'stopped', 'no_change', 'blocked']
+
+if (!RUN) throw new Error('args.run is required')
+if (!ROOT || !String(ROOT).startsWith('/') || !WT || !STATE || !TOOL) throw new Error('args.profile must be the resolved profile that `lw profile` prints (root, worktrees, state and cli are missing)')
+if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(GH_REPO || '')) throw new Error('profile.repo must be owner/name')
+if (!['track', 'merger', 'helper'].includes(ROLE)) throw new Error('args.role must be track, merger or helper')
+if (ROLE === 'track' && !TRACKS.includes(TRACK)) throw new Error(`args.track ${TRACK} is not in plan.tracks ${TRACKS.join(',')}`)
+for (const L of (PLAN.waves || []).flatMap(w => w.lanes || [])) {
+  if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(L.slug || '')) throw new Error(`bad lane slug ${JSON.stringify(L.slug)}: run lw validate on the plan`)
+}
+if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(RUN) || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(EPOCH)) throw new Error('args.run and args.epoch must be simple names')
+if (LANES * 2 > SLOTS) log(`warning: ${LANES} lanes need ${LANES * 2} agent slots but slots=${SLOTS}; lanes will stall on the concurrency cap`)
+
+const MB = `python3 ${TOOL} --state ${STATE}`
+const LANE_DIR = slug => `${RUNDIR}/lanes/${slug}`
+const ALL_LANES = (PLAN.waves || []).flatMap(w => w.lanes || [])
+const LANE_BY = Object.fromEntries(ALL_LANES.map(l => [l.slug, l]))
+const BRANCH = L => L.branch || (P.branch || 'wf/{slug}').split('{slug}').join(L.slug)
+const LWT = L => `${WT}/wf-${L.slug}`
+const sq = obj => JSON.stringify(obj).replace(/'/g, '\\u0027')
+
+// ---------------------------------------------------------------------------
+// Profile text: {{name}} placeholders are filled from the run (and, in lane prompts, the lane).
+// ---------------------------------------------------------------------------
+const CTX = { ...(P.paths || {}), root: ROOT, repo: GH_REPO, base: BASE, worktrees: WT, state: STATE, run: RUN, rundir: RUNDIR, lw: MB, tools: P.toolsDir || '' }
+const laneCtx = L => L ? { slug: L.slug, branch: BRANCH(L), worktree: LWT(L), review_worktree: `${WT}/review-${L.slug}`, lane_dir: LANE_DIR(L.slug) } : {}
+function fill(text, L) {
+  if (!text) return ''
+  const ctx = Object.assign({}, CTX, laneCtx(L))
+  return String(text).replace(/\{\{(\w+)\}\}/g, (m, k) => (k in ctx ? String(ctx[k]) : m))
+}
+const block = (title, text, L) => (text ? `\n${title}\n${fill(text, L)}\n` : '')
+// Lane-specific text: entries whose `when` matches the lane (milestone, slug, label, or any lane field, as regexes).
+function laneText(L) {
+  return (T.lanes || []).filter(e => Object.entries(e.when || {}).every(([k, re]) => {
+    const v = L[k]
+    return v !== undefined && [].concat(v).some(x => new RegExp(re).test(String(x)))
+  })).map(e => fill(e.text, L)).join('\n')
+}
+const SKILL_DIR = (P.skills || {}).dir || ''
+const skill = key => (P.skills || {})[key]
+const skillRef = (name, overrides) => `the project skill \`${name}\` (Read ${SKILL_DIR}/${name}/SKILL.md with the Read tool and follow it${overrides ? ', with the LANE OVERRIDES below' : ''}; paths it names resolve from ${SKILL_DIR}/${name}/)`
+const commitTrailer = (model, L) => fill(((P.commitTrailers || {})[model || ''] || P.commitTrailer || ''), L)
+const issuesText = L => [].concat((L.issues || []).map(i => '#' + i), (L.tasks || []).length ? [`${L.tasks.length} task(s)`] : []).join(', ')
+const tasksBlock = L => (L.tasks || []).length ? `\nTASKS (this lane's work items; each is part of the PR):\n${L.tasks.map((t, i) => `${i + 1}. ${t}`).join('\n')}\n` : ''
+
+// ---------------------------------------------------------------------------
+// Shared prompt blocks
+// ---------------------------------------------------------------------------
+const TESTRULE = L => `CHECKS (HIGHEST PRIORITY; they override every skill and doc on what to run and when):
+${fill(T.checks, L) || `- Run only the checks your change can affect while iterating, and the project's local gate before every push. PR CI runs the full suite on every push.
+- Report in the PR body the checks you ran and their results.`}
+`
+const HELPER_NAMES = Object.keys(HELPERS_DEF)
+const HELPERS = (slug, role) => HELPER_NAMES.length ? `
+Cheap helper agents: you cannot spawn subagents, so a broker workflow runs them for you on cheaper models. One Bash call (timeout 600000):
+  ${MB} ask --run ${RUN} --from ${slug}/${role} --type <type> --worktree <your worktree or ''> --question - <<'EOF_ASK'
+  <self-contained question: what you need, the leads you already have (paths, symbols), the answer shape you want>
+  EOF_ASK
+Types:
+${HELPER_NAMES.map(n => `- ${n}: ${fill(HELPERS_DEF[n].describe)}${HELPERS_DEF[n].perLane ? ` At most ${HELPERS_DEF[n].perLane} per lane: put everything in one question.` : ''}`).join('\n')}
+The call prints {"answer": ...}, or {"pending": true, "id": ...} (keep waiting with \`${MB} answer-wait --run ${RUN} --id <id> --wait 570\`, or work on and check later with --wait 0), or {"error": ...} (broker down: do it inline), or {"stop": true} (the run is stopping: wrap up as your stop rule says). Add --nowait to fire a request and keep working. Answer inline when a search or a targeted read settles it in a few calls. Verify a helper's evidence paths before relying on them.
+` : ''
+const ENV = L => `
+Environment rules (all agents):
+- Repository: ${ROOT} is the primary checkout of GitHub ${GH_REPO} (base branch ${BASE}). Never write in the primary checkout; edits happen only in lane worktrees under ${WT}/, based on origin/${BASE}. Your inherited cwd may be an unrelated worktree: ignore it and use absolute paths.
+- Working directory: start every shell call with \`cd <worktree> &&\` (the worktree ROOT, never a subdirectory) and write every path root-relative, or use \`git -C <worktree>\`. Tools are always called by the absolute paths in this prompt.
+- Never guess a path. When you do not know a file's location, find it in the same call (\`rg --files <dir> -g '<Name>*'\`). "No such file" means look it up, not try a variant.
+${fill(T.env, L)}
+- GitHub: the gh CLI with REST calls (\`gh api repos/${GH_REPO}/...\`), Bash timeout 300000, up to two retries on HTTP 401 or a network error. gh porcelain (gh pr view/list/ready/checks, gh issue view/list) goes through GraphQL, which some environments refuse with HTTP 403 "GraphQL is not available": use the REST calls named here. Issues: \`gh api repos/${GH_REPO}/issues/<n> --jq '{number,title,state,body,labels:[.labels[].name]}' and gh api repos/${GH_REPO}/issues/<n>/comments --jq '.[]|{user:.user.login,created_at,body}'\`. A PR: \`gh api repos/${GH_REPO}/pulls/<n> --jq '{number,state,draft,head:.head.sha,body}'\`. Review threads (list, resolve): \`gh api graphql\` where it is allowed; where GraphQL is refused, gh api repos/${GH_REPO}/pulls/<n>/ccr/review_threads and gh api -X POST repos/${GH_REPO}/pulls/<n>/ccr/comments/<comment id>/resolve. Read each issue once per agent and keep what you need in your notes or worklog.
+- Cost model: every tool call re-sends your WHOLE context (often 100k+ tokens), so the number of calls matters far more than their size. Put every lookup you need right now into ONE call, and never spend a call on something another call can carry.
+- Output caps (every output stays in your context and is re-read on every later turn): searches always bounded by path and glob, with \`-m 5\` and \`| head -60\`; git diff of named files or \`--stat\` first; test output through \`| tail -40\`; a known range with the Read tool (offset + limit), at most 80 lines; never print a generated file, a golden or a whole test file.
+- Batching: before you look anything up, list every lookup the next step needs and fetch them all in ONE call. Two single-lookup calls in a row is a mistake; so is a lookup the lane brief already answers.
+- Editing: the Edit tool needs a Read of that file first (a cat/sed view does not count): Read the range, then Edit. For several mechanical edits at once a python heredoc in one call is fine.
+- Waiting: never use sleep loops; wait only through the ${MB} commands named in your instructions, each in one Bash call with timeout 600000.
+- Follow-up issues: dedupe with \`gh api -X GET search/issues -f q='repo:${GH_REPO} is:issue <terms>' --jq '.items[]|{number,title,state}'\` and amend a matching issue instead of duplicating.
+- Where an issue offers several options, choose the one the project's rules or references settle, else the conservative one, and record it in a "Decisions" section of the PR body.
+- PRs: one "Closes #n" line per fully resolved issue, "Part of #n" for a partial one.${T.pr ? ' ' + fill(T.pr, L) : ''}
+${commitTrailer('', L) ? `- Commit messages end with a blank line then the trailer your lane instructions name.\n` : ''}${P.prFooter ? `- PR bodies end with: ${fill(P.prFooter, L)}\n` : ''}- Put new tests in new or small test files to avoid conflicts between lanes.
+${PLAN.exclusions ? '- Never touch (other sessions / owner decisions): ' + fill(PLAN.exclusions, L) + '\n' : ''}${PLAN.env ? fill(PLAN.env, L) + '\n' : ''}- Other lanes run concurrently or later; stay within your lane and do not implement what other lanes own: ${ALL_LANES.map(l => l.slug + '=' + (l.issues || []).concat(l.tasks && l.tasks.length ? ['tasks'] : []).join('/')).join('; ')}.
+`
+const STOP_TOOLS = L => (T.stopTools ? ` ${fill(T.stopTools, L)}` : '')
+// The skills are written for a person at the terminal; in a lane run nobody answers questions.
+const NO_USER = `- No user is watching: never stop to ask or to show something first. Where a skill says to ask, decide by the project's rules and references, record the decision in the PR's "Decisions" section, and go on; where the decision is genuinely the owner's, comment the question on the issue and send blocked.
+- Branches and worktrees come from the worktree command below, never from git checkout or a skill's own branch step.`
+const IMPL_OVERRIDES = L => `LANE OVERRIDES for the skills (they win over the skill text):
+${NO_USER}${T.implOverrides ? '\n' + fill(T.implOverrides, L) : ''}`
+const REVIEW_OVERRIDES = L => `LANE OVERRIDES for the review skill (they win over the skill text):
+- Review in the review worktree below, not with gh pr checkout; verify as CHECKS says.
+- Do not show the user anything first: post the review directly (event COMMENT, verdict on the first line of the body), then write the round file below.
+- A lane with several issues or tasks was approved in the plan: one PR for them is not a finding; check every issue's and task's acceptance.${T.reviewOverrides ? '\n' + fill(T.reviewOverrides, L) : ''}`
+
+// ---------------------------------------------------------------------------
+// Schemas
+// ---------------------------------------------------------------------------
+const IMPL_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['merged', 'no_change', 'blocked', 'unresolved', 'stalled', 'merge_blocked', 'failed', 'stopped', 'idle_exit', 'checkpoint'] },
+    pr_number: { type: 'integer' },
+    closes: { type: 'array', items: { type: 'integer' } },
+    summary: { type: 'string' },
+    followups_filed: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['status', 'summary'],
+}
+const REVIEWER_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['merged', 'unresolved', 'stalled', 'merge_blocked', 'failed', 'stopped', 'idle_exit', 'no_change', 'blocked'] },
+    pr_number: { type: 'integer' },
+    rounds: { type: 'integer' },
+    merge_sha: { type: 'string' },
+    summary: { type: 'string', description: 'one line per round: verdict and item count; merge attempts and outcomes' },
+  },
+  required: ['status', 'summary'],
+}
+const WAIT_SCHEMA = {
+  type: 'object',
+  properties: {
+    messages: { type: 'array', items: { type: 'object', properties: { seq: { type: 'integer' }, kind: { type: 'string' }, data: { type: 'string', description: 'the message data object, as a JSON string' } }, required: ['seq', 'kind', 'data'] } },
+    timeout: { type: 'boolean' },
+    stop: { type: 'boolean' },
+  },
+  required: ['messages', 'timeout'],
+}
+const MERGE_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['merged', 'conflict', 'ci_failed', 'head_moved', 'merge_blocked', 'retry'] },
+    answered: { type: 'boolean', description: 'true once the answer file was written' },
+    merge_sha: { type: 'string' },
+    notes: { type: 'string' },
+  },
+  required: ['status', 'answered', 'notes'],
+}
+const LINES_SCHEMA = {
+  type: 'object',
+  properties: { passed: { type: 'boolean' }, stop: { type: 'boolean' }, lines: { type: 'array', items: { type: 'string' } } },
+  required: ['lines'],
+}
+const TAKE_SCHEMA = {
+  type: 'object',
+  properties: {
+    events: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, type: { type: 'string' }, from: { type: 'string' } }, required: ['id', 'type', 'from'] } },
+    timeout: { type: 'boolean' },
+    stop: { type: 'boolean' },
+  },
+  required: ['events', 'stop'],
+}
+
+// ---------------------------------------------------------------------------
+// Prompts: the two long-lived agents of a lane
+// ---------------------------------------------------------------------------
+function implPrompt(L, resume, brief, canCheckpoint) {
+  const D = LANE_DIR(L.slug)
+  const checkpointRules = canCheckpoint
+    ? `CHECKPOINTS (your cost is turns x context, so hand over instead of growing):
+- Right after you send the first ready (reason initial): bring ${D}/worklog.md fully up to date (state, PR number, decisions and why, files changed, the exact test commands, open questions) and return status checkpoint. A fresh agent handles the review, CI and conflict rounds from the worklog.
+- Any other time your conversation has grown long (about 60 tool calls since you started, or a context warning) and you are at a clean point (edits saved, worklog listing the exact remaining steps), or you are about to wait on recv after a long round: update the worklog and return status checkpoint. Never checkpoint in the middle of an edit, with uncommitted work the worklog does not describe, or with a message read but not handled.`
+    : `CHECKPOINTS: none are left for this lane. Never return status checkpoint; keep working until the final message or another return the protocol names.`
+  const impl = skill('implement')
+  const fixer = skill('fixComments')
+  return `${TESTRULE(L)}
+You are the long-lived implementation agent for lane "${L.slug}" (wave ${L.wave}, track ${TRACK}) of ${GH_REPO}: ${issuesText(L)}.
+${L.note || ''}${tasksBlock(L)}${laneText(L)}
+You own this PR's code: you implement it and fix every review round, CI failure and merge conflict, handing over to a fresh implementation agent at the CHECKPOINTS below so no agent carries a huge context. One long-lived review agent reviews every push and routes merge results back through the lane mailbox. You never merge.
+${brief ? `\nLANE BRIEF (a scout prepared it from origin/${BASE}; it is also in ${D}/brief.md). Rely on it instead of repeating its searches; verify only what you change or what looks wrong:\n${brief}\n` : resume ? `\nThe lane brief is in ${D}/brief.md: Read it once if the lane is still at stage impl; review, CI and conflict rounds rarely need it.\n` : ''}
+
+PHASE 1 — implement. ${impl ? `Load and follow ${skillRef(impl, true)}: ` : ''}${brief
+    ? 'the LANE BRIEF above already holds the issues, the references and the code anchors, so start from it: read live only what it lacks or marks open (issue comments newer than the brief included), and research only what it does not cover'
+    : `read each issue live with its comments, verify each gap still exists on origin/${BASE}, and research the references the project's rules name`} (through the helpers below where they fit), implement the smallest complete change for this lane with a test per acceptance item, run CHECKS, then open ONE PR, ready for review (not draft), against ${BASE}.${T.implement ? '\n' + fill(T.implement, L) : ''}
+- Worktree: ${MB} worktree --run ${RUN} --lane ${L.slug} --branch ${BRANCH(L)} (one call: creates or reuses ${LWT(L)} on branch ${BRANCH(L)} from origin/${BASE}, runs the project's worktree setup when it creates it, records it in the lane state, and prints head, dirty files and how far it is behind ${BASE}; while it prints setup.pending true, run it again: it waits for the running setup). Push with git -C ${LWT(L)} push -u origin ${BRANCH(L)}.
+${(L.deps || []).length ? `- This lane builds on lane(s) ${L.deps.join(', ')}, already merged to origin/${BASE}: read their merged PRs and reuse what they added.` : ''}
+- An issue already fixed on ${BASE} or stale: no code for it; comment with evidence (${BASE} SHA, file:line, merging PR), close it, leave it out of "Closes".
+- Keep ${D}/worklog.md current: decisions and why, evidence paths, what each round changed, open questions. A replacement agent resumes from it if you stop.
+- STOP: once the run is stopping, every ${MB} call prints "stop": true.${STOP_TOOLS(L)} When you see it: update the worklog (where you are, what is left), push nothing, and return status stopped. Never spend a call of its own checking for it.
+
+MAILBOX (each command in its own Bash call, timeout 600000):
+- To the review agent: ${MB} send --run ${RUN} --lane ${L.slug} --box review --kind <kind> --data '<json object>' [--set key=value ...]
+  * ready {"reason":"initial|review-fix|ci-fix|conflict","pr":<n>,"head":"<pushed sha>","semantic":<bool>} after every push that should move on; add --set stage=review --set pr=<n> --set head=<sha>.
+  * no_change {"summary":"..."} with --set status=no_change, or blocked {"reason":"..."} with --set status=blocked (after commenting the blocker on the issue): only before a PR exists; then return at once.
+- Wait for the review agent: ${MB} recv --run ${RUN} --lane ${L.slug} --box impl --wait 570 ; run it again while it prints "timeout": true. Before working on a review, ci or conflict message, run git -C ${LWT(L)} pull --no-rebase origin ${BRANCH(L)} : the merge agent may have pushed a branch-update merge commit, and your push must stay a fast-forward (not for final: a merged branch is already deleted). Messages:
+  * review {"round":N,"file":"..."}: read the file (and the PR's unresolved threads), then ${fixer ? `follow ${skillRef(fixer, true)}: ` : ''}verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, reply on every thread with evidence (fixed-in SHA, or a rebuttal citing the rule, decision or reference file:line), resolve fixed threads, file follow-ups for valid out-of-scope items, run CHECKS, push (never force-push), send ready reason review-fix. You already know the code: re-read only what the findings point at.
+  * ci {"file":"...","head":"..."}: CI failed for a real reason; read the file, fix, run CHECKS, push, send ready reason ci-fix.
+  * conflict {"notes":"..."}: the branch cannot be updated automatically. git fetch origin; merge origin/${BASE} into your branch (never rebase, never force-push); resolve; run CHECKS for what the resolution touched; push; send ready reason conflict with "semantic": true when the resolution changed the PR's logic, else false.${T.conflict ? ' ' + fill(T.conflict, L) : ''}
+  * final {"reason":"merged|unresolved|stalled|merge_blocked|failed|stopped"}: if merged, run ${MB} worktree --run ${RUN} --lane ${L.slug} --remove (worktree and local branch); otherwise keep both. Update the worklog and return your result with status = the final reason.
+  * A message identical to one you already handled (same kind and round/file): ignore it.
+  * recv printing "stop": true: the run is stopping; update the worklog and return status stopped.
+- If recv times out for ${MAX_IDLE_MIN} consecutive minutes (since the last message you received), update the worklog and return status idle_exit.
+${checkpointRules}
+- Skills: Read each SKILL.md once per agent and keep what you need in your notes; never re-read or \`cat\` it again.
+${IMPL_OVERRIDES(L)}
+${HELPERS(L.slug, 'impl')}
+${ENV(L)}${commitTrailer(L.implModel || M.impl, L) ? `- Your commit trailer: ${commitTrailer(L.implModel || M.impl, L)}\n` : ''}
+${resume ? '\nRESUME: ' + resume : ''}
+Return: status, pr_number, closes, summary (what changed, key files, decisions), followups_filed.`
+}
+
+function implResume(L, why) {
+  const D = LANE_DIR(L.slug)
+  return `${why} First run ${MB} state --run ${RUN} --lane ${L.slug} --set status=active ; the state it prints (stage, pr, round) is authoritative. Rebuild your context from ${D}/worklog.md, the PR if there is one (gh api repos/${GH_REPO}/pulls/<n> and its unresolved review threads; for the code, \`git -C ${LWT(L)} diff --stat origin/${BASE}...HEAD\`, then only the hunks a review item or the worklog points at; never the whole PR diff), ${D}/reviews/ and ${D}/ci/. Reuse worktree ${LWT(L)} (recreate it from origin/${BRANCH(L)} with the worktree command if missing). Then by stage:
+- impl: finish the implementation and continue with the protocol.
+- review or merge: the review agent is working; go straight to recv.
+- fix: the newest review in ${D}/reviews/ may be partly addressed; compare what is pushed with what was asked, finish it, push, send ready reason review-fix.
+- ci-fix or conflict: the triggering message may already be consumed; read the newest file in ${D}/ci/ or merge origin/${BASE} as the protocol says, fix, push, send ready with the matching reason.`
+}
+
+function briefPrompt(L) {
+  const D = LANE_DIR(L.slug)
+  return `You prepare the LANE BRIEF for lane "${L.slug}" of ${GH_REPO} (${issuesText(L)}). An expensive implementation agent starts right after you with your brief in its prompt; every fact you hand it saves it a lookup. Gather facts; do not design the change, do not write code, do not run tests.
+Lane note: ${L.note || '(none)'}${tasksBlock(L)}${laneText(L)}
+Steps (batch: several lookups per Bash call):
+1. ${MB} worktree --run ${RUN} --lane ${L.slug} --branch ${BRANCH(L)}   (creates ${LWT(L)} on origin/${BASE}; all repo paths below are relative to it).
+2. Issues: for each lane issue gh api repos/${GH_REPO}/issues/<n> --jq '{number,title,state,body,labels:[.labels[].name]}' and gh api repos/${GH_REPO}/issues/<n>/comments --jq '.[]|{user:.user.login,created_at,body}'; for every issue its body names as a dependency or blocker, gh api repos/${GH_REPO}/issues/<b> --jq '{state,title}'. Note decisions made in comments. For each task in TASKS, the requirement and how to check it.
+${fill(T.brief, L) || `3. Code anchors (worktree-relative, with line numbers): the files and functions to change, the closest existing sibling to copy, the tests to extend or copy, and the docs that must name the change.
+4. Blockers: an open dependency, an owner decision the issue says is still needed: list it first, under BLOCKER, with evidence.
+5. Commands: the scoped test commands and the local gate (CHECKS).`}
+Write the brief as markdown, at most 250 lines: sections BLOCKER (only if any), Issues and tasks (requirements, acceptance, decisions already made in comments), References, Code anchors, Tests and commands, Open questions. Paths with line numbers; short excerpts (at most 15 lines) only where the exact text matters. Save it with one Bash call: cat > ${D}/brief.md <<'EOF_BRIEF' ... EOF_BRIEF (mkdir -p ${D} first). Your final message is the brief itself, verbatim.
+STOP: once the run is stopping (or draining), ${MB} calls print "stop": true.${STOP_TOOLS(L)} When you see it, do nothing more and make your final message exactly STOP.
+${ENV(L)}`
+}
+
+function reviewerPrompt(L, resume, roundLimit) {
+  const D = LANE_DIR(L.slug)
+  const RW = `${WT}/review-${L.slug}`
+  const reviewer = skill('review')
+  return `${TESTRULE(L)}
+You are the long-lived review agent for lane "${L.slug}" (${issuesText(L)}) of ${GH_REPO}. You stay alive for the PR's whole life: you review the first push in full, then wait for the implementation agent's fixes and re-review ONLY what changed, request the merge when the PR is clean, and route CI failures and conflicts back to the implementation agent. You keep your context between rounds: never re-read a file, issue, thread or reference you already read unless the new delta touches it.
+${L.note || ''}${tasksBlock(L)}${laneText(L)}
+Review worktree: ${RW}, detached. At the start of every round run ${MB} worktree --run ${RUN} --lane ${L.slug} --review in a Bash call of its own (creates and sets it up the first time, then moves it to the current origin/${BRANCH(L)}, and prints the head; while it prints setup.pending true, run it again). Remove it when you return: the same command with --remove.
+Cost rules: ${reviewer ? `Read the review skill's SKILL.md ONCE (round 1) with the Read tool and keep its checklist in your notes; never re-read or \`cat\` it again, and never chain it to another command. ` : ''}Review from the diff: \`git -C ${RW} diff --stat <base>..<head>\`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
+
+MAILBOX (each command in its own Bash call, timeout 600000):
+- Wait for the implementation agent: ${MB} recv --run ${RUN} --lane ${L.slug} --box review --wait 570 ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status).
+- To the implementation agent: ${MB} send --run ${RUN} --lane ${L.slug} --box impl --kind <review|ci|conflict|final> --data '<json object>' [--set key=value ...]
+- Merge requests go to the merge agent (cheap model) through the merger broker:
+  ${MB} ask --run ${RUN} --from ${L.slug}/review --type merge --question '{"pr":<n>,"head":"<sha>"}' --wait 570
+  The merge takes a while (CI): while it prints "pending": true, run ${MB} answer-wait --run ${RUN} --id <id> --wait 570 again, always with the same id (a pending request is still being served; never ask again while one is pending). The answer is a JSON object {"status":"merged|conflict|ci_failed|head_moved|merge_blocked|retry","merge_sha","file","head","notes"}. "stop": true: return status stopped. An "error" (the merge broker is not running): ${MB} pause --secs 300, then ask again; after 6 such errors, send final {"reason":"failed"} --set status=failed and return status failed.
+
+LOOP:
+1. Round 1 (the first ready): ${reviewer ? `load ${skillRef(reviewer, true)} and follow it end to end: ` : ''}check the acceptance of every issue the PR closes or is part of and every lane task, run CHECKS in the review worktree, review correctness, tests and the project's rules; post one GitHub review with inline comments; decide the verdict. Action required = every blocker and must-fix, and every other item you did not mark "(optional)".${T.review ? '\n' + fill(T.review, L) : ''}
+2. Every round N: write ${D}/reviews/r<N>.md (verdict, the reviewed head, the numbered action list '[severity] path:line — what to do' or "none", and for N > 1 the status of each earlier item), then ${MB} state --run ${RUN} --lane ${L.slug} --set round=<N> .
+   - Action required and N < ${roundLimit}: send review {"round":N,"file":"${D}/reviews/r<N>.md"} --set stage=fix, then wait.
+   - Action required and N >= ${roundLimit}: send final {"reason":"unresolved"} --set status=unresolved --set stage=fix and return status unresolved (a retry resumes at stage fix with this round's file).
+   - Clean: go to step 4.
+3. On ready (round N+1), by reason:
+   - review-fix${REVIEW_CI_FIXES ? ', ci-fix' : ''}, or conflict with "semantic": true: a DELTA re-review. Diff your last reviewed head to the new head in the review worktree; verify each earlier item is fixed; run CHECKS for what the delta touches; review the delta in full and other code only where the delta reaches. Read the author's thread replies; do not re-raise a finding rebutted with concrete evidence unless you can show the rebuttal wrong with better evidence, and do not add nits you could have raised earlier unless they are real defects. Post the re-review on GitHub, then step 2.
+   - ${REVIEW_CI_FIXES ? '' : 'ci-fix, or '}conflict with "semantic": false: a RESOLUTION re-review, because every change that reaches ${BASE} is reviewed, conflict resolutions included. \`git -C ${RW} show --remerge-diff <the merge commit>\` shows only what was resolved by hand: check that it keeps both sides' intent; run CHECKS for what it touched. Post it on GitHub as a short review, then step 2. If the resolution changed the PR's logic after all, treat it as a delta re-review.
+4. Merge: ${MB} state --run ${RUN} --lane ${L.slug} --set stage=merge , then ask for the merge with head = the head of the latest ready you accepted (the head you reviewed, or for a ready you took to merge without review, the head it names), and act on the answer:
+   - merged: send final {"reason":"merged","merge_sha":"<sha>"} --set status=merged; return status merged.
+   - ci_failed: send ci {"file":"<file>","head":"<head>"} --set stage=ci-fix; wait (step 3).
+   - conflict: send conflict {"notes":"<notes>"} --set stage=conflict; wait (step 3).
+   - head_moved: the branch changed without a ready (an unexpected push). Fetch it and do a delta re-review of the new head as the next round (step 3 rules, then step 2).
+   - merge_blocked: send final {"reason":"merge_blocked"} --set status=merge_blocked; return status merge_blocked.
+   - retry: ask again; after 6 merge requests in total, send final {"reason":"failed"} --set status=failed and return status failed.
+- If recv times out for ${MAX_IDLE_MIN} consecutive minutes (since the last message you received): send final {"reason":"stalled"} --set status=stalled; return status stalled.
+- recv or answer-wait printing "stop": true: return status stopped (no final message).
+${REVIEW_OVERRIDES(L)}
+${HELPERS(L.slug, 'review')}
+${ENV(L)}
+${resume ? '\nRESUME: ' + resume : ''}
+Return: status, pr_number, rounds, merge_sha, summary.`
+}
+
+function reviewerResume(L, why) {
+  const D = LANE_DIR(L.slug)
+  return `${why} You have no memory of earlier rounds: rebuild it once. First run ${MB} state --run ${RUN} --lane ${L.slug} ; the state it prints (stage, pr, round) is authoritative. Read every review in ${D}/reviews/ and the PR (gh api repos/${GH_REPO}/pulls/<n>, gh api repos/${GH_REPO}/pulls/<n>/reviews, and its review threads). Your next round number is the highest r<N>.md number + 1, and the last reviewed head is the one in the newest review file. Then by stage:
+- review (or impl with a PR open): a ready message may already be consumed. If the PR head differs from your last reviewed head (or there is no review yet), review it now (round 1 in full if there is none, otherwise a delta re-review); else wait.
+- fix, ci-fix or conflict: wait for the implementation agent's ready.
+- merge: check the PR first. MERGED: send final {"reason":"merged","merge_sha":"<sha>"} --set status=merged and return status merged. Otherwise look for an earlier merge request of this lane still pending (ls -t ${RUNDIR}/requests/new/ ${RUNDIR}/requests/taken/ | rg '^${L.slug}-review-' , newest first, with no matching ${RUNDIR}/answers/<id>.md: queued or being served): if one exists, keep waiting on it with answer-wait; else ask for the merge again.`
+}
+
+// ---------------------------------------------------------------------------
+// Prompts: small coordination agents
+// ---------------------------------------------------------------------------
+function watchPrompt(L, drain) {
+  return `You are a mailbox watcher. Run only ${drain ? 'these commands, each' : 'this command'} in one Bash call with timeout 600000, copied exactly; do nothing else:
+${drain ? `1. ${MB} drain --run ${RUN} --lane ${L.slug} --box review --kinds no_change,blocked   (discards answers left from an earlier run)
+2. ` : ''}${MB} recv --run ${RUN} --lane ${L.slug} --box review --peek --wait 570
+While its output has "timeout": true and no "stop", run it again: at most ${WAIT_CALLS} recv runs in total.
+Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.`
+}
+
+function deliverFinalPrompt(L, data) {
+  return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+${MB} send --run ${RUN} --lane ${L.slug} --box impl --kind final --once --data '${sq(data)}' --set status=${data.reason}`
+}
+
+function retryDrainPrompt(L) {
+  return `Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
+${MB} drain --run ${RUN} --lane ${L.slug} --box impl --kinds final --history ; ${MB} drain --run ${RUN} --lane ${L.slug} --box review --kinds no_change,blocked`
+}
+
+function statusPrompt() {
+  return `Run exactly this Bash command (timeout 600000) and return its "lines" array verbatim: ${MB} status --run ${RUN}`
+}
+
+function barrierPrompt(wi, finish) {
+  return `You are a wave barrier. Run only these commands, each in its own Bash call with timeout 600000, copied exactly:
+1. ${MB} barrier --run ${RUN} --epoch ${EPOCH} --wave ${wi} --track ${TRACK} --tracks ${TRACKS.join(',')} --wait 570
+   While it prints "passed": false without "stop", run it again: at most 30 runs.
+${finish ? `2. If it passed: ${MB} finish-track --run ${RUN} --epoch ${EPOCH} --track ${TRACK}\n` : ''}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).`
+}
+
+// One take agent polls up to TAKE_CALLS times (~9.5 min each) before it returns, so an idle broker
+// pays one agent's context per ~TAKE_CALLS x 9.5 min instead of one per poll. --ack names the ids the
+// workflow received from the last take that returned events; any other id that take delivered was
+// lost by its poller and is served again. `once` is the single short take that confirms a STOP.
+function takePrompt(broker, first, once, acked) {
+  const ack = first ? '' : ` --ack ${(acked || []).join(',') || '-'}`
+  const cmd = `${MB} take --run ${RUN} --broker ${broker} --epoch ${EPOCH} --tracks ${TRACKS.join(',')}${ack} --wait ${once ? 5 : 570}`
+  if (once) return `You are a request poller. Run only this Bash command (timeout 600000), copied exactly, exactly once:
+${cmd}
+Return the events (id, type, from only), timeout and stop fields it printed. Never return a field the command did not print.`
+  return `You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
+${cmd}${first ? '\nOn the FIRST run only, append " --requeue" to it.' : ''}
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most ${TAKE_CALLS} runs in total. Do nothing else between runs.
+As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
+Return the events (id, type, from only), timeout and stop fields of the last run.`
+}
+
+function helperPrompt(ev) {
+  const file = `${RUNDIR}/requests/taken/${ev.id}.json`
+  const h = HELPERS_DEF[ev.type] || {}
+  return `Helper request ${ev.id} from ${ev.from}. Read the request file ${file} with the Read tool; its "question" field is your task and its "worktree" field is the requester's worktree. ${fill(h.task) || `You are the ${ev.type} helper: ${fill(h.describe)} Work read-only: never edit, commit or push.`}
+Your final message is delivered verbatim to the requester: lead with the answer, cite file:line evidence, say what is confirmed versus inferred.`
+}
+
+function deliverPrompt(id, text) {
+  const path = `${RUNDIR}/answers/${id}.md`
+  return `Deliver a helper answer. Use the Write tool to create ${path}.tmp with exactly the text between the markers (not the markers), then run (Bash) mv ${path}.tmp ${path} . Do nothing else.
+<<<ANSWER
+${text}
+ANSWER>>>`
+}
+
+function mergePrompt(ev, L) {
+  const file = `${RUNDIR}/requests/taken/${ev.id}.json`
+  const slug = L.slug
+  const branch = BRANCH(L)
+  const D = LANE_DIR(slug)
+  const checks = (P.requiredChecks || []).length ? `and the ${P.requiredChecks.join(', ')} checks are present` : 'and at least one check run exists'
+  return `You are the CI and merge agent for lane "${slug}" (branch ${branch}, ${issuesText(L)}) in ${GH_REPO}. Read the request file ${file} with the Read tool: its "question" field is a JSON object {"pr": <number>, "head": "<sha the reviewer approved>"}. The PR passed review with no action required, and the user explicitly authorized merging PRs that passed this review loop by starting the run. Be mechanical: you never edit code, never resolve conflicts and never run tests locally (CI runs the full suite; the implementation and review agents already ran the local-only checks).
+Every Bash call to ${MB} uses timeout 600000; every gh call uses timeout 300000 and up to two retries on HTTP 401 or a network error. You answer exactly once, at the end, with:
+  ${MB} answer --run ${RUN} --id ${ev.id} --text '<json object>'
+where the object is {"status":"merged|conflict|ci_failed|head_moved|merge_blocked|retry","merge_sha":"","file":"","head":"","notes":""} (no single quotes inside).
+PR state and CI come from two compact commands (use them instead of polling gh pr view):
+  ${MB} pr-state --pr <n>   -> {state, merged, merge_sha, draft, head, mergeable_state, behind_by}
+  ${MB} ci-wait --run ${RUN} --broker merge --head <sha> --wait 570   -> waits in-process; {state: success|failure|pending|error, failed: [{name, conclusion, run_id, job_id}], pending, missing}
+1. Head check (the requested head is always the one in the request file): ${MB} pr-state --pr <n>. If the PR is already MERGED (an earlier merge agent merged it, then stopped before answering), do step 5's checks and answer merged with its merge SHA. If the PR head is the requested head, continue. Otherwise git -C ${ROOT} fetch origin ${branch} ${BASE} and list the extra commits: git -C ${ROOT} log --format='%H %P %cn%x09%s' <requested head>..origin/${branch} . Continue only if the requested head is an ancestor (git -C ${ROOT} merge-base --is-ancestor <requested head> origin/${branch}) and every listed commit is a branch update GitHub made: two parent hashes, committer exactly GitHub, and subject exactly "Merge branch '${BASE}' into ${branch}". Anything else is a push the reviewer has not seen: answer head_moved with head = the PR head.
+2. Update: only when pr-state shows behind_by > 0: gh api -X PUT repos/${GH_REPO}/pulls/<n>/update-branch -f expected_head_sha=<head>, then pr-state again until the head changes (at most 5 tries, ${MB} pause --secs 20 between them), then go back to step 1 for the new head, which must pass its check. A 422 whose message names a merge conflict: answer conflict with that message in notes. behind_by 0: continue.
+3. CI: ${MB} ci-wait --run ${RUN} --broker merge --head <head> --wait 570 ; while it prints state pending, run it again (at most 10 runs, about 90 minutes; longer: answer retry). It returns success only when every check run on the head finished green ${checks}. state error: run it once more, then fall back to gh api repos/${GH_REPO}/commits/<head>/check-runs?per_page=100 .
+   On a failure: list the failing jobs and read their logs (gh run view <run-id> -R ${GH_REPO} --log-failed | tail -n 200). It is a flake only if the failing test has an open flaky-test issue (gh api -X GET search/issues -f q='repo:${GH_REPO} is:issue is:open flaky <TestName>') or it fails the same way on the latest ${BASE} CI run; then rerun the failed jobs once (gh run rerun <run-id> -R ${GH_REPO} --failed), comment the test name on that issue (or file one), and go back to waiting. Otherwise write ${D}/ci/c<next number>.md (create the directory if needed) with the head sha, each failing check, the failing test names and about 40 log lines per failure, and answer ci_failed with file = that path and head = the sha.
+   Checks that never start or fail for GitHub Actions infrastructure reasons (cancelled, queued > 30 min, runner errors) twice in a row: answer retry with notes "ci outage".${T.merge ? '\n   ' + fill(T.merge, L) : ''}
+4. Merge: never edit the PR title or body (its Closes/Part of lines are the implementation agent's decision). If the PR is a draft, mark it ready (gh pr ready <n> -R ${GH_REPO}; where GraphQL is refused, gh api -X POST repos/${GH_REPO}/pulls/<n>/ccr/ready_for_review). gh api -X PUT repos/${GH_REPO}/pulls/<n>/merge -f merge_method=squash -f sha=<the head verified green> . "Head branch was modified" or "not up to date": back to step 1, still with the requested head (at most 3 times). If the permission system denies the merge call itself (the tool call is refused, or the merge endpoint answers 403/405 for permissions or branch protection), do not try another route: answer merge_blocked.
+5. After the merge: the merge SHA from pr-state; git -C ${ROOT} push origin --delete ${branch} (if the remote refuses, note it and go on); confirm every "Closes" issue is closed (gh api repos/${GH_REPO}/issues/<i> --jq .state; close any that did not auto-close, commenting the merge SHA); ${MB} state --run ${RUN} --lane ${slug} --set status=merged --set merge_sha=<sha> ; answer merged with merge_sha.
+Return: status, answered (true once the answer command printed "written": true), merge_sha, notes.`
+}
+
+// ---------------------------------------------------------------------------
+// Concurrency helpers
+// ---------------------------------------------------------------------------
+function sem(n) {
+  let active = 0
+  const q = []
+  return async fn => {
+    if (active < n) active++
+    else await new Promise(r => q.push(r))
+    try { return await fn() } finally {
+      const nx = q.shift()
+      if (nx) nx(); else active--
+    }
+  }
+}
+const hotLocks = {}
+for (const L of ALL_LANES) for (const h of (L.hot || [])) if (!hotLocks[h]) hotLocks[h] = sem(1)
+function withHot(groups, fn) {
+  const gs = [...groups].sort()
+  const step = i => i >= gs.length ? fn() : hotLocks[gs[i]](() => step(i + 1))
+  return step(0)
+}
+function parseLines(lines) {
+  const st = {}
+  for (const ln of (lines || [])) {
+    const [slug, status, stage, pr, round] = String(ln).split('|')
+    if (slug) st[slug] = { status: status || 'active', stage: stage || '', pr: pr ? Number(pr) : undefined, round: round ? Number(round) : 0 }
+  }
+  return st
+}
+function parseData(s) {
+  if (s && typeof s === 'object') return s
+  try { return JSON.parse(s || '{}') } catch (e) { return {} }
+}
+
+// ---------------------------------------------------------------------------
+// Track role: one lane = one long-lived implementation agent + one long-lived review agent
+// ---------------------------------------------------------------------------
+async function lifecycle(L, prev, retried) {
+  const slug = L.slug
+  const history = []
+  const resuming = prev && !DONE_BEFORE.includes(prev.status) && prev.stage ? prev : null
+  // A retried lane gets a fresh round budget on top of the rounds it already used.
+  const roundLimit = (retried && prev && prev.round ? prev.round : 0) + MAX_ROUNDS
+  const runs = { impl: 0, review: 0 }
+  const fails = { impl: 0, review: 0 } // early exits that are not checkpoints
+  let checkpoints = 0
+  let brief = null
+  // Set once the PR exists; agents started after it get a pointer to the brief, not the brief.
+  let pushed = !!(resuming && resuming.stage !== 'impl')
+  const live = { impl: null, review: null }
+  const done = { impl: null, review: null }
+  const seen = { impl: 0, review: 0 } // the run number whose exit the loop below has handled
+
+  const start = (role, resume) => {
+    const n = ++runs[role]
+    done[role] = null
+    const model = role === 'impl' ? (L.implModel || M.impl) : (L.reviewModel || M.review)
+    const opts = role === 'impl'
+      ? { label: `impl:${slug}${n > 1 ? '#' + n : ''}`, phase: 'Implement', schema: IMPL_SCHEMA }
+      : { label: `review:${slug}${n > 1 ? '#' + n : ''}`, phase: 'Review', schema: REVIEWER_SCHEMA }
+    if (model) opts.model = model
+    const effort = role === 'impl' ? L.implEffort : L.reviewEffort
+    if (effort) opts.effort = effort
+    const prompt = role === 'impl' ? implPrompt(L, resume, pushed ? null : brief, checkpoints < MAX_CHECKPOINTS) : reviewerPrompt(L, resume, roundLimit)
+    live[role] = agentAs(role, prompt, opts).then(r => {
+      if (r && r.pr_number) pushed = true
+      done[role] = r || { status: 'died', summary: `${role} agent died` }
+      return { role, n, r: done[role] }
+    })
+  }
+  const why = (role, r) => `The previous ${role === 'impl' ? 'implementation' : 'review'} agent of this lane exited early (${r.status}: ${(r.summary || '').slice(0, 300)}).`
+  const sendFinal = async data => {
+    await agentAs('coord', deliverFinalPrompt(L, data), { label: `final:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low' })
+  }
+
+  // A retried lane may still hold the final messages of its earlier run: drop them first.
+  if (retried) await agentAs('coord', retryDrainPrompt(L), { label: `drain:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  if (BRIEF && !resuming) {
+    const b = await agentAs('brief', briefPrompt(L), { label: `brief:${slug}`, phase: 'Implement', model: M.brief })
+    if (typeof b === 'string' && b.trim() === 'STOP') { STOPPING = true; return { slug, status: 'stopped', history } }
+    if (typeof b === 'string' && b.trim()) brief = b.trim().slice(0, 24000)
+    else if (b && typeof b === 'object' && b.brief) brief = String(b.brief).slice(0, 24000)
+  }
+  start('impl', resuming ? implResume(L, 'A previous implementation agent for this lane stopped (run restart).') : null)
+  // A checkpoint hands the lane to a fresh implementation agent; anything else counts as an early exit.
+  const checkpointed = r => r.status === 'checkpoint' && checkpoints < MAX_CHECKPOINTS && ++checkpoints
+  const ckptWhy = 'The previous implementation agent of this lane checkpointed to keep its context small; you continue its work with an empty context.'
+
+  // Until the first push only the implementation agent runs; a cheap watcher holds the second slot.
+  let reviewing = pushed
+  let idleMin = 0
+  let watchFails = 0
+  let firstWatch = true
+  // An implementation agent's exit (a checkpoint above all) posts no mailbox message, so the watcher
+  // races it instead of being waited out; a watcher still in flight is reused on the next pass.
+  let watching = null
+  const settle = async res => { if (watching) await watching; return res }
+  while (!reviewing) {
+    if (!watching) watching = agentAs('coord', watchPrompt(L, firstWatch), { label: `watch:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: WAIT_SCHEMA }).then(w => ({ w }))
+    const ev = await Promise.race([watching, live.impl.then(() => null)])
+    const w = ev && ev.w
+    if (ev) watching = null
+    if (w) firstWatch = false
+    if (w && w.stop) { STOPPING = true; await live.impl; return { slug, status: 'stopped', history, impl: done.impl } }
+    const msgs = w ? (w.messages || []).map(m => ({ kind: m.kind, data: parseData(m.data) })) : []
+    const term = msgs.find(m => m.kind === 'no_change' || m.kind === 'blocked')
+    if (term) {
+      await live.impl
+      log(`${slug}: ${term.kind} — ${(term.data.summary || term.data.reason || '').slice(0, 160)}`)
+      return { slug, status: term.kind, history, impl: done.impl }
+    }
+    if (msgs.some(m => m.kind === 'ready')) { reviewing = pushed = true; break }
+    if (done.impl) {
+      seen.impl = runs.impl
+      if (done.impl.status === 'stopped') STOPPING = true
+      if (['no_change', 'blocked', 'stopped'].includes(done.impl.status)) return settle({ slug, status: done.impl.status, history, impl: done.impl })
+      if (checkpointed(done.impl)) {
+        history.push(`impl#${runs.impl} checkpoint`)
+        start('impl', implResume(L, ckptWhy))
+        idleMin = 0
+        continue
+      }
+      if (++fails.impl > RESTARTS) {
+        // The last exit may follow a first push whose ready the watcher has not reported yet: then
+        // the review side still finishes the lane, as it does for an exit after the push.
+        const late = watching ? (await watching).w : null
+        watching = null
+        if (!(late && (late.messages || []).some(m => m.kind === 'ready'))) return { slug, status: 'failed', notes: 'implementation agent exited too often', history, impl: done.impl }
+        history.push(`impl gave up after the first push: ${done.impl.status}`)
+        reviewing = pushed = true
+        break
+      }
+      history.push(`impl#${runs.impl} exited before the first push: ${done.impl.status}`)
+      log(`${slug}: implementation agent exited (${done.impl.status}); starting a replacement`)
+      start('impl', implResume(L, why('impl', done.impl)))
+      idleMin = 0
+      continue
+    }
+    if (!w) {
+      if (++watchFails > 3) {
+        await sendFinal({ reason: 'failed' })
+        await live.impl
+        return { slug, status: 'failed', notes: 'mailbox watcher failed repeatedly', history, impl: done.impl }
+      }
+      continue
+    }
+    watchFails = 0
+    idleMin += WAIT_CALLS * 9.5
+    if (idleMin > MAX_IMPL_MIN) {
+      await sendFinal({ reason: 'stalled' })
+      await live.impl
+      return { slug, status: 'stalled', history, impl: done.impl }
+    }
+  }
+
+  log(`${slug}: first push ready; review agent starting`)
+  start('review', resuming && resuming.stage !== 'impl' ? reviewerResume(L, 'A previous review agent for this lane stopped (run restart).') : null)
+
+  for (let guard = 0; guard < 50; guard++) {
+    // Handle an exit the loop has not seen yet before waiting on anything: an agent can finish
+    // while the other one is still being started, or both in the same tick.
+    const exitOf = role => (done[role] && seen[role] < runs[role]) ? { role, n: runs[role], r: done[role] } : null
+    let ev = exitOf('review') || exitOf('impl')
+    if (!ev) {
+      const pending = ['impl', 'review'].filter(role => !done[role]).map(role => live[role])
+      if (!pending.length) break
+      ev = await Promise.race(pending)
+    }
+    const { role, r } = ev
+    seen[role] = ev.n
+    if (role === 'review') {
+      if (FINAL.includes(r.status)) {
+        history.push(`review: ${r.status} — ${(r.summary || '').slice(0, 300)}`)
+        if (!done.impl) {
+          if (r.status !== 'stopped') await sendFinal({ reason: r.status, merge_sha: r.merge_sha || '' })
+          await live.impl
+        }
+        log(`${slug}: ${r.status}${r.pr_number ? ' (PR #' + r.pr_number + ')' : ''}${r.merge_sha ? ' ' + r.merge_sha : ''}`)
+        return { slug, status: r.status, pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r }
+      }
+      const implGone = done.impl && seen.impl === runs.impl && (FINAL.includes(done.impl.status) || fails.impl > RESTARTS)
+      if (++fails.review > RESTARTS || implGone) {
+        if (!done.impl) {
+          await sendFinal({ reason: 'failed' })
+          await live.impl
+        }
+        return { slug, status: 'failed', notes: 'review agent exited too often', history, impl: done.impl, review: r }
+      }
+      history.push(`review#${runs.review} exited: ${r.status}`)
+      log(`${slug}: review agent exited (${r.status}); starting a replacement`)
+      start('review', reviewerResume(L, why('review', r)))
+      continue
+    }
+    // The implementation agent returned.
+    if (FINAL.includes(r.status)) continue // it got its final message; the review agent returns next
+    if (checkpointed(r)) {
+      history.push(`impl#${runs.impl} checkpoint`)
+      start('impl', implResume(L, ckptWhy))
+      continue
+    }
+    if (++fails.impl > RESTARTS) {
+      history.push(`impl gave up: ${r.status}`)
+      if (!done.review) continue // the review agent ends the lane (stalled at worst)
+      return { slug, status: 'failed', notes: 'implementation agent exited too often', history, impl: r, review: done.review }
+    }
+    history.push(`impl#${runs.impl} exited: ${r.status}`)
+    log(`${slug}: implementation agent exited (${r.status}); starting a replacement`)
+    start('impl', implResume(L, why('impl', r)))
+  }
+  return { slug, status: (done.review && done.review.status) || 'failed', history, impl: done.impl, review: done.review }
+}
+
+async function trackMain() {
+  phase('Coordinate')
+  const st0 = await agentAs('coord', statusPrompt(), { label: 'status', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  let STATE = parseLines(st0 && st0.lines)
+  const laneSem = sem(LANES)
+  const results = []
+  const waves = PLAN.waves || []
+  log(`track ${TRACK}: ${waves.length} waves, ${LANES} lane(s) at a time, ${Object.keys(STATE).length} lanes with saved state`)
+  for (let wi = 0; wi < waves.length; wi++) {
+    const mine = (waves[wi].lanes || []).filter(L => L.track === TRACK).map(L => Object.assign({ wave: waves[wi].name || String(wi + 1) }, L))
+    const settled = {}
+    for (const L of mine) { let res; settled[L.slug] = { p: new Promise(r => { res = r }), res: s => res(s) } }
+    const runOne = async L => {
+      const prev = STATE[L.slug]
+      // A merged lane is never retried: a resume that keeps the retry list must not rerun it.
+      const retrying = RETRY.includes(L.slug) && !(prev && prev.status === 'merged')
+      if (prev && DONE_BEFORE.includes(prev.status) && !retrying) return { slug: L.slug, status: prev.status, pr: prev.pr, resumed: true }
+      const same = (L.deps || []).filter(d => settled[d])
+      const sameSt = await Promise.all(same.map(d => settled[d].p))
+      const bad = (L.deps || []).filter(d => {
+        const s = settled[d] ? sameSt[same.indexOf(d)] : (STATE[d] && STATE[d].status)
+        return !SATISFIED.includes(s)
+      })
+      if (bad.length) {
+        log(`${L.slug}: skipped, deps not merged: ${bad.join(', ')}`)
+        return { slug: L.slug, status: 'skipped', notes: 'deps not merged: ' + bad.join(', ') }
+      }
+      const retryPrev = prev && retrying ? Object.assign({}, prev, { status: 'active' }) : prev
+      const notStarted = { slug: L.slug, status: 'stopped', notes: 'run stopping: lane not started' }
+      if (STOPPING) return notStarted
+      return withHot(L.hot || [], () => laneSem(() => STOPPING ? notStarted : lifecycle(L, retryPrev, retrying)))
+    }
+    const rs = await parallel(mine.map(L => async () => {
+      let r
+      try { r = await runOne(L) } catch (e) { r = { slug: L.slug, status: 'failed', notes: String(e) } }
+      if (r.status === 'stopped') STOPPING = true
+      settled[L.slug].res(r.status)
+      STATE[L.slug] = Object.assign({}, STATE[L.slug], { status: r.status, pr: r.pr })
+      return r
+    }))
+    results.push(...rs.filter(Boolean))
+    log(`track ${TRACK}: wave ${wi + 1} done (${rs.filter(r => r && r.status === 'merged').length}/${mine.length} merged); waiting for the other tracks`)
+    let b = null
+    for (let tries = 0; tries < 20; tries++) {
+      b = await agentAs('coord', barrierPrompt(wi, wi === waves.length - 1), { label: `barrier:w${wi + 1}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+      if (b && (b.passed || b.stop)) break
+    }
+    if (!b || b.stop || !b.passed) { log(`track ${TRACK}: stopping after wave ${wi + 1} (${b && b.stop ? 'STOP' : 'barrier did not pass'})`); break }
+    STATE = Object.assign(STATE, parseLines(b.lines))
+  }
+  return results.map(r => ({ slug: r.slug, status: r.status, pr: r.pr, rounds: r.rounds, resumed: r.resumed, merge_sha: r.merge_sha, notes: r.notes, history: r.history,
+    summary: r.impl ? r.impl.summary : undefined, closes: r.impl ? r.impl.closes : undefined, followups: r.impl ? r.impl.followups_filed : undefined,
+    review: r.review ? r.review.summary : undefined }))
+}
+
+// ---------------------------------------------------------------------------
+// Brokers: the merger and the helper broker each poll their request queue with a cheap take agent.
+// ---------------------------------------------------------------------------
+// A take that reports stop without events may come from a poller that never ran take; one short
+// take confirms it before the broker ends. Returns null when the stop is real.
+async function confirmStop(broker, phaseName, acked) {
+  const c = await agentAs('coord', takePrompt(broker, false, true, acked), { label: 'take:confirm-stop', phase: phaseName, model: M.coord, effort: 'low', schema: TAKE_SCHEMA })
+  if (c && c.stop) return null
+  log(`${broker} broker: a poller reported stop but the check did not confirm it; serving on`)
+  return c || { events: [], timeout: true }
+}
+
+async function serve(broker, phaseName, onEvents) {
+  let requeued = false
+  let acked = [] // ids of the last take that returned events; a take without events changes nothing
+  for (let i = 0; i < 900; i++) {
+    let t = await agentAs('coord', takePrompt(broker, !requeued, false, acked), { label: 'take', phase: phaseName, model: M.coord, effort: 'low', schema: TAKE_SCHEMA })
+    if (!t) continue
+    requeued = true // only a take that actually ran has re-served the orphans
+    // Events are served even when stop is set (a real take never prints both); the next take re-reports a real stop.
+    if (t.stop && !(t.events || []).length && !(t = await confirmStop(broker, phaseName, acked))) break
+    if ((t.events || []).length) acked = t.events.map(ev => String(ev.id))
+    await onEvents(t.events || [])
+  }
+}
+
+// Merger role: one merge agent at a time, for every track.
+async function mergerMain() {
+  phase('Merge')
+  const handled = []
+  log(`merger: serving merge requests for tracks ${TRACKS.join(',')}`)
+  await serve('merge', 'Merge', async events => {
+    for (const ev of events) {
+      const slug = String(ev.from).split('/')[0]
+      const L = LANE_BY[slug] || { slug, issues: [] }
+      const m = await agentAs('merge', mergePrompt(ev, L), { label: `merge:${slug}`, phase: 'Merge', model: M.merge, schema: MERGE_SCHEMA })
+      if (!m || !m.answered) {
+        await agentAs('deliver', deliverPrompt(ev.id, JSON.stringify({ status: 'retry', notes: 'merge agent ' + (m ? 'did not answer' : 'failed') })), { label: `deliver:${ev.id}`, phase: 'Merge', model: M.deliver, effort: 'low' })
+      }
+      handled.push(`${slug}: ${m ? m.status : 'failed'}`)
+      log(`merger: ${slug} ${m ? m.status : 'failed'}${m && m.merge_sha ? ' ' + m.merge_sha : ''}`)
+    }
+  })
+  return { handled }
+}
+
+// Helper role: serve helper requests from every track. A helper is defined in the profile:
+// {describe, task?, role?: 'scout'|'runner'|..., agentType?, model?, effort?, perLane?}. An
+// agentType names a project agent; a role runs the plugin's slim lw-<role> type; neither runs the
+// default subagent. The helper types are read-only, so a deliver agent writes each answer back.
+async function helperMain() {
+  phase('Helpers')
+  const pending = []
+  const perLane = {}
+  const served = []
+  const deliver = (id, text) => agentAs('deliver', deliverPrompt(id, text), { label: `deliver:${id}`, phase: 'Helpers', model: M.deliver, effort: 'low' })
+  const helperRun = ev => {
+    const h = HELPERS_DEF[ev.type]
+    if (!h) return Promise.resolve(`ERROR: unknown helper type ${ev.type}. Use ${HELPER_NAMES.join(', ')}.`)
+    const opts = { label: `${ev.type}:${ev.from}`, phase: 'Helpers' }
+    const model = h.model || (h.role ? M[h.role] : null)
+    if (model) opts.model = model
+    if (h.effort) opts.effort = h.effort
+    if (h.agentType) {
+      return agent(helperPrompt(ev), Object.assign({}, opts, { agentType: h.agentType })).catch(e => {
+        if (!/agent type .* not found/i.test(String(e))) throw e
+        log(`helper agent type ${h.agentType} is not in this session's registry; ${ev.type} runs on the default subagent`)
+        return agent(helperPrompt(ev), opts)
+      })
+    }
+    if (h.role && AT[h.role]) return agentAs(h.role, helperPrompt(ev), opts)
+    return agent(helperPrompt(ev), opts)
+  }
+  log(`helper broker: serving ${HELPER_NAMES.join(', ') || 'no'} helpers for tracks ${TRACKS.join(',')}`)
+  await serve('helper', 'Helpers', async events => {
+    for (const ev of events) {
+      const lane = String(ev.from).split('/')[0]
+      const limit = (HELPERS_DEF[ev.type] || {}).perLane
+      if (limit) {
+        const k = lane + '/' + ev.type
+        perLane[k] = (perLane[k] || 0) + 1
+        if (perLane[k] > limit) {
+          pending.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`))
+          continue
+        }
+      }
+      served.push(`${ev.type} ${ev.from}`)
+      pending.push(helperRun(ev).catch(e => { log(`helper ${ev.type} for ${ev.from} failed: ${String(e).slice(0, 200)}`); return null }).then(ans =>
+        deliver(ev.id, ans ? String(ans) : `ERROR: the ${ev.type} helper failed. Research inline.`)))
+    }
+  })
+  await Promise.all(pending)
+  log(`helper broker: served ${served.length} requests`)
+  return { served }
+}
+
+if (ROLE === 'merger') return await mergerMain()
+if (ROLE === 'helper') return await helperMain()
+return await trackMain()
