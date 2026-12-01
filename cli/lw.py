@@ -19,6 +19,7 @@ import argparse
 import contextlib
 import subprocess
 import re
+import shlex
 import fcntl
 import json
 import os
@@ -41,6 +42,22 @@ BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}(/[A-Za-z0-9][A-Za-z0-9.
 _STOP_RUN = None  # set by main(): every JSON output of a stopping run carries "stop": true
 
 
+INTEGRATE_MODES = ("squash", "pr-only", "local")
+GATE_KINDS = ("ci", "threads", "local", "owner-approval")
+
+
+def normalize_gates(gates, integrate="squash"):
+    """The profile's gate list with names filled in; default: CI only (none in local mode)."""
+    if gates is None:
+        return [] if integrate == "local" else [{"name": "ci", "kind": "ci"}]
+    res = []
+    for g in gates:
+        g = {"kind": g} if isinstance(g, str) else dict(g)
+        g.setdefault("name", g.get("kind"))
+        res.append(g)
+    return res
+
+
 class Config:
     """The resolved profile of the run's project; set by main() from --state (or LW_STATE)."""
 
@@ -54,6 +71,8 @@ class Config:
     required_checks = ()  # check-run names CI must report green before a merge
     worktree_setup = ""   # shell command run in a newly created worktree
     helper_types = ()     # helper request types the helper broker serves
+    integrate = "squash"  # squash | pr-only | local (a plan's "integrate" wins for its run)
+    gates = ()            # [{name, kind, ...}]: what must pass before a lane is integrated
 
     @classmethod
     def load(cls, state):
@@ -70,6 +89,8 @@ class Config:
         cls.required_checks = tuple(prof.get("requiredChecks") or ())
         cls.worktree_setup = prof.get("worktreeSetup") or ""
         cls.helper_types = tuple(sorted((prof.get("helpers") or {}).keys()))
+        cls.integrate = prof.get("integrate", "squash")
+        cls.gates = tuple(normalize_gates(prof.get("gates"), cls.integrate))
 
     @classmethod
     def need_repo(cls):
@@ -588,6 +609,18 @@ def git(*args, check_rc=True):
     return r
 
 
+def run_plan(run):
+    return read_json(run_dir(run) / "plan.json", {}) if run else {}
+
+
+def run_base(run):
+    return run_plan(run).get("base") or Config.base
+
+
+def run_mode(run):
+    return run_plan(run).get("integrate") or Config.integrate
+
+
 def lane_branch(slug):
     return Config.branch.replace("{slug}", slug)
 
@@ -606,13 +639,17 @@ def cmd_worktree(a):
     Default: the implementation worktree wf-<slug> on --branch (default: the profile's branch
     template; reused if it exists, else from the local branch, else from origin/<branch>, else new
     from origin/<base>). A newly created implementation worktree runs the profile's worktreeSetup.
-    --review: the detached review worktree review-<slug>, moved to the current origin/<branch>.
+    --review: the detached review worktree review-<slug>, moved to the current origin/<branch>
+    (in local mode: the local branch). The base is the run plan's "base", else the profile's.
     --remove: remove the worktree (and, for the implementation one, the local branch).
     Without --branch, a lane that already has one in its state keeps it.
     """
     slug = check(a.lane, SLUG_RE, "lane slug")
     go = Config.need_repo()
-    base = Config.base
+    base = run_base(a.run)
+    local_mode = run_mode(a.run) == "local"
+    # Local mode never talks to a remote: lanes branch from the local base and are reviewed there.
+    base_ref = base if local_mode else f"origin/{base}"
     wt_root = Config.worktrees
     wt_root.mkdir(parents=True, exist_ok=True)
     branch = a.branch or read_json(lane_dir(a.run, slug) / "state.json", {}).get("branch") or lane_branch(slug)
@@ -626,20 +663,27 @@ def cmd_worktree(a):
         git("-C", go, "worktree", "prune", check_rc=False)
         out({"removed": str(path)})
         return
-    git("-C", go, "fetch", "-q", "origin", base)
-    remote = git("-C", go, "fetch", "-q", "origin", f"{branch}:refs/remotes/origin/{branch}", check_rc=False).returncode == 0
+    if local_mode:
+        remote = False
+        review_ref = branch
+        if a.review and git("-C", go, "rev-parse", "-q", "--verify", f"refs/heads/{branch}", check_rc=False).returncode:
+            raise SystemExit(f"branch {branch} does not exist yet")
+    else:
+        git("-C", go, "fetch", "-q", "origin", base)
+        remote = git("-C", go, "fetch", "-q", "origin", f"{branch}:refs/remotes/origin/{branch}", check_rc=False).returncode == 0
+        review_ref = f"origin/{branch}"
     created = False
     if a.review:
-        if not remote:
+        if not local_mode and not remote:
             raise SystemExit(f"origin/{branch} does not exist yet")
         if (path / ".git").exists():
             # The review worktree never holds work: drop what a rerun left behind.
             # clean without -x keeps ignored files such as installed dependencies.
             git("-C", path, "reset", "-q", "--hard")
             git("-C", path, "clean", "-fdq")
-            git("-C", path, "checkout", "-q", "--detach", f"origin/{branch}")
+            git("-C", path, "checkout", "-q", "--detach", review_ref)
         else:
-            git("-C", go, "worktree", "add", "-q", "--detach", path, f"origin/{branch}")
+            git("-C", go, "worktree", "add", "-q", "--detach", path, review_ref)
             created = True
     elif not (path / ".git").exists():
         if (run_dir(a.run) / "DRAIN").exists():
@@ -652,11 +696,11 @@ def cmd_worktree(a):
         elif remote:
             git("-C", go, "worktree", "add", "-q", "--track", "-b", branch, path, f"origin/{branch}")
         else:
-            git("-C", go, "worktree", "add", "-q", "--no-track", "-b", branch, path, f"origin/{base}")
+            git("-C", go, "worktree", "add", "-q", "--no-track", "-b", branch, path, base_ref)
         created = True
     head = git("-C", path, "rev-parse", "HEAD").stdout.strip()
     dirty = len([l for l in git("-C", path, "status", "--porcelain").stdout.splitlines() if l])
-    counts = git("-C", path, "rev-list", "--left-right", "--count", f"origin/{base}...HEAD").stdout.split()
+    counts = git("-C", path, "rev-list", "--left-right", "--count", f"{base_ref}...HEAD").stdout.split()
     res = {"worktree": str(path), "branch": None if a.review else branch, "head": head, "created": created,
            "dirty_files": dirty, "behind_base": int(counts[0]), "ahead_of_base": int(counts[1])}
     if created and not a.review and Config.worktree_setup:
@@ -752,6 +796,287 @@ def cmd_ci_wait(a):
         time.sleep(poll)
 
 
+# ---- gates (merge agent) --------------------------------------------------
+
+THREADS_QUERY = """query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){
+reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated path line
+comments(first:1){nodes{author{login} body url}}}}}}}"""
+
+
+def gh_graphql(query, **variables):
+    gh = os.environ.get("LW_GH", "gh")
+    args = [gh, "api", "graphql", "-f", f"query={query}"]
+    for k, v in variables.items():
+        if v is not None:
+            args += ["-F" if isinstance(v, int) else "-f", f"{k}={v}"]
+    r = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip()[-300:])
+    return json.loads(r.stdout)
+
+
+def unresolved_threads(pr):
+    """Unresolved review threads of a PR: GraphQL, or where GraphQL is refused, the REST route that
+    environment offers (repos/<repo>/pulls/<n>/ccr/review_threads)."""
+    owner, name = Config.gh_repo.split("/", 1)
+    try:
+        nodes, cursor = [], None
+        while True:
+            d = gh_graphql(THREADS_QUERY, o=owner, r=name, n=int(pr), c=cursor)
+            rt = d["data"]["repository"]["pullRequest"]["reviewThreads"]
+            nodes += rt["nodes"]
+            if not rt["pageInfo"]["hasNextPage"]:
+                break
+            cursor = rt["pageInfo"]["endCursor"]
+    except RuntimeError as e:
+        if "graphql" not in str(e).lower():
+            raise
+        nodes = gh_api(f"repos/{Config.gh_repo}/pulls/{int(pr)}/ccr/review_threads")
+        if isinstance(nodes, dict):
+            nodes = nodes.get("threads") or nodes.get("review_threads") or []
+    open_ = []
+    for t in nodes:
+        if t.get("isResolved") or t.get("is_resolved") or t.get("resolved"):
+            continue
+        first = ((t.get("comments") or {}).get("nodes") or [{}])[0] if isinstance(t.get("comments"), dict) else {}
+        open_.append({"id": t.get("id"), "where": f"{t.get('path', '')}:{t.get('line') or ''}",
+                      "author": ((first.get("author") or {}).get("login") or ""), "url": first.get("url", "")})
+    return open_
+
+
+def gate_spec(name):
+    for g in Config.gates:
+        if g["name"] == name:
+            return g
+    raise SystemExit(f"unknown gate {name!r}; the profile defines: {', '.join(g['name'] for g in Config.gates) or 'none'}")
+
+
+def gate_ci(a, g):
+    pending, failed, passed, missing = check_summary(a.head)
+    if failed and not pending:
+        return {"state": "fail", "failed": failed}
+    if not pending and not missing:
+        return {"state": "pass", "passed": len(passed)}
+    return {"state": "pending", "pending": pending, "missing": missing}
+
+
+def gate_threads(a, g):
+    open_ = unresolved_threads(a.pr)
+    return {"state": "pass"} if not open_ else {"state": "fail", "threads": open_}
+
+
+def pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def gate_local(a, g):
+    """Run a local command on the head, once per head, in the background; poll its result.
+
+    The command runs in a detached gate worktree (gate-<lane>) checked out at the head, after the
+    gate's setup (default: the profile's worktreeSetup), under `timeout <timeoutMin>m`. Its result
+    is kept per head, so asking again never reruns a finished check.
+    """
+    d = lane_dir(a.run, a.lane) / "gates"
+    d.mkdir(parents=True, exist_ok=True)
+    key = f"{check(g['name'], NAME_RE, 'gate name')}-{a.head[:12]}"
+    res_f, log_f, pid_f = d / f"{key}.json", d / f"{key}.log", d / f"{key}.pid"
+    res = read_json(res_f, None)
+    if res is not None:
+        if res.get("rc") == 0:
+            return {"state": "pass"}
+        tail = log_f.read_text(encoding="utf-8", errors="replace").splitlines()[-80:] if log_f.exists() else []
+        ci = lane_dir(a.run, a.lane) / "ci"
+        ci.mkdir(parents=True, exist_ok=True)
+        f = ci / f"gate-{key}.md"
+        write_atomic(f, f"# Gate {g['name']} failed at {a.head}\n\nCommand: `{g['run']}` (exit {res.get('rc')})\n\n```\n" + "\n".join(tail) + "\n```\n")
+        return {"state": "fail", "rc": res.get("rc"), "file": str(f)}
+    if pid_alive(read_json(pid_f, {}).get("pid")):
+        return {"state": "pending", "running": g["name"]}
+    go = Config.need_repo()
+    path = Config.worktrees / f"gate-{a.lane}"
+    if run_mode(a.run) != "local":
+        branch = read_json(lane_dir(a.run, a.lane) / "state.json", {}).get("branch") or lane_branch(a.lane)
+        git("-C", go, "fetch", "-q", "origin", f"{branch}:refs/remotes/origin/{branch}", check_rc=False)
+    if (path / ".git").exists():
+        git("-C", path, "reset", "-q", "--hard")
+        git("-C", path, "clean", "-fdq")
+        git("-C", path, "checkout", "-q", "--detach", a.head)
+    else:
+        git("-C", go, "worktree", "add", "-q", "--detach", path, a.head)
+    setup = g.get("setup", Config.worktree_setup) or "true"
+    script = (f"( {setup} ) && timeout {int(g.get('timeoutMin', 30))}m bash -c {shlex.quote(g['run'])}; rc=$?; "
+              f"printf '{{\"rc\": %d}}' $rc > {shlex.quote(str(res_f))}.tmp && mv {shlex.quote(str(res_f))}.tmp {shlex.quote(str(res_f))}")
+    with open(log_f, "w") as log:
+        proc = subprocess.Popen(["bash", "-c", script], cwd=path, stdout=log, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+    write_atomic(pid_f, json.dumps({"pid": proc.pid, "head": a.head, "ts": now()}))
+    return {"state": "pending", "started": g["name"]}
+
+
+def clean_update(run, lane, approved, head):
+    """Is head the approved head plus only branch updates GitHub made (merges of the base)?"""
+    go = Config.need_repo()
+    if git("-C", go, "merge-base", "--is-ancestor", approved, head, check_rc=False).returncode:
+        return False
+    branch = read_json(lane_dir(run, lane) / "state.json", {}).get("branch") or lane_branch(lane)
+    subject = f"Merge branch '{run_base(run)}' into {branch}"
+    # Only the branch's own line: the base commits a branch update brings in are not the branch's.
+    for ln in git("-C", go, "log", "--first-parent", "--format=%P%x09%cn%x09%s", f"{approved}..{head}").stdout.splitlines():
+        parents, committer, subj = (ln.split("\t") + ["", ""])[:3]
+        if len(parents.split()) != 2 or committer != "GitHub" or subj != subject:
+            return False
+    return True
+
+
+def gate_owner(a, g):
+    ap = read_json(lane_dir(a.run, a.lane) / "owner-approval.json", None)
+    if not ap or (a.pr and ap.get("pr") and int(ap["pr"]) != int(a.pr)):
+        return {"state": "awaiting_owner", "notes": "no owner approval for this PR"}
+    if ap.get("head") == a.head:
+        return {"state": "pass", "approved": a.head}
+    if run_mode(a.run) != "local":
+        git("-C", Config.need_repo(), "fetch", "-q", "origin", check_rc=False)
+    if clean_update(a.run, a.lane, ap["head"], a.head):
+        return {"state": "pass", "approved": ap["head"], "branch_update": True}
+    return {"state": "awaiting_owner", "notes": f"the owner approved {ap['head']}; {a.head} is not that head or a clean branch update of it"}
+
+
+GATE_FNS = {"ci": gate_ci, "threads": gate_threads, "local": gate_local, "owner-approval": gate_owner}
+
+
+def cmd_gate(a):
+    """Run the named gates on a head until they all pass, one fails, or --wait runs out.
+
+    state: pass (all passed) | fail (the first failing gate, in order) | awaiting_owner | pending
+    (still running at the deadline: run it again) | error.
+    """
+    check(a.lane, SLUG_RE, "lane slug")
+    names = [n for n in (a.gates or "").split(",") if n]
+    specs = [gate_spec(n) for n in names]
+    if any(g["kind"] in ("ci", "threads") for g in specs) and not a.pr and run_mode(a.run) != "local":
+        raise SystemExit("--pr is required for ci and threads gates")
+    deadline = now() + wait_secs(a.wait)
+    poll = float(os.environ.get("LW_CI_POLL", "30"))
+    errors = 0
+    while True:
+        if a.broker:
+            (run_dir(a.run) / f"broker-{a.broker}.alive").touch()
+        results, pending = [], False
+        try:
+            for g in specs:
+                r = dict(GATE_FNS[g["kind"]](a, g), gate=g["name"])
+                results.append(r)
+                if r["state"] in ("fail", "awaiting_owner"):
+                    out({"state": r["state"], "gate": g["name"], "head": a.head, "result": r, "gates": results})
+                    return
+                pending = pending or r["state"] == "pending"
+            errors = 0
+        except (RuntimeError, ValueError, KeyError) as e:
+            errors += 1
+            if errors >= 3:
+                out({"state": "error", "head": a.head, "error": str(e)})
+                return
+            pending = True
+        if not pending:
+            out({"state": "pass", "head": a.head, "gates": results})
+            return
+        if stop_requested(a.run):
+            out({"state": "pending", "head": a.head, "stop": True})
+            return
+        if now() >= deadline:
+            out({"state": "pending", "head": a.head, "gates": results})
+            return
+        slow = any(g["kind"] in ("ci", "threads") for g in specs)
+        time.sleep(min(poll if slow else POLL, max(deadline - now(), 0.05)))
+
+
+def cmd_owner_approve(a):
+    """Record the owner's approval of one PR head and queue a merge request from <lane>/owner.
+
+    Run only by the session the owner talks to, on the owner's explicit words; no agent runs it.
+    """
+    slug = check(a.lane, SLUG_RE, "lane slug")
+    if not re.fullmatch(r"[0-9a-f]{40}", a.head or ""):
+        raise SystemExit("--head must be the full 40-character head sha the owner approved")
+    write_atomic(lane_dir(a.run, slug) / "owner-approval.json", json.dumps({"pr": a.pr, "head": a.head, "ts": round(now())}))
+    rid = f"{slug}-owner-{uuid.uuid4().hex[:8]}"
+    req = {"id": rid, "type": "merge", "from": f"{slug}/owner", "question": json.dumps({"pr": a.pr, "head": a.head}),
+           "worktree": "", "ts": round(now())}
+    write_atomic(req_dir(a.run, "new") / f"{rid}.json", json.dumps(req))
+    update_state(a.run, slug, {"status": "active", "stage": "merge", "owner_approved": a.head})
+    out({"approved": True, "id": rid, "merger_alive": broker_alive(a.run, "merge")})
+
+
+def checked_out_branches(go):
+    return {ln.split(" ", 1)[1].replace("refs/heads/", "") for ln in git("-C", go, "worktree", "list", "--porcelain").stdout.splitlines()
+            if ln.startswith("branch ")}
+
+
+def cmd_ensure_base(a):
+    """Create the run's base branch (the plan's "base") from the profile's base if it is missing.
+
+    Local mode needs a base that no worktree has checked out, because lanes are merged into it with
+    plumbing commands, not in a checkout.
+    """
+    go = Config.need_repo()
+    base, src, local_mode = run_base(a.run), Config.base, run_mode(a.run) == "local"
+    check(base, BRANCH_RE, "base")
+    created = False
+    if local_mode:
+        if git("-C", go, "rev-parse", "-q", "--verify", f"refs/heads/{base}", check_rc=False).returncode:
+            git("-C", go, "branch", base, src)
+            created = True
+        if base in checked_out_branches(go):
+            out({"ok": False, "base": base, "error": f"{base} is checked out in a worktree; local mode merges into a branch nobody has checked out"})
+            sys.exit(1)
+    else:
+        git("-C", go, "fetch", "-q", "origin", check_rc=False)
+        if git("-C", go, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{base}", check_rc=False).returncode:
+            git("-C", go, "push", "-q", "origin", f"refs/remotes/origin/{src}:refs/heads/{base}")
+            created = True
+    out({"ok": True, "base": base, "from": src, "created": created, "mode": run_mode(a.run)})
+
+
+def cmd_local_merge(a):
+    """Local mode: squash-merge a lane branch into the run's base branch without a checkout.
+
+    The merge is computed with `git merge-tree --write-tree` and committed with commit-tree; the
+    base ref moves with a compare-and-swap, so a concurrent move is retried once, never lost.
+    """
+    slug = check(a.lane, SLUG_RE, "lane slug")
+    go = Config.need_repo()
+    base = run_base(a.run)
+    branch = read_json(lane_dir(a.run, slug) / "state.json", {}).get("branch") or lane_branch(slug)
+    head = git("-C", go, "rev-parse", f"refs/heads/{branch}").stdout.strip()
+    if a.head and head != a.head:
+        out({"status": "head_moved", "head": head})
+        return
+    for _ in range(2):
+        base_sha = git("-C", go, "rev-parse", f"refs/heads/{base}").stdout.strip()
+        r = git("-C", go, "merge-tree", "--write-tree", "--name-only", "--no-messages", base_sha, head, check_rc=False)
+        lines = r.stdout.splitlines()
+        if r.returncode == 1:
+            out({"status": "conflict", "files": [ln for ln in lines[1:] if ln], "notes": f"{branch} conflicts with {base}"})
+            return
+        if r.returncode:
+            raise SystemExit(f"git merge-tree: {(r.stderr or r.stdout).strip()[-300:]}")
+        tree = lines[0]
+        if tree == git("-C", go, "rev-parse", f"{base_sha}^{{tree}}").stdout.strip():
+            out({"status": "merged", "merge_sha": base_sha, "noop": True})
+            return
+        msg = a.message or f"{branch} (lane {slug})"
+        commit = git("-C", go, "commit-tree", tree, "-p", base_sha, "-m", msg).stdout.strip()
+        if git("-C", go, "update-ref", f"refs/heads/{base}", commit, base_sha, check_rc=False).returncode == 0:
+            update_state(a.run, slug, {"status": "merged", "merge_sha": commit})
+            out({"status": "merged", "merge_sha": commit})
+            return
+    out({"status": "retry", "notes": f"{base} kept moving during the merge"})
+
+
 def cmd_stopcheck(a):
     banner = stop_banner(a.paths or [os.getcwd()])
     if banner:
@@ -770,6 +1095,12 @@ def cmd_stop(a):
 
 def validate(plan):
     errs = []
+    mode = plan.get("integrate") or Config.integrate
+    if mode not in INTEGRATE_MODES:
+        errs.append(f"integrate must be one of {', '.join(INTEGRATE_MODES)}")
+    if plan.get("base") is not None and not (isinstance(plan["base"], str) and BRANCH_RE.fullmatch(plan["base"])):
+        errs.append(f"bad base {plan['base']!r}")
+    gate_names = {g["name"] for g in Config.gates}
     tracks = plan.get("tracks") or []
     if not tracks:
         errs.append("plan.tracks is empty")
@@ -801,6 +1132,11 @@ def validate(plan):
                 errs.append(f"{s}: bad branch {branch!r}")
             elif Config.branch_pattern and not Config.branch_pattern.fullmatch(branch):
                 errs.append(f"{s}: branch {branch!r} does not match the profile's branchPattern {Config.branch_pattern.pattern!r}")
+            if mode == "pr-only" and l.get("deps"):
+                errs.append(f"{s}: pr-only runs merge nothing, so lanes cannot depend on each other; use squash into an integration branch (plan \"base\")")
+            for gname in l.get("gates", []):
+                if Config.state and gname not in gate_names:
+                    errs.append(f"{s}: unknown gate {gname!r}")
             for k in ("implModel", "reviewModel"):
                 if k in l and not (isinstance(l[k], str) and l[k].strip()):
                     errs.append(f"{s}: {k} must be a model name or alias")
@@ -888,6 +1224,26 @@ def resolve_profile(file):
             errs.append(f"bad helper name {name!r}")
         if not isinstance(h, dict) or not isinstance(h.get("describe"), str):
             errs.append(f"helper {name}: needs a describe line")
+    prof.setdefault("integrate", "squash")
+    if prof["integrate"] not in INTEGRATE_MODES:
+        errs.append(f"integrate must be one of {', '.join(INTEGRATE_MODES)}")
+    try:
+        gates = normalize_gates(prof.get("gates"), prof["integrate"])
+    except (TypeError, AttributeError, ValueError):
+        gates = []
+        errs.append("gates must be a list of gate names or {kind, ...} objects")
+    names = set()
+    for g in gates:
+        if g.get("kind") not in GATE_KINDS:
+            errs.append(f"gate {g.get('name')!r}: kind must be one of {', '.join(GATE_KINDS)}")
+        if not isinstance(g.get("name"), str) or not NAME_RE.fullmatch(g["name"]) or g["name"] in names:
+            errs.append(f"gate {g.get('name')!r}: needs a unique simple name")
+        names.add(g.get("name"))
+        if g.get("kind") == "local" and not (isinstance(g.get("run"), str) and g["run"].strip()):
+            errs.append(f"gate {g.get('name')!r}: a local gate needs a run command")
+        if prof["integrate"] == "local" and g.get("kind") in ("ci", "threads"):
+            errs.append(f"gate {g.get('name')!r}: {g['kind']} gates need GitHub PRs; local mode has none")
+    prof["gates"] = gates
     prof.setdefault("text", {})
     prof["cli"] = str(Path(__file__).resolve())
     prof["profileFile"] = str(f)
@@ -1013,6 +1369,26 @@ def main(argv=None):
     s.add_argument("--head", required=True)
     s.add_argument("--wait", type=float, default=MAX_WAIT)
     s.add_argument("--broker", choices=BROKERS, help="refresh that broker's alive marker while waiting")
+
+    s = add("gate", cmd_gate)
+    s.add_argument("--lane", required=True)
+    s.add_argument("--head", required=True)
+    s.add_argument("--pr", type=int)
+    s.add_argument("--gates", required=True, help="comma-separated gate names from the profile, checked in order")
+    s.add_argument("--wait", type=float, default=MAX_WAIT)
+    s.add_argument("--broker", choices=BROKERS, help="refresh that broker's alive marker while waiting")
+
+    s = add("owner-approve", cmd_owner_approve)
+    s.add_argument("--lane", required=True)
+    s.add_argument("--pr", type=int, default=0)
+    s.add_argument("--head", required=True)
+
+    add("ensure-base", cmd_ensure_base)
+
+    s = add("local-merge", cmd_local_merge)
+    s.add_argument("--lane", required=True)
+    s.add_argument("--head")
+    s.add_argument("--message")
 
     s = add("stopcheck", cmd_stopcheck, run=False)
     s.add_argument("paths", nargs="*")
