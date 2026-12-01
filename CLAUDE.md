@@ -13,7 +13,7 @@ lanewright is a Claude Code plugin: a Workflow script (`engine/lanes.js`), its f
   `Math.random()`, `export const meta` must stay a pure literal. Everything that touches disk
   goes through `cli/lw.py`, whose every output is one JSON object.
 - The simulation (`sim/lanes_sim.mjs`) matches some prompt phrases (`RESUME:`, `CHECKPOINTS (`,
-  `LANE BRIEF`, `N >= <n>: send final`, `is authoritative`, `--kind final --data '...'`). Keep them
+  `LANE BRIEF`, `N >= <n>: send final`, `is authoritative`, `--kind final --once --data '...'`). Keep them
   or update the simulation in the same change.
 - Verify every change:
   ```bash

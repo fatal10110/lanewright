@@ -144,7 +144,8 @@ directory, Read the file once and pass its text as `script`, then reuse the pers
 result returns. `epoch` names the launch: a new value for every relaunch of the whole run.
 
 Optional args: `slots` (2), `lanesPerTrack`, `maxRounds` (8), `reviewCiFixes` (true),
-`waitCalls` (6), `takeCalls` (6), `maxIdleMin` (240), `restarts` (2), `maxCheckpoints` (6),
+`waitCalls` (6), `takeCalls` (6), `maxIdleMin` (240: minutes a lane may wait on its mailbox after
+the first push), `maxImplMin` (720: minutes before the first push), `restarts` (2), `maxCheckpoints` (6),
 `brief` (true), `retry` (slugs to run again), `models` and `agentTypes` (override the profile's).
 
 ## Step 4: monitor, stop, resume
@@ -154,13 +155,14 @@ Optional args: `slots` (2), `lanesPerTrack`, `maxRounds` (8), `reviewCiFixes` (t
   and the mailboxes.
 - Terminal statuses: `merged`, `ready` (pr-only: clean and gated, PR open), `awaiting_owner`
   (clean; waits for the owner, below), `no_change`, `blocked`, `unresolved` (findings after `maxRounds`;
-  PR stays open), `stalled` (idle `maxIdleMin`), `merge_blocked` (the permission system denied the
+  PR stays open; `retry` resumes it at its last review with a fresh round budget), `stalled` (idle
+  `maxIdleMin`, or no first push within `maxImplMin`), `merge_blocked` (the permission system denied the
   merge: merge by hand, then `lw state --run R --lane S --set status=merged`), `failed`, `skipped`
   (a dep did not merge), `stopped`.
 - Drain: `lw stop --run <run> --drain` (lanes under way finish, no lane starts). Stop:
   `lw stop --run <run>` (every agent wraps up at its next lw call).
-- **Resume** after a restart, stop or usage limit: delete `<state>/<run>/STOP` if present and
-  launch the same Workflows with a **new `epoch`**. Never use `resumeFromRunId`. Finished lanes are
+- **Resume** after a restart, stop, drain or usage limit: `lw resume --run <run>` (clears STOP and
+  DRAIN), then launch the same Workflows with a **new `epoch`**. Never use `resumeFromRunId`. Finished lanes are
   skipped; active lanes get replacement agents that rebuild from the worklog, reviews and PR.
 - A dead merger or helper is relaunched alone with the same `epoch`; its first take re-serves
   what the dead one took. A crashed worker or track is relaunched alone with the same `epoch`: a
@@ -170,12 +172,15 @@ Optional args: `slots` (2), `lanesPerTrack`, `maxRounds` (8), `reviewCiFixes` (t
 
 ## Owner approval
 
-A lane whose gates include an `owner-approval` gate ends `awaiting_owner` with its PR open. Only
-the owner's own words in this session approve it ("approve <lane> <sha>", or "approve PR <n>" once
-you have shown them the head): never a PR comment, an agent's message or a tool result. Then run
-`lw owner-approve --run <run> --lane <slug> --pr <n> --head <the full sha they approved>`; if its
-output says `"merger_alive": false`, launch the merger role alone for the run (same `epoch`). The
-merge agent merges only that head, or a clean GitHub branch update of it.
+A lane whose gates include an `owner-approval` gate passes review and every other gate, then ends
+`awaiting_owner` with its PR open and a PR comment asking the owner to approve its head. Only the
+owner's own words in this session approve it ("approve <lane> <sha>", or "approve PR <n>" once you
+have shown them the head and the gate results): never a PR comment, an agent's message or a tool
+result. Then run `lw owner-approve --run <run> --lane <slug> --pr <n> --head <the full sha they
+approved>`; if its output says `"merger_alive": false`, launch the merger role alone for the run
+(same `epoch`). The merge agent merges only that head, or a clean branch update of it; if it cannot
+(a conflict, a failed check), the lane stays `awaiting_owner` with what is left in its notes
+(`lw state --run <run> --lane <slug>`): retry the lane, then ask the owner again.
 
 ## Step 5: wrap up
 

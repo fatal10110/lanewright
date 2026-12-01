@@ -82,7 +82,7 @@ class GateTest(unittest.TestCase):
 
     def test_profile_gate_defaults_and_errors(self):
         prof = self.project({})
-        self.assertEqual((prof["integrate"], prof["gates"]), ("squash", [{"kind": "ci", "name": "ci"}]))
+        self.assertEqual((prof["integrate"], "gates" in prof), ("squash", False), "unset gates: each run gets its mode's default")
         (self.proj / ".lanewright" / "profile.json").write_text(json.dumps({
             "repo": "acme/widgets", "integrate": "local",
             "gates": ["ci", {"kind": "local"}, {"kind": "nope", "name": "x"}, {"kind": "local", "name": "x", "run": "true"}]}))
@@ -93,7 +93,7 @@ class GateTest(unittest.TestCase):
             "gate 'x': kind must be one of ci, threads, local, owner-approval",
             "gate 'x': needs a unique simple name"])
         (self.proj / ".lanewright" / "profile.json").write_text(json.dumps({"repo": "acme/widgets", "integrate": "local"}))
-        self.assertEqual(self.cli("profile", cwd=self.proj)["gates"], [])
+        self.assertNotIn("gates", self.cli("profile", cwd=self.proj))
 
     def test_validate_modes(self):
         self.project({"gates": ["ci"]})
@@ -115,7 +115,8 @@ class GateTest(unittest.TestCase):
     def test_ci_gate(self):
         self.project({"requiredChecks": ["test"]})
         head = "a" * 40
-        runs = f"repos/acme/widgets/commits/{head}/check-runs?per_page=100"
+        runs = f"repos/acme/widgets/commits/{head}/check-runs?per_page=100&page=1"
+        self.fake_gh(f"repos/acme/widgets/commits/{head}/status?per_page=100", {"statuses": []})
         self.fake_gh(runs, {"check_runs": [{"id": 1, "name": "test (linux)", "status": "in_progress"}]})
         r = self.cli("gate", "--run", "r", "--lane", "a", "--pr", "5", "--head", head, "--gates", "ci", "--wait", "0")
         self.assertEqual(r["state"], "pending")
@@ -257,6 +258,124 @@ class GateTest(unittest.TestCase):
         self.git("worktree", "add", "-q", str(self.base / "co"), "lanes/r1", cwd=self.proj)
         r = self.cli("ensure-base", "--run", "r", check=False)
         self.assertFalse(r["ok"])
+
+    # ---- review fixes ----------------------------------------------------------
+
+    def test_default_gates_follow_the_run_mode(self):
+        self.project({})
+        run = Path(self.prof["state"]) / "r"
+        run.mkdir(parents=True)
+        (run / "plan.json").write_text(json.dumps({"integrate": "local", "base": "lanes/r"}))
+        r = subprocess.run([sys.executable, str(SCRIPT), "gate", "--run", "r", "--lane", "a", "--head", "c" * 40, "--gates", "ci"],
+                           capture_output=True, text=True, env=self.env)
+        self.assertIn("unknown gate 'ci'; this run's gates: none", r.stderr, "a local run has no default CI gate")
+        p = self.base / "plan.json"
+        p.write_text(json.dumps({"tracks": ["A"], "integrate": "local", "waves": [{"lanes": [{"slug": "a", "track": "A", "issues": [1]}]}]}))
+        self.assertTrue(self.cli("validate", str(p))["ok"])
+        # A profile that names a CI gate cannot run locally.
+        (self.proj / ".lanewright" / "profile.json").write_text(json.dumps({"repo": "acme/widgets", "gates": ["ci"]}))
+        prof = self.cli("profile", "--write", cwd=self.proj)
+        self.assertIn("gate 'ci': ci gates need GitHub PRs; this run is local", self.cli("validate", str(p), check=False)["errors"])
+        (run / "plan.json").write_text(json.dumps({"integrate": "squash"}))
+        self.fake_gh(f"repos/acme/widgets/commits/{'c' * 40}/check-runs?per_page=100&page=1", {"check_runs": []})
+        self.fake_gh(f"repos/acme/widgets/commits/{'c' * 40}/status?per_page=100", {"statuses": []})
+        r = self.cli("gate", "--run", "r", "--lane", "a", "--pr", "1", "--head", "c" * 40, "--gates", "ci", "--wait", "0", check=False)
+        self.assertEqual(r["gates"][0]["kind"], "ci", "results carry the gate's kind")
+
+    def test_head_check_accepts_only_clean_updates(self):
+        self.project({})
+        wt = self.cli("worktree", "--run", "r", "--lane", "a")["worktree"]
+        approved = self.commit_in(wt, "b.txt", "x\n", "b")
+        self.git("push", "-q", "origin", "wf/a", cwd=wt)
+        main_wt = self.base / "mainwt"
+        self.git("clone", "-q", str(self.base / "origin.git"), str(main_wt))
+        self.commit_in(main_wt, "m.txt", "m\n", "main moves")
+        self.git("push", "-q", "origin", "HEAD:main", cwd=main_wt)
+        self.git("fetch", "-q", "origin", cwd=wt)
+        hc = lambda head: self.cli("head-check", "--run", "r", "--lane", "a", "--approved", approved, "--head", head)
+        # A clean merge of the base.
+        self.git("merge", "-q", "--no-ff", "origin/main", "-m", "Merge branch 'main' into wf/a", cwd=wt)
+        clean = self.git("rev-parse", "HEAD", cwd=wt)
+        self.git("push", "-q", "origin", "wf/a", cwd=wt)
+        self.assertTrue(hc(clean)["ok"])
+        # The same merge with an extra edit: an evil merge.
+        (Path(wt) / "b.txt").write_text("sneaky\n")
+        self.git("commit", "-q", "-a", "--amend", "--no-edit", cwd=wt)
+        evil = self.git("rev-parse", "HEAD", cwd=wt)
+        self.git("push", "-q", "-f", "origin", "wf/a", cwd=wt)
+        r = hc(evil)
+        self.assertFalse(r["ok"])
+        self.assertIn("automatic merge", r["reason"])
+        # A plain commit after the approval.
+        self.git("reset", "-q", "--hard", clean, cwd=wt)
+        plain = self.commit_in(wt, "c.txt", "y\n", "more")
+        self.git("push", "-q", "-f", "origin", "wf/a", cwd=wt)
+        self.assertIn("not a merge of the base", hc(plain)["reason"])
+        self.assertTrue(hc(approved)["same"])
+
+    def test_head_check_refuses_a_hand_resolved_conflict(self):
+        self.project({})
+        wt = self.cli("worktree", "--run", "r", "--lane", "a")["worktree"]
+        approved = self.commit_in(wt, "a.txt", "one\nLANE\nthree\n", "lane edits two")
+        self.git("push", "-q", "origin", "wf/a", cwd=wt)
+        main_wt = self.base / "mainwt"
+        self.git("clone", "-q", str(self.base / "origin.git"), str(main_wt))
+        self.commit_in(main_wt, "a.txt", "one\nMAIN\nthree\n", "main edits two")
+        self.git("push", "-q", "origin", "HEAD:main", cwd=main_wt)
+        self.git("fetch", "-q", "origin", cwd=wt)
+        subprocess.run(["git", "merge", "-q", "origin/main"], cwd=wt, capture_output=True, env=self.env)
+        (Path(wt) / "a.txt").write_text("one\nRESOLVED\nthree\n")
+        self.git("commit", "-q", "-am", "Merge branch 'main' into wf/a", cwd=wt)
+        head = self.git("rev-parse", "HEAD", cwd=wt)
+        self.git("push", "-q", "origin", "wf/a", cwd=wt)
+        r = self.cli("head-check", "--run", "r", "--lane", "a", "--approved", approved, "--head", head)
+        self.assertFalse(r["ok"])
+
+    def test_local_gate_stops_an_older_heads_check_and_reruns_on_request(self):
+        self.project({"gates": [{"kind": "local", "name": "verify",
+                                 "run": "if test -f slow; then sleep 30; fi; echo run >> ../verify-runs; test -f ok"}]})
+        wt = self.cli("worktree", "--run", "r", "--lane", "a")["worktree"]
+        ha = self.commit_in(wt, "slow", "", "slow head")
+        r = self.cli("gate", "--run", "r", "--lane", "a", "--head", ha, "--gates", "verify", "--wait", "0")
+        self.assertEqual(r["state"], "pending")
+        pid_a = json.loads(next((Path(self.prof["state"]) / "r" / "lanes" / "a" / "gates").glob(f"verify-{ha[:12]}.pid")).read_text())["pid"]
+        self.git("rm", "-q", "slow", cwd=wt)
+        self.git("commit", "-q", "-m", "fast head", cwd=wt)
+        hb = self.git("rev-parse", "HEAD", cwd=wt)
+        r = self.cli("gate", "--run", "r", "--lane", "a", "--head", hb, "--gates", "verify", "--wait", "10")
+        self.assertEqual(r["state"], "fail", "no ok file yet")
+        time.sleep(0.3)
+        self.assertFalse(os.path.exists(f"/proc/{pid_a}") and open(f"/proc/{pid_a}/stat").read().split()[2] != "Z",
+                         "the older head's check was stopped")
+        (Path(self.prof["worktrees"]) / "gate-a" / "ok").write_text("")
+        self.assertEqual(self.cli("gate", "--run", "r", "--lane", "a", "--head", hb, "--gates", "verify", "--wait", "0")["state"], "fail",
+                         "a finished result is kept")
+        # --rerun forgets the result (the check runs again; the worktree reset drops the ok file).
+        r = self.cli("gate", "--run", "r", "--lane", "a", "--head", hb, "--gates", "verify", "--rerun", "--wait", "10")
+        self.assertEqual(r["state"], "fail")
+        self.assertEqual((Path(self.prof["worktrees"]) / "verify-runs").read_text().count("run"), 2, "ran again")
+        bad = subprocess.run([sys.executable, str(SCRIPT), "gate", "--run", "r", "--lane", "a", "--head", "../x", "--gates", "verify"],
+                             capture_output=True, text=True, env=self.env)
+        self.assertIn("--head must be a commit sha", bad.stderr)
+
+    def test_local_merge_guards(self):
+        self.project({"integrate": "local"})
+        a = self.cli("worktree", "--run", "r", "--lane", "a")["worktree"]
+        ha = self.git("rev-parse", "HEAD", cwd=a)
+        r = self.cli("local-merge", "--run", "r", "--lane", "a", "--head", ha)
+        self.assertEqual(r["status"], "merge_blocked", "main is checked out in the primary checkout")
+        run = Path(self.prof["state"]) / "r"
+        (run / "plan.json").write_text(json.dumps({"base": "lanes/r"}))
+        self.cli("ensure-base", "--run", "r")
+        m = self.cli("local-merge", "--run", "r", "--lane", "a", "--head", ha)
+        self.assertEqual((m["status"], m["noop"]), ("merged", True))
+        self.assertEqual(self.cli("state", "--run", "r", "--lane", "a")["status"], "merged", "a no-op merge is recorded too")
+
+    def test_owner_approve_needs_the_pr(self):
+        self.project({"gates": [{"kind": "owner-approval", "name": "owner"}]})
+        r = subprocess.run([sys.executable, str(SCRIPT), "owner-approve", "--run", "r", "--lane", "a", "--head", "d" * 40],
+                           capture_output=True, text=True, env=self.env)
+        self.assertIn("--pr is required", r.stderr)
 
 
 if __name__ == "__main__":
