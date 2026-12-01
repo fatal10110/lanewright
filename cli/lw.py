@@ -19,6 +19,7 @@ import argparse
 import contextlib
 import subprocess
 import re
+import signal
 import shlex
 import fcntl
 import json
@@ -980,12 +981,16 @@ def gate_threads(a, g):
 
 
 def session_alive(sid):
-    r = subprocess.run(["pgrep", "-s", str(sid)], capture_output=True)
-    return r.returncode == 0
+    try:
+        return subprocess.run(["pgrep", "-s", str(sid)], capture_output=True).returncode == 0
+    except OSError:  # no procps: the leader's group is the best we can see
+        return pid_alive(sid)
 
 
 def kill_session(sid):
-    """Stop every process of the session a detached gate started (sid is its leader's pid)."""
+    """Stop every process of the session a detached gate started (sid is its leader's pid).
+
+    Callers check first that sid is still that gate (pid_alive with its saved start time)."""
     try:
         sid = int(sid)
     except (TypeError, ValueError):
@@ -993,11 +998,25 @@ def kill_session(sid):
     if sid <= 1:
         return
     for sig in ("TERM", "KILL"):
-        subprocess.run(["pkill", f"-{sig}", "-s", str(sid)], capture_output=True)
+        try:
+            subprocess.run(["pkill", f"-{sig}", "-s", str(sid)], capture_output=True)
+        except OSError:  # no pkill: signal the leader's process group
+            try:
+                os.killpg(sid, getattr(signal, "SIG" + sig))
+            except OSError:
+                pass
         for _ in range(50):
             if not session_alive(sid):
                 return
             time.sleep(0.1)
+
+
+def stop_gate(pid_file):
+    """Stop the check a gate .pid file names, if it still runs, and forget the file."""
+    info = read_json(pid_file, {}) or {}
+    if pid_alive(info.get("pid"), info.get("started")):
+        kill_session(info.get("pid"))
+    pid_file.unlink(missing_ok=True)
 
 
 def gate_local(a, g, start=True):
@@ -1016,6 +1035,7 @@ def gate_local(a, g, start=True):
     res_f, log_f, pid_f = d / f"{key}.json", d / f"{key}.log", d / f"{key}.pid"
     res = read_json(res_f, None)
     if res is not None:
+        pid_f.unlink(missing_ok=True)  # finished: nothing to stop later, and its pid may be reused
         if res.get("rc") == 0:
             return {"state": "pass"}
         tail = log_f.read_text(encoding="utf-8", errors="replace").splitlines()[-80:] if log_f.exists() else []
@@ -1024,7 +1044,8 @@ def gate_local(a, g, start=True):
         f = ci / f"gate-{key}.md"
         write_atomic(f, f"# Gate {g['name']} failed at {a.head}\n\nCommand: `{g['run']}` (exit {res.get('rc')})\n\n```\n" + "\n".join(tail) + "\n```\n")
         return {"state": "fail", "rc": res.get("rc"), "file": str(f)}
-    if pid_alive(read_json(pid_f, {}).get("pid")):
+    info = read_json(pid_f, {}) or {}
+    if pid_alive(info.get("pid"), info.get("started")):
         return {"state": "pending", "running": g["name"]}
     if not start:
         return {"state": "pending", "queued": g["name"]}
@@ -1033,8 +1054,7 @@ def gate_local(a, g, start=True):
     # `timeout` moves the command into a process group of its own), so two checks never share files.
     for old in d.glob("*.pid"):
         if old != pid_f:
-            kill_session(read_json(old, {}).get("pid"))
-            old.unlink(missing_ok=True)
+            stop_gate(old)
     go = Config.need_repo()
     path = Config.worktrees / f"gate-{a.lane}"
     if run_mode(a.run) != "local":
@@ -1052,7 +1072,7 @@ def gate_local(a, g, start=True):
     with open(log_f, "w") as log:
         proc = subprocess.Popen(["bash", "-c", script], cwd=path, stdout=log, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
-    write_atomic(pid_f, json.dumps({"pid": proc.pid, "head": a.head, "ts": now()}))
+    write_atomic(pid_f, json.dumps({"pid": proc.pid, "started": proc_started(proc.pid), "head": a.head, "ts": now()}))
     return {"state": "pending", "started": g["name"]}
 
 
@@ -1130,8 +1150,10 @@ def cmd_gate(a):
     if a.rerun:
         for g in specs:
             if g["kind"] == "local":
-                for suffix in (".json", ".pid"):
-                    (lane_dir(a.run, a.lane) / "gates" / f"{g['name']}-{a.head[:12]}{suffix}").unlink(missing_ok=True)
+                # Stop the check if it still runs, so a rerun never starts a second copy beside it.
+                key = lane_dir(a.run, a.lane) / "gates" / f"{g['name']}-{a.head[:12]}"
+                stop_gate(key.with_suffix(".pid"))
+                key.with_suffix(".json").unlink(missing_ok=True)
     if any(g["kind"] in ("ci", "threads") for g in specs) and not a.pr and run_mode(a.run) != "local":
         raise SystemExit("--pr is required for ci and threads gates")
     deadline = now() + wait_secs(a.wait)

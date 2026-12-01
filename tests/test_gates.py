@@ -361,6 +361,50 @@ class GateTest(unittest.TestCase):
                              capture_output=True, text=True, env=self.env)
         self.assertIn("--head must be a commit sha", bad.stderr)
 
+    def test_rerun_stops_a_running_check_first(self):
+        self.project({"gates": [{"kind": "local", "name": "verify", "run": "echo start >> ../log; sleep 1; echo end >> ../log"}]})
+        wt = self.cli("worktree", "--run", "r", "--lane", "a")["worktree"]
+        h = self.commit_in(wt, "f", "x", "head")
+        self.assertEqual(self.cli("gate", "--run", "r", "--lane", "a", "--head", h, "--gates", "verify", "--wait", "0")["state"], "pending")
+        time.sleep(0.3)
+        r = self.cli("gate", "--run", "r", "--lane", "a", "--head", h, "--gates", "verify", "--rerun", "--wait", "10")
+        self.assertEqual(r["state"], "pass")
+        time.sleep(1.2)
+        self.assertEqual((Path(self.prof["worktrees"]) / "log").read_text(), "start\nstart\nend\n", "the first copy was stopped")
+
+    def test_gate_kills_only_its_own_checks(self):
+        self.project({"gates": [{"kind": "local", "name": "verify", "run": "true"}]})
+        wt = self.cli("worktree", "--run", "r", "--lane", "a")["worktree"]
+        h = self.commit_in(wt, "f", "x", "head")
+        gates = Path(self.prof["state"]) / "r" / "lanes" / "a" / "gates"
+        gates.mkdir(parents=True, exist_ok=True)
+        other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        # An older head's check finished long ago and its pid now leads another session.
+        (gates / "verify-0123456789ab.pid").write_text(json.dumps({"pid": other.pid, "started": "Mon Jan  1 00:00:00 2001"}))
+        r = self.cli("gate", "--run", "r", "--lane", "a", "--head", h, "--gates", "verify", "--wait", "10")
+        self.assertEqual(r["state"], "pass")
+        self.assertIsNone(other.poll(), "an unrelated session is never killed")
+        self.assertEqual(sorted(p.name for p in gates.glob("*.pid")), [], "finished checks leave no pid file")
+
+    def test_local_gate_works_without_procps(self):
+        fake = Path(self.tmp.name) / "bin"
+        fake.mkdir()
+        for d in os.environ["PATH"].split(os.pathsep):
+            for f in Path(d).glob("*") if Path(d).is_dir() else []:
+                if f.name not in ("pkill", "pgrep") and not (fake / f.name).exists():
+                    (fake / f.name).symlink_to(f)
+        self.env["PATH"] = str(fake)
+        self.project({"gates": [{"kind": "local", "name": "verify", "run": "if test -f slow; then sleep 30; fi; true"}]})
+        wt = self.cli("worktree", "--run", "r", "--lane", "a")["worktree"]
+        ha = self.commit_in(wt, "slow", "", "slow head")
+        self.assertEqual(self.cli("gate", "--run", "r", "--lane", "a", "--head", ha, "--gates", "verify", "--wait", "0")["state"], "pending")
+        self.git("rm", "-q", "slow", cwd=wt)
+        self.git("commit", "-q", "-m", "fast head", cwd=wt)
+        hb = self.git("rev-parse", "HEAD", cwd=wt)
+        r = self.cli("gate", "--run", "r", "--lane", "a", "--head", hb, "--gates", "verify", "--wait", "10")
+        self.assertEqual(r["state"], "pass", "one JSON answer, no traceback")
+
     def test_local_gates_of_a_lane_run_one_at_a_time(self):
         self.project({"gates": [{"kind": "local", "name": "unit", "run": "echo built > out.tmp; sleep 1; cat out.tmp"},
                                 {"kind": "local", "name": "unit-e2e", "run": "echo e2e >> ../e2e-runs"}]})
