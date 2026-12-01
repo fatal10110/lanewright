@@ -542,6 +542,20 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.ok(mp.includes('never merge') && mp.includes('Answer ready') && !mp.includes('merge_method=squash'))
 }
 
+// 19b. pr-only with an owner-approval lane: the owner's approved head ends the lane ready (its PR
+//      open), not awaiting_owner again; a reviewer's request is only a gate check.
+{
+  const profile = { gates: ['ci', { kind: 'owner-approval', name: 'owner', when: { labels: '^safety$' } }] }
+  const one = { tracks: ['A'], integrate: 'pr-only', waves: [{ name: '1', lanes: [{ slug: 'dose', track: 'A', issues: [4], labels: ['safety'] }] }] }
+  const mscen = { $take: [[{ id: 'm1', type: 'merge', from: 'dose/review' }, { id: 'm2', type: 'merge', from: 'dose/owner' }]] }
+  await run({ run: 'sim', role: 'merger', plan: one, profile }, mscen)
+  const [gate, owner] = mscen.$mergePrompts
+  assert.ok(gate.includes('--gates ci --broker') && !gate.includes('--set status=ready'))
+  assert.ok(owner.includes('--gates ci,owner --broker') && !owner.includes('merge_method=squash'))
+  assert.ok(/If you answer ready, also run [^:]*? state --run sim --lane dose --set status=ready/.test(owner), 'the approved lane is recorded as finished')
+  assert.ok(owner.includes('If you answer anything but ready, also run'), 'ready is not sent back to the owner')
+}
+
 // 20. local: no push, no PR, no GitHub review; the merge agent squashes with lw local-merge, and
 //     the run's base (an integration branch) is what lanes branch from.
 {
@@ -554,6 +568,8 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.ok(ip.includes('from lanes/r1,') && !ip.includes('origin/lanes/r1'), 'local lanes branch from the local base')
   assert.ok(ip.includes('"pr":0'))
   assert.ok(ip.includes('write nothing to GitHub') && !ip.includes('close it, leave it out of "Closes"'), 'a local run writes nothing to GitHub')
+  for (const gh of ['comment the question on the issue', 'commenting the blocker on the issue', 'section of the PR body', '"Closes #n"']) assert.ok(!ip.includes(gh), 'local run told: ' + gh)
+  assert.ok(ip.includes('"Decisions" section of the lane worklog') && ip.includes('send blocked with the question in its reason'))
   assert.ok(ip.includes('Report the checks you ran and their results in the lane worklog'), 'local default checks text')
   const rp = w.rev.a.prompts[0]
   assert.ok(rp.includes('the review lives only in the round file') && !rp.includes('post one GitHub review'))

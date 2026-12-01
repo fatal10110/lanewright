@@ -949,8 +949,32 @@ def gate_threads(a, g):
     return {"state": "pass"} if not open_ else {"state": "fail", "threads": open_}
 
 
-def gate_local(a, g):
+def session_alive(sid):
+    r = subprocess.run(["pgrep", "-s", str(sid)], capture_output=True)
+    return r.returncode == 0
+
+
+def kill_session(sid):
+    """Stop every process of the session a detached gate started (sid is its leader's pid)."""
+    try:
+        sid = int(sid)
+    except (TypeError, ValueError):
+        return
+    if sid <= 1:
+        return
+    for sig in ("TERM", "KILL"):
+        subprocess.run(["pkill", f"-{sig}", "-s", str(sid)], capture_output=True)
+        for _ in range(50):
+            if not session_alive(sid):
+                return
+            time.sleep(0.1)
+
+
+def gate_local(a, g, start=True):
     """Run a local command on the head, once per head, in the background; poll its result.
+
+    With start false a gate that is neither finished nor running is reported queued: cmd_gate runs
+    a lane's local gates one at a time, since they share one worktree.
 
     The command runs in a detached gate worktree (gate-<lane>) checked out at the head, after the
     gate's setup (default: the profile's worktreeSetup), under `timeout <timeoutMin>m`. Its result
@@ -972,18 +996,15 @@ def gate_local(a, g):
         return {"state": "fail", "rc": res.get("rc"), "file": str(f)}
     if pid_alive(read_json(pid_f, {}).get("pid")):
         return {"state": "pending", "running": g["name"]}
-    # The gate worktree is shared by every head of the lane: stop a check still running on an older
-    # head before reusing it, so two heads never share files.
-    for old in d.glob(f"{g['name']}-*.pid"):
-        if old != pid_f and pid_alive(read_json(old, {}).get("pid")):
-            try:
-                os.killpg(int(read_json(old, {})["pid"]), 15)
-            except (OSError, ValueError, KeyError):
-                pass
-            for _ in range(50):
-                if not pid_alive(read_json(old, {}).get("pid")):
-                    break
-                time.sleep(0.1)
+    if not start:
+        return {"state": "pending", "queued": g["name"]}
+    # Every local gate of the lane shares the gate worktree, and cmd_gate starts them one at a time:
+    # whatever still runs there belongs to an older head. Stop all of it first (its whole session:
+    # `timeout` moves the command into a process group of its own), so two checks never share files.
+    for old in d.glob("*.pid"):
+        if old != pid_f:
+            kill_session(read_json(old, {}).get("pid"))
+            old.unlink(missing_ok=True)
     go = Config.need_repo()
     path = Config.worktrees / f"gate-{a.lane}"
     if run_mode(a.run) != "local":
@@ -1089,10 +1110,13 @@ def cmd_gate(a):
     while True:
         if a.broker:
             (run_dir(a.run) / f"broker-{a.broker}.alive").touch()
-        results, pending = [], False
+        results, pending, local_busy = [], False, False
         try:
             for g in specs:
-                r = dict(GATE_FNS[g["kind"]](a, g), gate=g["name"], kind=g["kind"])
+                fn = GATE_FNS[g["kind"]]
+                r = gate_local(a, g, start=not local_busy) if g["kind"] == "local" else fn(a, g)
+                local_busy = local_busy or (g["kind"] == "local" and r["state"] == "pending")
+                r = dict(r, gate=g["name"], kind=g["kind"])
                 results.append(r)
                 if r["state"] in ("fail", "awaiting_owner"):
                     out({"state": r["state"], "gate": g["name"], "kind": g["kind"], "head": a.head, "result": r, "gates": results})

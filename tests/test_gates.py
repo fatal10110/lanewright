@@ -333,7 +333,7 @@ class GateTest(unittest.TestCase):
 
     def test_local_gate_stops_an_older_heads_check_and_reruns_on_request(self):
         self.project({"gates": [{"kind": "local", "name": "verify",
-                                 "run": "if test -f slow; then sleep 30; fi; echo run >> ../verify-runs; test -f ok"}]})
+                                 "run": "if test -f slow; then sleep 2; echo OLD >> ../old-finished; fi; echo run >> ../verify-runs; test -f ok"}]})
         wt = self.cli("worktree", "--run", "r", "--lane", "a")["worktree"]
         ha = self.commit_in(wt, "slow", "", "slow head")
         r = self.cli("gate", "--run", "r", "--lane", "a", "--head", ha, "--gates", "verify", "--wait", "0")
@@ -347,6 +347,9 @@ class GateTest(unittest.TestCase):
         time.sleep(0.3)
         self.assertFalse(os.path.exists(f"/proc/{pid_a}") and open(f"/proc/{pid_a}/stat").read().split()[2] != "Z",
                          "the older head's check was stopped")
+        time.sleep(2.5)
+        self.assertFalse((Path(self.prof["worktrees"]) / "old-finished").exists(),
+                         "the command under timeout (its own process group) was stopped too")
         (Path(self.prof["worktrees"]) / "gate-a" / "ok").write_text("")
         self.assertEqual(self.cli("gate", "--run", "r", "--lane", "a", "--head", hb, "--gates", "verify", "--wait", "0")["state"], "fail",
                          "a finished result is kept")
@@ -357,6 +360,19 @@ class GateTest(unittest.TestCase):
         bad = subprocess.run([sys.executable, str(SCRIPT), "gate", "--run", "r", "--lane", "a", "--head", "../x", "--gates", "verify"],
                              capture_output=True, text=True, env=self.env)
         self.assertIn("--head must be a commit sha", bad.stderr)
+
+    def test_local_gates_of_a_lane_run_one_at_a_time(self):
+        self.project({"gates": [{"kind": "local", "name": "unit", "run": "echo built > out.tmp; sleep 1; cat out.tmp"},
+                                {"kind": "local", "name": "unit-e2e", "run": "echo e2e >> ../e2e-runs"}]})
+        wt = self.cli("worktree", "--run", "r", "--lane", "a")["worktree"]
+        h = self.commit_in(wt, "f", "x", "head")
+        r = self.cli("gate", "--run", "r", "--lane", "a", "--head", h, "--gates", "unit,unit-e2e", "--wait", "0")
+        self.assertEqual([g["state"] for g in r["gates"]], ["pending", "pending"])
+        self.assertEqual(r["gates"][1]["queued"], "unit-e2e", "the second waits for the first: they share the worktree")
+        self.assertFalse((Path(self.prof["worktrees"]) / "e2e-runs").exists())
+        r = self.cli("gate", "--run", "r", "--lane", "a", "--head", h, "--gates", "unit,unit-e2e", "--wait", "15")
+        self.assertEqual(r["state"], "pass", r)
+        self.assertEqual((Path(self.prof["worktrees"]) / "e2e-runs").read_text(), "e2e\n")
 
     def test_local_merge_guards(self):
         self.project({"integrate": "local"})

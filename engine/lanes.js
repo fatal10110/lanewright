@@ -159,6 +159,8 @@ Types:
 ${HELPER_NAMES.map(n => `- ${n}: ${fill(HELPERS_DEF[n].describe)}${HELPERS_DEF[n].perLane ? ` At most ${HELPERS_DEF[n].perLane} per lane: put everything in one question.` : ''}`).join('\n')}
 The call prints {"answer": ...}, or {"pending": true, "id": ...} (keep waiting with \`${MB} answer-wait --run ${RUN} --id <id> --wait 570\`, or work on and check later with --wait 0), or {"error": ...} (broker down: do it inline), or {"stop": true} (the run is stopping: wrap up as your stop rule says). Add --nowait to fire a request and keep working. Answer inline when a search or a targeted read settles it in a few calls. Verify a helper's evidence paths before relying on them.
 ` : ''
+// Where agents record decisions: the PR body, or the worklog in a local run (no PR, no GitHub writes).
+const DECISIONS = LOCAL ? 'a "Decisions" section of the lane worklog' : 'a "Decisions" section of the PR body'
 const ENV = L => `
 Environment rules (all agents):
 - Repository: ${ROOT} is the primary checkout of GitHub ${GH_REPO} (base branch ${BASE}). Never write in the primary checkout; edits happen only in lane worktrees under ${WT}/, based on ${BASE_REF}. Your inherited cwd may be an unrelated worktree: ignore it and use absolute paths.
@@ -172,9 +174,8 @@ ${fill(T.env, L)}
 - Editing: the Edit tool needs a Read of that file first (a cat/sed view does not count): Read the range, then Edit. For several mechanical edits at once a python heredoc in one call is fine.
 - Waiting: never use sleep loops; wait only through the ${MB} commands named in your instructions, each in one Bash call with timeout 600000.
 ${LOCAL ? '- This run is local: write nothing to GitHub (no comments, issues or closes). List follow-ups in your result and the worklog instead.' : `- Follow-up issues: dedupe with \`gh api -X GET search/issues -f q='repo:${GH_REPO} is:issue <terms>' --jq '.items[]|{number,title,state}'\` and amend a matching issue instead of duplicating.`}
-- Where an issue offers several options, choose the one the project's rules or references settle, else the conservative one, and record it in a "Decisions" section of the PR body.
-- PRs: one "Closes #n" line per fully resolved issue, "Part of #n" for a partial one.${T.pr ? ' ' + fill(T.pr, L) : ''}
-${commitTrailer('', L) ? `- Commit messages end with a blank line then the trailer your lane instructions name.\n` : ''}${P.prFooter ? `- PR bodies end with: ${fill(P.prFooter, L)}\n` : ''}- Put new tests in new or small test files to avoid conflicts between lanes.
+- Where an issue offers several options, choose the one the project's rules or references settle, else the conservative one, and record it in ${DECISIONS}.
+${LOCAL ? '' : `- PRs: one "Closes #n" line per fully resolved issue, "Part of #n" for a partial one.${T.pr ? ' ' + fill(T.pr, L) : ''}\n`}${commitTrailer('', L) ? `- Commit messages end with a blank line then the trailer your lane instructions name.\n` : ''}${P.prFooter ? `- PR bodies end with: ${fill(P.prFooter, L)}\n` : ''}- Put new tests in new or small test files to avoid conflicts between lanes.
 ${PLAN.exclusions ? '- Never touch (other sessions / owner decisions): ' + fill(PLAN.exclusions, L) + '\n' : ''}${PLAN.env ? fill(PLAN.env, L) + '\n' : ''}- Other lanes run concurrently or later; stay within your lane and do not implement what other lanes own: ${ALL_LANES.map(l => l.slug + '=' + (l.issues || []).concat(l.tasks && l.tasks.length ? ['tasks'] : []).join('/')).join('; ')}.
 `
 // The merge answers a reviewer can get, by how the run lands lanes.
@@ -182,7 +183,7 @@ const ANSWERS = L => (needsOwner(L) ? ['ready'] : LOCAL ? ['merged'] : MODE === 
   .concat(['conflict', 'ci_failed'], LOCAL ? [] : ['threads_open'], ['awaiting_owner', 'head_moved', 'merge_blocked', 'retry']).join('|')
 const STOP_TOOLS = L => (T.stopTools ? ` ${fill(T.stopTools, L)}` : '')
 // The skills are written for a person at the terminal; in a lane run nobody answers questions.
-const NO_USER = `- No user is watching: never stop to ask or to show something first. Where a skill says to ask, decide by the project's rules and references, record the decision in the PR's "Decisions" section, and go on; where the decision is genuinely the owner's, comment the question on the issue and send blocked.
+const NO_USER = `- No user is watching: never stop to ask or to show something first. Where a skill says to ask, decide by the project's rules and references, record the decision in ${DECISIONS}, and go on; where the decision is genuinely the owner's, ${LOCAL ? 'send blocked with the question in its reason' : 'comment the question on the issue and send blocked'}.
 - Branches and worktrees come from the worktree command below, never from git checkout or a skill's own branch step.`
 const IMPL_OVERRIDES = L => `LANE OVERRIDES for the skills (they win over the skill text):
 ${NO_USER}${T.implOverrides ? '\n' + fill(T.implOverrides, L) : ''}`
@@ -280,7 +281,7 @@ ${(L.deps || []).length ? `- This lane builds on lane(s) ${L.deps.join(', ')}, a
 MAILBOX (each command in its own Bash call, timeout 600000):
 - To the review agent: ${MB} send --run ${RUN} --lane ${L.slug} --box review --kind <kind> --data '<json object>' [--set key=value ...]
   * ready {"reason":"initial|review-fix|ci-fix|conflict","pr":${LOCAL ? '0' : '<n>'},"head":"<${LOCAL ? 'branch head' : 'pushed'} sha>","semantic":<bool>} after every ${LOCAL ? 'commit' : 'push'} that should move on; add --set stage=review${LOCAL ? '' : ' --set pr=<n>'} --set head=<sha>.
-  * no_change {"summary":"..."} with --set status=no_change, or blocked {"reason":"..."} with --set status=blocked (after commenting the blocker on the issue): only before a PR exists; then return at once.
+  * no_change {"summary":"..."} with --set status=no_change, or blocked {"reason":"..."} with --set status=blocked (${LOCAL ? 'the blocker in its reason' : 'after commenting the blocker on the issue'}): only before a PR exists; then return at once.
 - Wait for the review agent: ${MB} recv --run ${RUN} --lane ${L.slug} --box impl --wait 570 ; run it again while it prints "timeout": true.${LOCAL ? '' : ` Before working on a review, ci or conflict message, run git -C ${LWT(L)} pull --no-rebase origin ${BRANCH(L)} : the merge agent may have pushed a branch-update merge commit, and your push must stay a fast-forward (not for final: a merged branch is already deleted).`} Messages:
   * review {"round":N,"file":"..."}: ${LOCAL
     ? `read the file, verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, answer every item in ${D}/worklog.md with evidence (fixed in <sha>, or a rebuttal citing the rule, decision or reference file:line), run CHECKS, commit, send ready reason review-fix.`
@@ -457,8 +458,10 @@ function mergePrompt(ev, L, how = 'merge') {
   const gates = laneGates(L).filter(n => how !== 'gate' || GATES.find(g => g.name === n).kind !== 'owner-approval')
   const landing = how === 'gate' ? 'gate' : LOCAL ? 'local' : MODE === 'pr-only' ? 'pr-only' : 'squash'
   const statuses = (landing === 'gate' || landing === 'pr-only' ? ['ready'] : ['merged']).concat(['conflict', 'ci_failed'], LOCAL ? [] : ['threads_open'], ['awaiting_owner', 'head_moved', 'merge_blocked', 'retry']).join('|')
+  // An owner-approved lane lands by merging, or, in a pr-only run, by ending ready with its PR open.
+  const landed = landing === 'pr-only' ? 'ready' : 'merged'
   const ownerNote = how === 'owner' ? `
-This request came from the owner's approval (${slug}/owner): no lane agent waits on your answer. If you answer anything but merged, also run ${MB} state --run ${RUN} --lane ${slug} --set status=awaiting_owner --set "notes=<status>: <notes>" so the lane shows what is left (a fix, then a new approval).` : ''
+This request came from the owner's approval (${slug}/owner): no lane agent waits on your answer, so you record the outcome yourself. ${landed === 'ready' ? `If you answer ready, also run ${MB} state --run ${RUN} --lane ${slug} --set status=ready --set head=<head> : the lane is finished, its PR stays open, gated and approved. ` : ''}If you answer anything but ${landed}, also run ${MB} state --run ${RUN} --lane ${slug} --set status=awaiting_owner --set "notes=<status>: <notes>" so the lane shows what is left (a fix, then a new approval).` : ''
   const gateCmd = `${MB} gate --run ${RUN} --lane ${slug}${LOCAL ? '' : ' --pr <n>'} --head <head> --gates ${gates.join(',')} --broker merge --wait 570`
   const gateStep = gates.length
     ? `Gates (${gates.join(', ')}): ${gateCmd} ; while it prints state pending, run it again (at most 12 runs, about two hours; longer: answer retry). state error: run it once more, then answer retry. On state pass go on. Otherwise, by the failing gate's kind (field "kind"; its name is "gate", details in "result"):

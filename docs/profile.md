@@ -62,7 +62,7 @@ back to the lane. A gate is a name (`"ci"`) or an object:
 | --- | --- | --- |
 | `ci` | every check run on the head finished green and `requiredChecks` are present | flake rerun, else a `ci/c<N>.md` file to the implementation agent |
 | `threads` | the PR has no unresolved review thread (GraphQL, or the REST route where GraphQL is refused) | `threads_open`: the reviewer triages them as its next round |
-| `local` | `run` exits 0 in a detached `gate-<lane>` worktree at the head, after `setup` (default `worktreeSetup`), within `timeoutMin` (default 30); runs in the background, once per head (a newer head stops the older head's check; `--rerun` forgets a finished result) | the log tail as a `ci/` file to the implementation agent |
+| `local` | `run` exits 0 in a detached `gate-<lane>` worktree at the head, after `setup` (default `worktreeSetup`), within `timeoutMin` (default 30); runs in the background, once per head, and a lane's local gates run one at a time since they share the worktree (a newer head stops everything still running for an older one; `--rerun` forgets a finished result) | the log tail as a `ci/` file to the implementation agent |
 | `owner-approval` | the owner approved this PR head (`lw owner-approve`), or the head is a clean branch update of it (`lw head-check`) | `awaiting_owner` |
 
 A gate applies to a lane when it has no `when`, its `when` matches the lane (every listed lane
