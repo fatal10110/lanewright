@@ -707,4 +707,35 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.ok(sa.prompts[0].includes('--branch lanes/a/a'), 'every {slug} of the template')
 }
 
+// 28. A worker running two lanes at once: a lane that ends while a claim call is in flight is still
+//     reported (engine-only outcomes reach the state only through --done).
+{
+  const plan = { lanes: [{ slug: 'slow', issues: [1] }, { slug: 'dies', issues: [2] }, { slug: 'after', issues: [3], deps: ['slow'] }] }
+  const scen = { $plan: plan, dies: { implDies: true, implDied: false }, slow: { slowWatches: 6 } }
+  scen.dies.implDies = true
+  const w = world(6, scen)
+  const AF = Object.getPrototypeOf(async function () {}).constructor
+  const fn = new AF('args', 'agent', 'parallel', 'log', 'phase', SRC)
+  const rs = await Promise.race([fn({ run: 'sim', role: 'worker', worker: 'w1', workers: ['w1'], plan, profile: PROFILE, slots: 4, restarts: 0, brief: false }, w.agent, w.parallel, () => {}, () => {}),
+    new Promise((_, rej) => setTimeout(() => rej(new Error('hang: ' + w.labels.slice(-6).join(' > '))), 5000))])
+  const r = by(rs)
+  assert.equal(r.dies.status, 'failed')
+  assert.equal(w.state.dies.status, 'failed', 'the failed lane reached the state through --done')
+  assert.equal(r.after.status, 'merged')
+}
+
+// 29. A retried graph lane resumes from its saved state as active (no new brief, no watcher).
+{
+  const plan = { lanes: [{ slug: 'b', issues: [1] }] }
+  const scen = { $plan: plan, $retry: ['b'], b: { pr: 100 } }
+  const w = world(2, scen)
+  w.state.b = { status: 'failed', stage: 'fix', pr: 100, round: 3 }
+  const AF = Object.getPrototypeOf(async function () {}).constructor
+  const rs = await new AF('args', 'agent', 'parallel', 'log', 'phase', SRC)({ run: 'sim', role: 'worker', worker: 'w1', workers: ['w1'], plan, profile: PROFILE, retry: ['b'] }, w.agent, w.parallel, () => {}, () => {})
+  assert.equal(rs[0].status, 'merged')
+  assert.ok(!w.labels.includes('brief:b') && !w.labels.includes('watch:b'), 'resumed, not restarted')
+  assert.ok(w.rev.b.prompts[0].includes('RESUME:') && w.rev.b.prompts[0].includes('N >= 11'), 'the retried lane gets a fresh round budget on top of its rounds')
+  await assert.rejects(run({ run: 'sim', role: 'merger', plan }, { $take: [] }), /needs args.workers/)
+}
+
 console.log('lanes_sim: all scenarios passed')

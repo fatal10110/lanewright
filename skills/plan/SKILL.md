@@ -46,7 +46,8 @@ A task is one verifiable change: what to build, where, and how to tell it is don
 
 - Give every task acceptance criteria a reviewer can check: a behavior, a test, an output.
 - Find where each task lands in the code before you plan it: the files and directories it will
-  change go in its lane's `touches` (directories end with `/`). Look them up; do not guess.
+  change go in its lane's `touches` (repo-relative, directories end with `/`; no globs). Look them
+  up; do not guess.
 - A task that needs a decision, a design or an external input first is a blocker: say so and leave
   it out, or make the deciding work its own earlier lane.
 - An existing issue stays an issue (`issues`); new work is a task (`tasks`). If the user wants

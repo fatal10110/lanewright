@@ -96,6 +96,7 @@ if (!['track', 'worker', 'merger', 'helper'].includes(ROLE)) throw new Error('ar
 if (ROLE === 'track' && GRAPH) throw new Error('this plan is a dependency graph (lanes): launch workers (role worker), not tracks')
 if (ROLE === 'worker' && !GRAPH) throw new Error('role worker needs a dependency-graph plan (lanes); this plan has waves: launch tracks')
 if (ROLE === 'track' && !TRACKS.includes(TRACK)) throw new Error(`args.track ${TRACK} is not in plan.tracks ${TRACKS.join(',')}`)
+if (GRAPH && ['merger', 'helper'].includes(ROLE) && !Array.isArray(A.workers)) throw new Error('a dependency-graph run needs args.workers (every worker\'s name) for the merger and the helper too: they end when every worker has finished')
 if (ROLE === 'worker' && !TRACKS.includes(TRACK)) throw new Error(`args.worker ${TRACK} is not in args.workers ${TRACKS.join(',')}`)
 for (const L of GRAPH ? PLAN.lanes : (PLAN.waves || []).flatMap(w => w.lanes || [])) {
   if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(L.slug || '')) throw new Error(`bad lane slug ${JSON.stringify(L.slug)}: run lw validate on the plan`)
@@ -431,8 +432,8 @@ ${finish ? `2. If it passed: ${MB} finish-track --run ${RUN} --epoch ${EPOCH} --
 
 // Worker role: claim lanes from the dependency graph. --done reports the lanes this worker finished
 // since its last claim (engine-only outcomes such as failed or skipped reach the state that way).
-function claimPrompt(done, calls, recordOnly) {
-  const cmd = `${MB} claim --run ${RUN} --worker ${TRACK} --epoch ${EPOCH}${RETRY.length ? ' --retry ' + RETRY.join(',') : ''}`
+function claimPrompt(done, calls, recordOnly, holding) {
+  const cmd = `${MB} claim --run ${RUN} --worker ${TRACK} --epoch ${EPOCH}${RETRY.length ? ' --retry ' + RETRY.join(',') : ''}${recordOnly ? '' : ` --holding ${(holding || []).join(',') || '-'}`}`
   if (recordOnly) return `Run only this Bash command (timeout 600000), copied exactly, once, and return its output fields:
 ${cmd} --done ${done.join(',')} --record-only --wait 0`
   return `You are a lane claimer. Run only this Bash command (timeout 600000), copied exactly:
@@ -808,18 +809,23 @@ async function workerMain() {
   log(`worker ${TRACK}: claiming lanes, ${LANES} at a time`)
   for (;;) {
     if (!finished && !STOPPING && active.size < LANES) {
-      const c = await agentAs('coord', claimPrompt(done, active.size ? 1 : WAIT_CALLS), { label: 'claim', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
+      // Lanes that finish while this call runs land in `done` again; only what it carries is cleared.
+      const sent = done
+      done = []
+      const c = await agentAs('coord', claimPrompt(sent, active.size ? 1 : WAIT_CALLS, false, [...active.keys()]), { label: 'claim', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
       const L0 = c && c.lane && LANE_BY[c.lane]
       if (!c || !(L0 || c.stop || c.done || c.wait)) {
-        // No answer, or one this worker cannot use (an unknown lane): never loop on it.
+        // No answer, or one this worker cannot use (an unknown lane): report the lanes again next
+        // time, and never loop on it. A lane the CLI claimed but the answer lost is offered again.
+        done = sent.concat(done)
         if (++fails > 3) { finished = true; log(`worker ${TRACK}: the claim step failed repeatedly; finishing the lanes under way`) }
       } else {
         fails = 0
-        done = []
         if ((c.skipped || []).length) log(`worker ${TRACK}: skipped (deps did not land): ${c.skipped.join(', ')}`)
         const L = c.lane && LANE_BY[c.lane]
         if (L) {
           const prev = parseLines([c.prev_line || ''])[L.slug]
+          if (prev && c.retried) prev.status = 'active' // a retried lane resumes, whatever it ended with
           const lane = Object.assign({ wave: '-' }, L)
           active.set(L.slug, lifecycle(lane, prev, !!c.retried)
             .catch(e => ({ slug: L.slug, status: 'failed', notes: String(e) }))
@@ -836,7 +842,7 @@ async function workerMain() {
         if (c.stop || c.done) {
           finished = true
           if ((c.waiting_owner || []).length) log(`worker ${TRACK}: waiting for an owner-approved dep: ${c.waiting_owner.join(', ')}`)
-        } else if (c.wait && !active.size) continue
+        } else if (c.wait) continue // claim again: lanes other workers finish free new ones (one call at a time)
       }
     }
     if (!active.size) {

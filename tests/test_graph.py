@@ -178,6 +178,63 @@ class GraphTest(unittest.TestCase):
         self.assertEqual(g["levels"], [["retry-policy", "metrics"], ["retry-client"], ["retry-metrics", "retry-docs"]])
         self.assertIn(["retry-client", "retry-metrics", "touches src/net/client.go ~ src/net/client.go"], g["conflicts"])
 
+    # ---- review fixes ----------------------------------------------------------
+
+    def test_a_retried_dep_that_fails_again_ends_the_run(self):
+        self.plan([lane("b"), lane("c", deps=["b"])])
+        self.set("b", "failed")
+        self.cli("state", "--run", "r", "--lane", "c", "--set", "status=skipped")
+        got = self.claim("w1", "--epoch", "2", "--retry", "b,c")
+        self.assertEqual((got["lane"], got["retried"]), ("b", True))
+        self.assertEqual(got["prev_line"].split("|")[1], "active", "a retried lane resumes as active")
+        self.assertEqual(self.claim("w2", "--epoch", "2", "--retry", "b,c"), {"wait": True}, "c waits for the retried b")
+        r = self.claim("w1", "--epoch", "2", "--retry", "b,c", "--done", "b=failed")
+        self.assertEqual((r["done"], r["skipped"]), (True, ["c"]), "b failed again: c is skipped, the run ends")
+
+    def test_done_is_recorded_even_when_stopping(self):
+        self.plan([lane("a"), lane("b")])
+        self.claim("w1")
+        self.cli("stop", "--run", "r")
+        self.assertEqual(self.claim("w1", "--done", "a=failed"), {"stop": True})
+        self.assertEqual(self.cli("state", "--run", "r", "--lane", "a")["status"], "failed")
+        r = self.claim("w2", "--done", "b=stalled", "--record-only")
+        self.assertEqual((r["recorded"], r["stop"]), (True, True), "every output of a stopping run says so")
+        self.assertEqual(self.cli("state", "--run", "r", "--lane", "b")["status"], "stalled")
+
+    def test_a_lost_claim_is_offered_again(self):
+        self.plan([lane("a"), lane("b"), lane("c")])
+        self.assertEqual(self.claim("w1", "--holding", "-")["lane"], "a")
+        self.assertEqual(self.claim("w1", "--holding", "a")["lane"], "b", "a runs: the next lane")
+        # The answer for b never reached the workflow: it holds only a, so b comes back.
+        got = self.claim("w1", "--holding", "a")
+        self.assertEqual((got["lane"], got["reclaimed"]), ("b", True))
+        self.assertEqual(self.claim("w2", "--holding", "-")["lane"], "c", "other workers never get it")
+
+    def test_release_worker_keeps_done_claims(self):
+        self.plan([lane("a"), lane("b")])
+        self.set("a", "failed")
+        self.assertEqual(self.claim("w1", "--epoch", "2", "--retry", "a")["lane"], "a")
+        self.claim("w1", "--epoch", "2", "--retry", "a", "--done", "a=failed", "--record-only")
+        self.assertEqual(self.cli("release-worker", "--run", "r", "--worker", "w1", "--epoch", "2")["released"], [])
+        self.assertEqual(self.claim("w1", "--epoch", "2", "--retry", "a")["lane"], "b", "a retried lane runs once per epoch")
+
+    def test_a_skipped_lane_recovers_when_its_dep_lands(self):
+        self.plan([lane("a"), lane("b", deps=["a"])])
+        self.set("a", "unresolved")
+        self.assertEqual(self.claim("w1")["skipped"], ["b"])
+        self.set("a", "merged")  # merged by hand
+        got = self.claim("w1", "--epoch", "2")
+        self.assertEqual(got["lane"], "b")
+        self.assertEqual(self.cli("state", "--run", "r", "--lane", "b")["status"], "active")
+
+    def test_lanes_must_be_objects_and_touches_plain_paths(self):
+        p = self.plan(["a", lane("b", touches=["src/*.go", "../x", "/abs"])])
+        errs = self.cli("validate", str(p), check=False)["errors"]
+        self.assertIn("a lane must be an object, not 'a'", errs)
+        self.assertEqual(sum(1 for e in errs if "must be a repo-relative file or directory path" in e), 3)
+        p = self.plan([lane("a", touches=["./src/net/"]), lane("b", touches=["src//net/x.go"])])
+        self.assertEqual(self.cli("graph", str(p))["conflicts"], [["a", "b", "touches src/net ~ src/net/x.go"]])
+
     def test_claim_needs_a_graph_plan(self):
         (self.state / "r" / "plan.json").write_text(json.dumps({"tracks": ["A"], "waves": []}))
         r = subprocess.run([sys.executable, str(SCRIPT), "claim", "--run", "r", "--worker", "w1", "--wait", "0"],

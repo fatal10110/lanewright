@@ -1200,6 +1200,8 @@ def cmd_stop(a):
 def lane_errors(l, mode, gate_names):
     """Checks every lane gets, whatever the plan's shape. Returns (slug or None, errors)."""
     errs = []
+    if not isinstance(l, dict):
+        return None, [f"a lane must be an object, not {l!r}"]
     s = l.get("slug")
     if not isinstance(s, str) or not SLUG_RE.fullmatch(s):
         return None, [f"bad slug {s!r} (lowercase letters, digits, '-')"]
@@ -1214,6 +1216,9 @@ def lane_errors(l, mode, gate_names):
         v = l.get(k, [])
         if not (isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)):
             errs.append(f"{s}: {k} must be a list of strings")
+    for t in l.get("touches", []) if isinstance(l.get("touches", []), list) else []:
+        if isinstance(t, str) and (re.search(r"[*?\[\]{}]", t) or ".." in t.split("/") or t.startswith("/")):
+            errs.append(f"{s}: touches {t!r} must be a repo-relative file or directory path (no globs, .. or leading /)")
     branch = l.get("branch", lane_branch(s))
     if not (isinstance(branch, str) and BRANCH_RE.fullmatch(branch)):
         errs.append(f"{s}: bad branch {branch!r}")
@@ -1363,9 +1368,14 @@ WAITING = {"awaiting_owner", "ready"}
 FINISHED = (TERMINAL_STATUSES - {"stopped"}) | WAITING
 
 
+def norm_path(p):
+    """A repo-relative path in one spelling: no ./ segments, no doubled or edge slashes."""
+    return "/".join(x for x in p.strip().split("/") if x not in ("", "."))
+
+
 def touch_overlap(a, b):
     """Do two path lists overlap (one path equal to, or a directory prefix of, another)?"""
-    norm = lambda p: p.strip().strip("/")
+    norm = norm_path
     for x in map(norm, a):
         for y in map(norm, b):
             if x == y or x.startswith(y + "/") or y.startswith(x + "/") or not x or not y:
@@ -1442,44 +1452,66 @@ def cmd_release_worker(a):
         freed = []
         for slug, st in lane_states(a.run).items():
             c = st.get("claim") or {}
-            if c.get("worker") == a.worker and c.get("epoch") == a.epoch:
+            if c.get("worker") == a.worker and c.get("epoch") == a.epoch and not c.get("done"):
                 update_state(a.run, slug, {"claim": None})
                 freed.append(slug)
     out({"released": freed})
 
 
-def claim_once(a, plan, retry):
-    """One pass over the graph under the claim lock: record finished lanes, skip lanes whose deps
-    can never land, and claim the first lane that is ready. Returns the answer or None (wait)."""
-    lanes = plan_lanes(plan)
-    by = {l["slug"]: l for l in lanes}
+def record_done(a):
+    """Record the lanes a worker finished (--done slug=status,...). Its claim stays, marked done: a
+    lane is worked at most once per epoch."""
     for item in [x for x in (a.done or "").split(",") if x]:
         slug, _, status = item.partition("=")
         check(slug, SLUG_RE, "lane slug")
         if status in TERMINAL_STATUSES | WAITING:
             st = read_json(lane_dir(a.run, slug) / "state.json", {})
-            # The claim stays, marked done: a lane is worked at most once per epoch.
             changes = {"claim": dict(st.get("claim") or {"worker": a.worker, "epoch": a.epoch}, done=True)}
             if st.get("status") not in FINISHED:
                 changes["status"] = status
             update_state(a.run, slug, changes)
-    if a.record_only:
-        return {"recorded": True}
+    a.done = ""
+
+
+def claim_answer(s, prev, retried, **extra):
+    # A retried (or recovered) lane resumes as active, whatever status it ended with before.
+    shown = dict(prev, status="active") if retried and prev else prev
+    return dict({"lane": s, "prev": prev, "prev_line": status_line(s, shown) if shown else "", "retried": retried, "skipped": []}, **extra)
+
+
+def claim_once(a, plan, retry, holding):
+    """One pass over the graph under the claim lock: skip lanes whose deps can never land, and claim
+    the first lane that is ready. Returns the answer, or None to wait."""
+    lanes = plan_lanes(plan)
+    by = {l["slug"]: l for l in lanes}
     states = lane_states(a.run)
     status = lambda s: (states.get(s) or {}).get("status") or ""
     claim = lambda s: (states.get(s) or {}).get("claim") or {}
+    worked = lambda s: claim(s).get("epoch") == a.epoch and bool(claim(s).get("done"))
+    # A dep is dead when it ended without landing and will not run again in this epoch: not retried,
+    # or retried and already worked (it failed again).
+    dead = lambda d: status(d) in DEAD and (d not in retry or worked(d))
     running = [s for s in by if claim(s).get("epoch") == a.epoch and not claim(s).get("done") and status(s) not in FINISHED]
+    # This worker claimed a lane in this epoch that it is not running (the answer was lost on the way
+    # to the workflow): offer it again before anything else.
+    for s in running:
+        if claim(s).get("worker") == a.worker and s not in holding:
+            return claim_answer(s, dict(states.get(s) or {}), bool(claim(s).get("retried")), reclaimed=True)
     pending, waiting_owner, skipped = [], [], []
     for l in lanes:
         s = l["slug"]
         st = status(s)
-        retried = s in retry and claim(s).get("epoch") != a.epoch
-        if (st in FINISHED and not retried) or s in running or (claim(s).get("epoch") == a.epoch and claim(s).get("done")):
-            continue
         ds = l.get("deps", [])
-        dead = [d for d in ds if status(d) in DEAD and d not in retry]
-        if dead:
-            update_state(a.run, s, {"status": "skipped", "notes": "deps did not land: " + ", ".join(dead)})
+        retried = s in retry and claim(s).get("epoch") != a.epoch
+        if s in running or worked(s):
+            continue
+        # A skipped lane runs after all once no dep of it is dead any more (retried, or landed by hand).
+        recovered = st == "skipped" and not retried and not any(dead(d) for d in ds)
+        if st in FINISHED and not retried and not recovered:
+            continue
+        deads = [d for d in ds if dead(d)]
+        if deads:
+            update_state(a.run, s, {"status": "skipped", "notes": "deps did not land: " + ", ".join(deads)})
             states[s] = dict(states.get(s) or {}, status="skipped")  # its own dependents skip in this pass
             skipped.append(s)
             continue
@@ -1489,17 +1521,16 @@ def claim_once(a, plan, retry):
         if not all(status(d) in SATISFIED for d in ds):
             pending.append(s)
             continue
-        blocker = next((r for r in running if conflict(l, by[r])), None)
-        if blocker:
+        if next((r for r in running if conflict(l, by[r])), None):
             pending.append(s)
             continue
         if (run_dir(a.run) / "DRAIN").exists() and not (states.get(s) or {}).get("worktree"):
             pending.append(s)
             continue
         prev = dict(states.get(s) or {})
-        update_state(a.run, s, {"claim": {"worker": a.worker, "epoch": a.epoch, "ts": round(now())},
-                                **({"status": "active"} if retried else {})})
-        return {"lane": s, "prev": prev, "prev_line": status_line(s, prev) if prev else "", "retried": retried, "skipped": skipped}
+        update_state(a.run, s, {"claim": {"worker": a.worker, "epoch": a.epoch, "ts": round(now()), "retried": retried},
+                                **({"status": "active"} if retried or recovered else {})})
+        return claim_answer(s, prev, retried, skipped=skipped)
     if not running and not pending:
         return {"done": True, "skipped": skipped, "waiting_owner": waiting_owner}
     if not running and (run_dir(a.run) / "DRAIN").exists():
@@ -1520,14 +1551,20 @@ def cmd_claim(a):
     if "lanes" not in plan:
         raise SystemExit(f"{run_dir(a.run)}/plan.json is not a dependency-graph plan (it needs lanes)")
     retry = {x for x in (a.retry or "").split(",") if x}
+    holding = {x for x in (a.holding or "").split(",") if x and x != "-"}
+    # Finished lanes are recorded first, whatever happens next (a STOP included).
+    with flock(run_dir(a.run) / ".claim.lock"):
+        record_done(a)
+    if a.record_only:
+        out({"recorded": True})
+        return
     deadline = now() + wait_secs(a.wait)
     while True:
         if stop_requested(a.run):
             out({"stop": True})
             return
         with flock(run_dir(a.run) / ".claim.lock"):
-            res = claim_once(a, plan, retry)
-        a.done = ""  # recorded once
+            res = claim_once(a, plan, retry, holding)
         if res:
             out(res)
             return
@@ -1795,6 +1832,7 @@ def main(argv=None):
     s.add_argument("--done", help="lanes this worker finished since its last claim: slug=status,...")
     s.add_argument("--retry", help="comma-separated slugs to run again although their state says they ended")
     s.add_argument("--record-only", action="store_true", help="only record --done; claim nothing")
+    s.add_argument("--holding", help="lanes this worker is running (comma-separated, or -); its other open claims are offered again")
     s.add_argument("--wait", type=float, default=MAX_WAIT)
 
     s = add("release-worker", cmd_release_worker)
