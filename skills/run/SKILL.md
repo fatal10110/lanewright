@@ -116,7 +116,7 @@ result returns. `epoch` names the launch: a new value for every relaunch of the 
 Optional args: `slots` (2), `lanesPerTrack`, `maxRounds` (8), `reviewCiFixes` (true),
 `waitCalls` (6), `takeCalls` (6), `maxIdleMin` (240: minutes a lane may wait on its mailbox after
 the first push), `maxImplMin` (720: minutes before the first push), `restarts` (2), `maxCheckpoints` (6),
-`brief` (true), `retry` (slugs to run again), `models` and `agentTypes` (override the profile's).
+`brief` (true), `retry` (slugs to run again; a merged lane is never rerun. Drop the list when you relaunch to resume, or its unfinished lanes get another try), `models` and `agentTypes` (override the profile's).
 
 ## Step 4: monitor, stop, resume
 

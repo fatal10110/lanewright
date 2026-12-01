@@ -352,6 +352,9 @@ class LwTest(unittest.TestCase):
         self.git("push", "-q", "origin", "lw/a", cwd=path)
         rv = self.run_cli("worktree", "--run", "r", "--lane", "a", "--review")
         self.assertEqual(Path(rv["worktree"]).name, "review-a")
+        self.assertTrue(rv["setup"]["ok"], "the review worktree is set up too: the reviewer runs checks there")
+        self.assertTrue((Path(rv["worktree"]) / ".setup-ran").exists())
+        self.assertNotIn("setup", self.run_cli("worktree", "--run", "r", "--lane", "a", "--review"))
         self.run_cli("stop", "--run", "r")
         self.assertTrue(self.run_cli("state", "--run", "r", "--lane", "a")["stop"])
         r = subprocess.run([sys.executable, str(SCRIPT), "stopcheck", str(path)], capture_output=True, text=True, env=self.env)
@@ -397,6 +400,18 @@ class LwTest(unittest.TestCase):
         r = self.run_cli("send", "--run", "r", "--lane", "a", "--box", "impl", "--kind", "ci", "--once")
         self.assertEqual(r["seq"], 3, "another kind goes through")
 
+    def test_history_drain_lets_a_retried_lane_receive_its_final(self):
+        send = lambda *x: self.run_cli("send", "--run", "r", "--lane", "a", "--box", "impl", "--kind", "final", *x)
+        send("--data", '{"reason": "unresolved"}')
+        self.run_cli("recv", "--run", "r", "--lane", "a", "--box", "impl")
+        # A plain drain leaves the read final, which --once takes for a duplicate.
+        self.assertEqual(self.run_cli("drain", "--run", "r", "--lane", "a", "--box", "impl", "--kinds", "final")["drained"], 0)
+        self.assertTrue(send("--once", "--data", '{"reason": "failed"}')["skipped"])
+        self.assertEqual(self.run_cli("drain", "--run", "r", "--lane", "a", "--box", "impl", "--kinds", "final", "--history")["drained"], 1)
+        self.assertEqual(send("--once", "--data", '{"reason": "failed"}')["seq"], 2)
+        got = self.run_cli("recv", "--run", "r", "--lane", "a", "--box", "impl")
+        self.assertEqual([m["data"]["reason"] for m in got["messages"]], ["failed"])
+
     def test_resume_clears_stop_and_drain(self):
         self.run_cli("stop", "--run", "r", "--drain")
         self.run_cli("stop", "--run", "r")
@@ -414,20 +429,41 @@ class LwTest(unittest.TestCase):
         self.assertIn("c: depends on itself", errs)
         self.assertTrue(any(e.startswith("dependency cycle: a -> b -> a") or e.startswith("dependency cycle: b -> a -> b") for e in errs), errs)
 
-    def test_worktree_setup_failure_is_recorded_and_rerun(self):
+    def test_worktree_setup_runs_past_one_call_and_reruns_after_failure(self):
         proj = self.make_project()
         (proj / ".lanewright" / "profile.json").write_text(json.dumps({
-            "repo": "acme/widgets", "worktreeSetup": "test -f ../ok || sleep 5; echo done >> setup.log"}))
+            "repo": "acme/widgets", "worktreeSetup": "echo run >> ../runs; echo progress >&2; sleep 1.5; test -f ../ok"}))
         prof = self.run_cli("profile", "--write", cwd=proj)
-        self.env.update(LW_STATE=prof["state"], LW_SETUP_TIMEOUT="0.5")
+        root = Path(prof["worktrees"])
+        self.env.update(LW_STATE=prof["state"], LW_SETUP_TIMEOUT="0.3")
         wt = self.run_cli("worktree", "--run", "r", "--lane", "a")
-        self.assertEqual((wt["setup"]["ok"], wt["setup"]["timeout"]), (False, True))
+        # Output on stderr only, cut off by the wait: reported as still running, no crash.
+        self.assertEqual((wt["setup"]["ok"], wt["setup"]["pending"]), (False, True))
+        self.assertIn("progress", wt["setup"]["tail"])
         st = self.run_cli("state", "--run", "r", "--lane", "a")
-        self.assertEqual((st["stage"], st["setup_ok"]), ("impl", False), "the lane is recorded before the setup runs")
-        (Path(prof["worktrees"]) / "ok").write_text("")
+        self.assertEqual((st["stage"], st["setup_ok"]), ("impl", False), "recorded before the setup ends")
+        self.env["LW_SETUP_TIMEOUT"] = "10"
+        again = self.run_cli("worktree", "--run", "r", "--lane", "a")
+        self.assertEqual((again["setup"]["ok"], "pending" in again["setup"]), (False, False), "waits for the running setup")
+        self.assertEqual((root / "runs").read_text(), "run\n", "and does not start a second one")
+        (root / "ok").write_text("")
         again = self.run_cli("worktree", "--run", "r", "--lane", "a")
         self.assertEqual((again["created"], again["setup"]["ok"]), (False, True), "a failed setup reruns")
+        self.assertEqual((root / "runs").read_text(), "run\nrun\n")
         self.assertNotIn("setup", self.run_cli("worktree", "--run", "r", "--lane", "a"), "a good setup does not")
+
+    def test_worktree_setup_reruns_when_its_call_was_cut_off(self):
+        proj = self.make_project()
+        (proj / ".lanewright" / "profile.json").write_text(json.dumps({"repo": "acme/widgets", "worktreeSetup": "echo run >> ../runs"}))
+        prof = self.run_cli("profile", "--write", cwd=proj)
+        self.env["LW_STATE"] = prof["state"]
+        self.run_cli("worktree", "--run", "r", "--lane", "a")
+        # The agent call died during the setup: the state says not done, nothing runs any more.
+        self.run_cli("state", "--run", "r", "--lane", "a", "--set", "setup_ok=false")
+        (Path(prof["state"]) / "r" / "lanes" / "a" / "setup-impl.rc").unlink()
+        again = self.run_cli("worktree", "--run", "r", "--lane", "a")
+        self.assertTrue(again["setup"]["ok"])
+        self.assertEqual((Path(prof["worktrees"]) / "runs").read_text(), "run\nrun\n")
 
     def test_ci_wait_reads_every_page_and_commit_statuses(self):
         fake = Path(self.tmp.name) / "fakegh"
