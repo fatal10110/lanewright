@@ -121,7 +121,8 @@ directory, Read the file once and pass its text as `script`, then reuse the pers
 result returns. `epoch` names the launch: a new value for every relaunch of the whole run.
 
 Optional args: `slots` (2), `lanesPerTrack`, `maxRounds` (8), `reviewCiFixes` (true),
-`waitCalls` (6), `takeCalls` (6), `maxIdleMin` (240), `restarts` (2), `maxCheckpoints` (6),
+`waitCalls` (6), `takeCalls` (6), `maxIdleMin` (240: minutes a lane may wait on its mailbox after
+the first push), `maxImplMin` (720: minutes before the first push), `restarts` (2), `maxCheckpoints` (6),
 `brief` (true), `retry` (slugs to run again), `models` and `agentTypes` (override the profile's).
 
 ## Step 4: monitor, stop, resume
@@ -131,13 +132,14 @@ Optional args: `slots` (2), `lanesPerTrack`, `maxRounds` (8), `reviewCiFixes` (t
   and the mailboxes.
 - Terminal statuses: `merged`, `ready` (pr-only: clean and gated, PR open), `awaiting_owner`
   (clean; waits for the owner, below), `no_change`, `blocked`, `unresolved` (findings after `maxRounds`;
-  PR stays open), `stalled` (idle `maxIdleMin`), `merge_blocked` (the permission system denied the
+  PR stays open; `retry` resumes it at its last review with a fresh round budget), `stalled` (idle
+  `maxIdleMin`, or no first push within `maxImplMin`), `merge_blocked` (the permission system denied the
   merge: merge by hand, then `lw state --run R --lane S --set status=merged`), `failed`, `skipped`
   (a dep did not merge), `stopped`.
 - Drain: `lw stop --run <run> --drain` (lanes under way finish, no lane starts). Stop:
   `lw stop --run <run>` (every agent wraps up at its next lw call).
-- **Resume** after a restart, stop or usage limit: delete `<state>/<run>/STOP` if present and
-  launch the same Workflows with a **new `epoch`**. Never use `resumeFromRunId`. Finished lanes are
+- **Resume** after a restart, stop, drain or usage limit: `lw resume --run <run>` (clears STOP and
+  DRAIN), then launch the same Workflows with a **new `epoch`**. Never use `resumeFromRunId`. Finished lanes are
   skipped; active lanes get replacement agents that rebuild from the worklog, reviews and PR.
 - A dead merger or helper is relaunched alone with the same `epoch`; its first take re-serves
   what the dead one took. A crashed track is relaunched alone with the same `epoch`.

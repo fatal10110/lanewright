@@ -240,6 +240,16 @@ def cmd_send(a):
     bd = box_dir(a.run, a.lane, a.box)
     data = parse_data(a.data)
     with flock(bd / ".seq.lock"):
+        if a.once:
+            # The box's newest message is already of this kind (e.g. the reviewer sent its own
+            # final): sending another would leave a stale duplicate for a later run to read.
+            last = sorted(bd.glob("[0-9]*.json"))
+            if last and (read_json(last[-1], {}) or {}).get("kind") == a.kind:
+                sets = parse_sets(a.set)
+                if sets:
+                    update_state(a.run, a.lane, sets)
+                out({"skipped": True, "reason": f"the newest message is already a {a.kind}"})
+                return
         seq = read_json(bd / ".seq", 0) + 1
         msg = {"seq": seq, "kind": a.kind, "data": data, "ts": round(now())}
         write_atomic(bd / f"{seq:06d}.json", json.dumps(msg, ensure_ascii=False))
@@ -626,10 +636,19 @@ def lane_branch(slug):
 
 
 def run_setup(path):
-    """Run the profile's worktreeSetup command in a newly created worktree (install deps, seed builds)."""
+    """Run the profile's worktreeSetup command in a lane worktree (install deps, seed builds).
+
+    It stays inside one agent call's budget (LW_SETUP_TIMEOUT, default 480 s); a setup that fails
+    or runs out of time is reported and rerun by the next worktree call.
+    """
     if not Config.worktree_setup:
         return None
-    r = subprocess.run(["bash", "-c", Config.worktree_setup], cwd=path, capture_output=True, text=True, timeout=1800)
+    try:
+        r = subprocess.run(["bash", "-c", Config.worktree_setup], cwd=path, capture_output=True, text=True,
+                           timeout=float(os.environ.get("LW_SETUP_TIMEOUT", "480")))
+    except subprocess.TimeoutExpired as e:
+        tail = ((e.stdout or b"") + (e.stderr or b"")).decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "") + (e.stderr or "")
+        return {"ok": False, "timeout": True, "tail": tail.strip()[-400:]}
     return {"ok": r.returncode == 0, "tail": (r.stdout + r.stderr).strip()[-400:]}
 
 
@@ -703,14 +722,16 @@ def cmd_worktree(a):
     counts = git("-C", path, "rev-list", "--left-right", "--count", f"{base_ref}...HEAD").stdout.split()
     res = {"worktree": str(path), "branch": None if a.review else branch, "head": head, "created": created,
            "dirty_files": dirty, "behind_base": int(counts[0]), "ahead_of_base": int(counts[1])}
-    if created and not a.review and Config.worktree_setup:
-        res["setup"] = run_setup(path)
     if not a.review:
         st = read_json(lane_dir(a.run, slug) / "state.json", {})
         changes = {"worktree": str(path), "branch": branch}
         if not st.get("stage"):
             changes["stage"] = "impl"
         update_state(a.run, slug, changes)
+        # A new worktree, or one whose earlier setup failed or ran out of time, (re)runs the setup.
+        if Config.worktree_setup and (created or st.get("setup_ok") is False):
+            res["setup"] = run_setup(path)
+            update_state(a.run, slug, {"setup_ok": res["setup"]["ok"]})
     out(res)
 
 
@@ -742,7 +763,18 @@ def cmd_pr_state(a):
 
 
 def check_summary(head):
-    runs = gh_api(f"repos/{Config.gh_repo}/commits/{head}/check-runs?per_page=100").get("check_runs", [])
+    runs = []
+    for page in range(1, 11):
+        got = gh_api(f"repos/{Config.gh_repo}/commits/{head}/check-runs?per_page=100&page={page}").get("check_runs", [])
+        runs += got
+        if len(got) < 100:
+            break
+    # Commit statuses (older CI integrations) count as checks too, by context.
+    for st in (gh_api(f"repos/{Config.gh_repo}/commits/{head}/status?per_page=100").get("statuses") or []):
+        state = st.get("state")
+        runs.append({"id": st.get("id") or 0, "name": st.get("context", ""), "details_url": st.get("target_url") or "",
+                     "status": "completed" if state in ("success", "failure", "error") else "in_progress",
+                     "conclusion": state if state != "error" else "failure"})
     latest = {}
     for r in runs:  # a rerun adds a newer run of the same name; keep the newest
         n = r.get("name", "")
@@ -1084,6 +1116,17 @@ def cmd_stopcheck(a):
         sys.exit(3)
 
 
+def cmd_resume(a):
+    """Before relaunching a stopped or drained run: clear its STOP and DRAIN markers."""
+    cleared = []
+    for name in ("STOP", "DRAIN"):
+        f = run_dir(a.run) / name
+        if f.exists():
+            f.unlink()
+            cleared.append(name)
+    out({"resumed": True, "cleared": cleared})
+
+
 def cmd_stop(a):
     if a.drain:
         (run_dir(a.run) / "DRAIN").touch()
@@ -1091,6 +1134,34 @@ def cmd_stop(a):
         return
     (run_dir(a.run) / "STOP").touch()
     out({"stop": True})
+
+
+def find_cycle(deps):
+    """One dependency cycle as a list of slugs (first == last), or None."""
+    color, stack = {}, []
+
+    def visit(n):
+        color[n] = 1
+        stack.append(n)
+        for d in deps.get(n, []):
+            if d not in deps:
+                continue
+            if color.get(d) == 1:
+                return stack[stack.index(d):] + [d]
+            if not color.get(d):
+                c = visit(d)
+                if c:
+                    return c
+        stack.pop()
+        color[n] = 2
+        return None
+
+    for n in deps:
+        if not color.get(n):
+            c = visit(n)
+            if c:
+                return c
+    return None
 
 
 def validate(plan):
@@ -1148,6 +1219,9 @@ def validate(plan):
         for l in w.get("lanes", []):
             s = l.get("slug")
             for d in l.get("deps", []):
+                if d == s:
+                    errs.append(f"{s}: depends on itself")
+                    continue
                 if d not in where:
                     errs.append(f"{s}: unknown dep {d}")
                     continue
@@ -1159,6 +1233,10 @@ def validate(plan):
             for h in l.get("hot", []):
                 if hot_owner.setdefault(h, l.get("track")) != l.get("track"):
                     errs.append(f"wave {wi}: hot group {h} spans tracks {hot_owner[h]} and {l.get('track')}")
+    deps = {l.get("slug"): [d for d in l.get("deps", []) if d != l.get("slug")] for w in waves for l in w.get("lanes", [])}
+    cyc = find_cycle(deps)
+    if cyc:
+        errs.append("dependency cycle: " + " -> ".join(cyc))
     return errs
 
 
@@ -1288,6 +1366,7 @@ def main(argv=None):
     s.add_argument("--kind", required=True)
     s.add_argument("--data", help="JSON object, or - for stdin")
     s.add_argument("--set", action="extend", nargs="+", help="also update lane state: key=value [key=value ...]")
+    s.add_argument("--once", action="store_true", help="send nothing if the box's newest message is already of this kind")
 
     s = add("recv", cmd_recv)
     s.add_argument("--lane", required=True)
@@ -1355,6 +1434,8 @@ def main(argv=None):
 
     s = add("stop", cmd_stop)
     s.add_argument("--drain", action="store_true", help="let lanes under way finish; a lane without a worktree refuses to start")
+
+    add("resume", cmd_resume)
 
     s = add("worktree", cmd_worktree)
     s.add_argument("--lane", required=True)
