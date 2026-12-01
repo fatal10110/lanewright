@@ -610,11 +610,23 @@ def lane_branch(slug):
 
 
 def proc_started(pid):
-    """The start time ps reports for a live (not zombie) process, or None."""
+    """A live process's start time: None if it is gone or a zombie, "" if it runs but its start
+    time cannot be read (no /proc and no ps), so a caller falls back to the group check alone."""
     try:
-        r = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=30)
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        pid = int(pid)
+    except (TypeError, ValueError):
         return None
+    stat = Path(f"/proc/{pid}/stat")
+    if Path("/proc/self/stat").exists():
+        try:
+            fields = stat.read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            return None
+        return None if fields[0] == "Z" else fields[19]  # state, then starttime (clock ticks)
+    try:
+        r = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
     line = r.stdout.strip()
     if r.returncode != 0 or not line or line.startswith("Z"):
         return None
@@ -630,7 +642,7 @@ def pid_alive(pid, started=None):
     except (OSError, ValueError, TypeError):
         return False
     now_started = proc_started(pid)
-    return now_started is not None and (started is None or now_started == started)
+    return now_started is not None and (not started or not now_started or now_started == started)
 
 
 def setup_wait():
