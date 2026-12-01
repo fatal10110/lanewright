@@ -650,11 +650,23 @@ def lane_branch(slug):
 
 
 def proc_started(pid):
-    """The start time ps reports for a live (not zombie) process, or None."""
+    """A live process's start time: None if it is gone or a zombie, "" if it runs but its start
+    time cannot be read (no /proc and no ps), so a caller falls back to the group check alone."""
     try:
-        r = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=30)
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        pid = int(pid)
+    except (TypeError, ValueError):
         return None
+    stat = Path(f"/proc/{pid}/stat")
+    if Path("/proc/self/stat").exists():
+        try:
+            fields = stat.read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            return None
+        return None if fields[0] == "Z" else fields[19]  # state, then starttime (clock ticks)
+    try:
+        r = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
     line = r.stdout.strip()
     if r.returncode != 0 or not line or line.startswith("Z"):
         return None
@@ -670,7 +682,7 @@ def pid_alive(pid, started=None):
     except (OSError, ValueError, TypeError):
         return False
     now_started = proc_started(pid)
-    return now_started is not None and (started is None or now_started == started)
+    return now_started is not None and (not started or not now_started or now_started == started)
 
 
 def setup_wait():
@@ -980,31 +992,56 @@ def gate_threads(a, g):
     return {"state": "pass"} if not open_ else {"state": "fail", "threads": open_}
 
 
+def session_pids(sid):
+    """The pids in session sid, from /proc where it exists; None when it cannot be listed."""
+    if not Path("/proc/self/stat").exists():
+        return None
+    pids = []
+    for st in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = st.read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if fields[3] == str(sid) and fields[0] != "Z":  # field 6 of stat: the session id
+            pids.append(int(st.parent.name))
+    return pids
+
+
 def session_alive(sid):
+    pids = session_pids(sid)
+    if pids is not None:
+        return bool(pids)
     try:
         return subprocess.run(["pgrep", "-s", str(sid)], capture_output=True).returncode == 0
-    except OSError:  # no procps: the leader's group is the best we can see
+    except OSError:
         return pid_alive(sid)
 
 
 def kill_session(sid):
-    """Stop every process of the session a detached gate started (sid is its leader's pid).
-
-    Callers check first that sid is still that gate (pid_alive with its saved start time)."""
+    """Stop every process of the session a detached gate started (sid is its leader's pid): the
+    command under `timeout` runs in a process group of its own, but in the same session."""
     try:
         sid = int(sid)
     except (TypeError, ValueError):
         return
     if sid <= 1:
         return
-    for sig in ("TERM", "KILL"):
-        try:
-            subprocess.run(["pkill", f"-{sig}", "-s", str(sid)], capture_output=True)
-        except OSError:  # no pkill: signal the leader's process group
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        pids = session_pids(sid)
+        if pids is not None:
+            for pid in pids:
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+        else:
             try:
-                os.killpg(sid, getattr(signal, "SIG" + sig))
+                subprocess.run(["pkill", f"-{sig.name[3:]}", "-s", str(sid)], capture_output=True)
             except OSError:
-                pass
+                try:
+                    os.killpg(sid, sig)
+                except OSError:
+                    pass
         for _ in range(50):
             if not session_alive(sid):
                 return
@@ -1012,10 +1049,20 @@ def kill_session(sid):
 
 
 def stop_gate(pid_file):
-    """Stop the check a gate .pid file names, if it still runs, and forget the file."""
+    """Stop what is left of the check a gate .pid file names, and forget the file.
+
+    The session is the check's as long as its leader's pid was not taken by another process: the
+    leader is gone (no one else can lead that session id), a zombie, or still the same process."""
     info = read_json(pid_file, {}) or {}
-    if pid_alive(info.get("pid"), info.get("started")):
-        kill_session(info.get("pid"))
+    pid = info.get("pid")
+    if isinstance(pid, int) and pid > 1:
+        try:
+            os.kill(pid, 0)
+            now_started = proc_started(pid)  # None: a zombie, still the check's
+        except OSError:
+            now_started = None  # gone: what is left in its session is the check's
+        if not (now_started and info.get("started") and now_started != info.get("started")):
+            kill_session(pid)
     pid_file.unlink(missing_ok=True)
 
 
@@ -1035,7 +1082,6 @@ def gate_local(a, g, start=True):
     res_f, log_f, pid_f = d / f"{key}.json", d / f"{key}.log", d / f"{key}.pid"
     res = read_json(res_f, None)
     if res is not None:
-        pid_f.unlink(missing_ok=True)  # finished: nothing to stop later, and its pid may be reused
         if res.get("rc") == 0:
             return {"state": "pass"}
         tail = log_f.read_text(encoding="utf-8", errors="replace").splitlines()[-80:] if log_f.exists() else []

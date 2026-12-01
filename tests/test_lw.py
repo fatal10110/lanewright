@@ -490,6 +490,22 @@ class LwTest(unittest.TestCase):
         self.assertTrue(again["setup"]["ok"], again)
         self.assertEqual((Path(prof["worktrees"]) / "runs").read_text(), "run\nrun\n")
 
+    def test_a_running_setup_is_seen_without_ps(self):
+        fake = Path(self.tmp.name) / "bin"
+        fake.mkdir()
+        for d in os.environ["PATH"].split(os.pathsep):
+            for f in Path(d).glob("*") if Path(d).is_dir() else []:
+                if f.name != "ps" and not (fake / f.name).exists():
+                    (fake / f.name).symlink_to(f)
+        proj = self.make_project()
+        (proj / ".lanewright" / "profile.json").write_text(json.dumps({"repo": "acme/widgets", "worktreeSetup": "echo run >> ../runs; sleep 1.5"}))
+        prof = self.run_cli("profile", "--write", cwd=proj)
+        self.env.update(LW_STATE=prof["state"], LW_SETUP_TIMEOUT="0.3", PATH=str(fake))
+        self.assertTrue(self.run_cli("worktree", "--run", "r", "--lane", "a")["setup"]["pending"])
+        self.env["LW_SETUP_TIMEOUT"] = "10"
+        self.assertTrue(self.run_cli("worktree", "--run", "r", "--lane", "a")["setup"]["ok"])
+        self.assertEqual((Path(prof["worktrees"]) / "runs").read_text(), "run\n", "waited for, not started twice")
+
     def test_profile_refuses_a_bad_setup_wait(self):
         proj = self.make_project()
         for bad in ("8m", 600, 0, True):
