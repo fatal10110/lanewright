@@ -441,6 +441,20 @@ class GateTest(unittest.TestCase):
         self.assertEqual(len(procs_running(b"sleep\x0029\x00", self.tmp.name)), 1, "only the newest head's leftover still runs")
         self.assertIsNotNone(sid)
 
+    def test_a_check_whose_leader_died_is_stopped_before_it_runs_again(self):
+        self.project({"gates": [{"kind": "local", "name": "verify", "run": "echo start >> ../log; sleep 33"}]})
+        self.addCleanup(lambda: [os.kill(p, 9) for p in procs_running(b"sleep\x0033\x00", self.tmp.name)])
+        wt = self.cli("worktree", "--run", "r", "--lane", "a")["worktree"]
+        h = self.commit_in(wt, "f", "x", "head")
+        self.assertEqual(self.cli("gate", "--run", "r", "--lane", "a", "--head", h, "--gates", "verify", "--wait", "0")["state"], "pending")
+        time.sleep(0.5)
+        pid_f = Path(self.prof["state"]) / "r" / "lanes" / "a" / "gates" / f"verify-{h[:12]}.pid"
+        os.kill(json.loads(pid_f.read_text())["pid"], 9)  # only the leader dies, without a result
+        time.sleep(0.3)
+        self.assertEqual(self.cli("gate", "--run", "r", "--lane", "a", "--head", h, "--gates", "verify", "--wait", "0")["state"], "pending")
+        time.sleep(0.5)
+        self.assertEqual(len(procs_running(b"sleep\x0033\x00", self.tmp.name)), 1, "the first copy's command was stopped")
+
     def test_local_gates_of_a_lane_run_one_at_a_time(self):
         self.project({"gates": [{"kind": "local", "name": "unit", "run": "echo built > out.tmp; sleep 1; cat out.tmp"},
                                 {"kind": "local", "name": "unit-e2e", "run": "echo e2e >> ../e2e-runs"}]})
