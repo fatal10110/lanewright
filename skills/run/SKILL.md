@@ -68,8 +68,9 @@ Check the agent types before the first launch: your agent list must show `lanewr
 `lw-impl`, `lw-review`, `lw-merge`, `lw-deliver`, `lw-brief`, `lw-scout` and `lw-runner` (plugin
 installed), or the same without the `lanewright:` prefix. If they are missing, run
 `lw agents --install` (copies them into `<project>/.claude/agents`) and ask the user to start a new
-session, since agent types load at session start. A run with a missing type stops at its first
-agent instead of running that role with every tool. Helpers the profile names by `agentType` must
+session, since agent types load at session start. Each workflow also probes its types before any
+work: a missing one stops the run (`lw stop`) with the install hint instead of running that role
+with every tool; after installing, `lw resume` and relaunch. Helpers the profile names by `agentType` must
 be listed too, and should declare a `tools` list.
 
 ## Step 1: the plan
@@ -154,7 +155,7 @@ directory, Read the file once and pass its text as `script`, then reuse the pers
 result returns. `epoch` names the launch: a new value for every relaunch of the whole run.
 
 Optional args: `slots` (2), `lanesPerTrack`, `maxRounds` (8), `reviewCiFixes` (true),
-`waitCalls` (6), `takeCalls` (6), `maxIdleMin` (240: minutes a lane may wait on its mailbox after
+`waitCalls` (6, at most 30), `takeCalls` (6, at most 30), `maxIdleMin` (240: minutes a lane may wait on its mailbox after
 the first push), `maxImplMin` (720: minutes before the first push), `restarts` (2), `maxCheckpoints` (6),
 `brief` (true), `retry` (slugs to run again; a merged lane is never rerun. Drop the list when you relaunch to resume, or its unfinished lanes get another try), `models` and `agentTypes` (override the profile's).
 

@@ -1856,8 +1856,8 @@ def resolve_profile(file):
         elif h.get("role") is not None and h.get("role") not in HELPER_ROLES:
             errs.append(f"helper {name}: role must be one of {', '.join(HELPER_ROLES)} (or name a project agentType)")
     at = prof.get("agentTypes") or {}
-    if not isinstance(at, dict) or any(r not in AGENT_ROLES or not (t is None or isinstance(t, str) or
-                                                                    (isinstance(t, list) and all(isinstance(x, str) for x in t)))
+    if not isinstance(at, dict) or any(r not in AGENT_ROLES or not (t is None or (isinstance(t, str) and t.strip()) or
+                                                                    (isinstance(t, list) and all(isinstance(x, str) and x.strip() for x in t)))
                                        for r, t in at.items()):
         errs.append(f"agentTypes maps a role ({', '.join(AGENT_ROLES)}) to a type name, a list of them, or [] (the default subagent, every tool)")
     prof.setdefault("integrate", "squash")
@@ -1906,15 +1906,22 @@ def cmd_agents(a):
         return
     root = Path(a.dir) if a.dir else (Config.need_repo() / ".claude" / "agents")
     root.mkdir(parents=True, exist_ok=True)
-    done = {"installed": [], "unchanged": []}
+    done = {"installed": [], "updated": [], "unchanged": [], "kept": []}
     for p in shipped:
         dst = root / p.name
         if dst.exists() and dst.read_text() == p.read_text():
             done["unchanged"].append(p.stem)
             continue
+        if dst.exists() and not a.force:
+            done["kept"].append(p.stem)  # edited in the project (a model, a turn cap): never overwritten unasked
+            continue
+        bucket = "updated" if dst.exists() else "installed"
         write_atomic(dst, p.read_text())
-        done["installed"].append(p.stem)
-    out(dict(done, dir=str(root), note="start a new session (or reload agents) so it lists them"))
+        done[bucket].append(p.stem)
+    note = "start a new session so it lists them"
+    if done["kept"]:
+        note += "; kept differs from the shipped file: pass --force to replace it"
+    out(dict(done, dir=str(root), note=note))
 
 
 def cmd_profile(a):
@@ -2097,6 +2104,7 @@ def main(argv=None):
     s = add("agents", cmd_agents, run=False)
     s.add_argument("--install", action="store_true", help="copy the agent types into the project (default <root>/.claude/agents)")
     s.add_argument("--dir", help="install into this directory instead")
+    s.add_argument("--force", action="store_true", help="replace installed copies that differ from the shipped ones")
 
     s = add("profile", cmd_profile, run=False)
     s.add_argument("--file", default=".lanewright/profile.json", help="the project's profile (default .lanewright/profile.json)")

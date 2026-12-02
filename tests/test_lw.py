@@ -524,9 +524,22 @@ class LwTest(unittest.TestCase):
         self.assertEqual(len(got["installed"]), 8)
         self.assertEqual((dest / "lw-coord.md").read_text(), (SCRIPT.parents[1] / "agents" / "lw-coord.md").read_text())
         self.assertEqual(len(self.run_cli("agents", "--install", "--dir", str(dest))["unchanged"]), 8)
+        # A copy edited in the project (say a higher turn cap) is kept unless --force.
+        (dest / "lw-coord.md").write_text("edited\n")
+        got = self.run_cli("agents", "--install", "--dir", str(dest))
+        self.assertEqual((got["kept"], (dest / "lw-coord.md").read_text()), (["lw-coord"], "edited\n"))
+        self.assertIn("--force", got["note"])
+        self.assertEqual(self.run_cli("agents", "--install", "--dir", str(dest), "--force")["updated"], ["lw-coord"])
 
     def test_profile_checks_helper_roles_and_agent_types(self):
         proj = self.make_project()
+        (proj / ".lanewright" / "profile.json").write_text(json.dumps({
+            "repo": "acme/widgets", "helpers": {"x": {"describe": "d", "role": "impl"}}, "agentTypes": {"coord": 5, "nope": "t"}}))
+        errs = self.run_cli("profile", cwd=proj, check=False)["errors"]
+        self.assertTrue(any(e.startswith("agentTypes maps a role") for e in errs), errs)
+        (proj / ".lanewright" / "profile.json").write_text(json.dumps({"repo": "acme/widgets", "agentTypes": {"impl": ""}}))
+        self.assertTrue(any(e.startswith("agentTypes maps a role") for e in self.run_cli("profile", cwd=proj, check=False)["errors"]),
+                        "an empty name is not a silent opt-in to every tool")
         (proj / ".lanewright" / "profile.json").write_text(json.dumps({
             "repo": "acme/widgets", "helpers": {"x": {"describe": "d", "role": "impl"}}, "agentTypes": {"coord": 5, "nope": "t"}}))
         errs = self.run_cli("profile", cwd=proj, check=False)["errors"]

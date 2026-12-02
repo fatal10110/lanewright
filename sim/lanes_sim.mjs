@@ -117,6 +117,8 @@ function world(cap, scen) {
     const [kind, rest] = label.split(':')
     const slug = (rest || '').split('#')[0]
     if (kind === 'status') return { lines: scen.$status || [] }
+    if (kind === 'probe') return 'OK'
+    if (kind === 'stop') { scen.$runStopped = true; return { lines: [] } }
     if (kind === 'release' || kind === 'finish') { (scen.$coord ||= []).push(kind + ' ' + (prompt.match(/--worker (\S+)|--track (\S+)/) || []).slice(1).join('')); return { lines: [] } }
     if (kind === 'claim') return fakeClaim(prompt)
     if (kind === 'drain') {
@@ -130,6 +132,7 @@ function world(cap, scen) {
     if (kind === 'review') return fakeReviewer(slug, prompt)
     if (kind === 'watch') {
       scen.$watches = (scen.$watches || 0) + 1
+      scen.$watchPrompts = (scen.$watchPrompts || []).concat(prompt)
       if (scen.$stop) return { messages: [], timeout: false, stop: true }
       if (/ drain /.test(prompt)) lane(slug).review = lane(slug).review.filter(m => m.kind !== 'no_change' && m.kind !== 'blocked')
       for (let i = 0; i < 20 && !lane(slug).review.length; i++) await tick()
@@ -190,6 +193,10 @@ function world(cap, scen) {
   async function agent(prompt, opts = {}) {
     models.push([opts.label || '', opts.model || null, opts.effort || null])
     if (Object.entries(opts).some(([, v]) => v === null || v === undefined)) nullOpts.push(opts.label || '')
+    if ((scen.$throwOnce || []).includes(opts.label)) {
+      scen.$throwOnce = scen.$throwOnce.filter(l => l !== opts.label)
+      throw new Error('agent crashed: ' + opts.label)
+    }
     if (opts.agentType && ((scen.$missingTypes && /^(lanewright:)?lw-/.test(opts.agentType)) || (scen.$missing || []).includes(opts.agentType))) {
       refused.push(opts.agentType)
       throw new Error(`agent({agentType}): agent type '${opts.agentType}' not found. Available agents: claude`)
@@ -355,7 +362,9 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.equal(t.review, 'lanewright:lw-review')
   assert.equal(t.watch, 'lanewright:lw-coord')
   const m = await run({ run: 'sim', role: 'merger', plan }, { $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] })
-  assert.deepEqual(m.w.types.map(([l, ty]) => ty), ['lanewright:lw-coord', 'lanewright:lw-merge', 'lanewright:lw-coord', 'lanewright:lw-coord'])
+  assert.deepEqual(m.w.types.filter(([l]) => l.startsWith('probe:')).map(([l, ty]) => l + '=' + ty),
+    ['probe:coord=lanewright:lw-coord', 'probe:merge=lanewright:lw-merge', 'probe:deliver=lanewright:lw-deliver'], 'the merger checks its types first')
+  assert.deepEqual(m.w.types.filter(([l]) => !l.startsWith('probe:')).map(([l, ty]) => ty), ['lanewright:lw-coord', 'lanewright:lw-merge', 'lanewright:lw-coord', 'lanewright:lw-coord'])
 
   await assert.rejects(run({ run: 'sim', role: 'helper', plan: { tracks: ['A'], waves: [] } }, {
     $missingTypes: true, $take: [[{ id: 'x1', type: 'runner', from: 'a/impl' }]],
@@ -786,6 +795,51 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.equal(w.labels.filter(l => l === 'claim').length, 4)
   const coord = w.labels.filter(l => /^(release|finish)/.test(l))
   assert.deepEqual(coord, ['release', 'release:end', 'finish'], 'released before finishing')
+}
+
+// 31. Preflight: a workflow checks every slim type it uses before any work. One missing type stops
+//     the whole run (lw stop) with a message naming what it tried; no lane starts, no broker dies
+//     while lanes wait on it.
+{
+  const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('a', 'A'), lane('b', 'A')] }] }
+  const sc = { $missing: ['lanewright:lw-impl', 'lw-impl'] }
+  const w = world(2, sc)
+  const AF = Object.getPrototypeOf(async function () {}).constructor
+  await assert.rejects(new AF('args', 'agent', 'parallel', 'log', 'phase', SRC)({ run: 'sim', track: 'A', plan: one, profile: PROFILE }, w.agent, w.parallel, () => {}, () => {}),
+    /no agent type for the impl role is installed in this session \(tried lanewright:lw-impl, lw-impl\)/)
+  assert.ok(sc.$runStopped, 'the run is stopped so the other workflows wind down')
+  assert.ok(!w.labels.some(l => /^(brief|impl|review|watch):/.test(l)), 'no lane starts: ' + w.labels.join(' '))
+  // A project type the profile names is the one the message points at.
+  const sc2 = { $missing: ['my-review'] }
+  const w2 = world(2, sc2)
+  await assert.rejects(new AF('args', 'agent', 'parallel', 'log', 'phase', SRC)({ run: 'sim', track: 'A', plan: one, profile: Object.assign({}, PROFILE, { agentTypes: { review: 'my-review' } }) }, w2.agent, w2.parallel, () => {}, () => {}),
+    /tried my-review\)\. Install that project agent/)
+  // The merger checks merge and deliver before it takes a request.
+  const ms = { $missing: ['lanewright:lw-merge', 'lw-merge'], $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  await assert.rejects(run({ run: 'sim', role: 'merger', plan: one }, ms), /merge role/)
+  assert.ok(ms.$runStopped && !(ms.$mergePrompts || []).length)
+  // Without coord nothing can run the stop: the workflow just fails at once.
+  const cs = { $missingTypes: true }
+  await assert.rejects(run({ run: 'sim', track: 'A', plan: one }, cs), /coord role/)
+  assert.ok(!cs.$runStopped)
+}
+
+// 32. An agent that fails mid-run never strands its lane or kills a broker: a crashed implementation
+//     agent is replaced, a crashed merge agent gets the lane a retry answer.
+{
+  const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('a', 'A')] }] }
+  const { res } = await run({ run: 'sim', track: 'A', plan: one, brief: false }, { $throwOnce: ['impl:a'] })
+  assert.equal(res[0].status, 'merged', JSON.stringify(res[0]))
+  const ms = { $throwOnce: ['merge:a'], $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }], [{ id: 'm2', type: 'merge', from: 'a/review' }]] }
+  const m = await run({ run: 'sim', role: 'merger', plan: one }, ms)
+  assert.equal(m.res.handled.length, 2, 'the broker served on after the crash')
+  assert.ok(ms.$delivered.some(d => d.includes('"status":"retry"') && d.includes('merge agent failed')))
+  // Polls per coordination agent stay under lw-coord's turn cap whatever the run args say.
+  const bs = {}
+  await run({ run: 'sim', track: 'A', plan: one, brief: false, waitCalls: 500, takeCalls: 500 }, bs)
+  assert.ok(bs.$watchPrompts[0].includes('at most 30 recv runs'), 'waitCalls is capped at 30')
+  const ts = { $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  await run({ run: 'sim', role: 'merger', plan: one, takeCalls: 500 }, ts)
 }
 
 console.log('lanes_sim: all scenarios passed')
