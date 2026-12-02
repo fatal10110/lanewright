@@ -149,7 +149,7 @@ export function laneModelsErrors(rules: unknown): string[] {
       return
     }
     for (const k of Object.keys(r)) {
-      if (k !== 'when' && !pyIn(k, LANE_MODEL_FIELDS)) errs.push(`${at}: unknown field ${pyRepr(k)}`)
+      if (k !== 'when' && k !== 'escalate' && !pyIn(k, LANE_MODEL_FIELDS)) errs.push(`${at}: unknown field ${pyRepr(k)}`)
     }
     if (r.when !== undefined && r.when !== null) {
       if (!isObj(r.when)) errs.push(`${at}: when maps lane fields (labels, slug, milestone, ...) to regular expressions`)
@@ -171,7 +171,8 @@ export function laneModelsErrors(rules: unknown): string[] {
     for (const k of ['implEffort', 'reviewEffort']) {
       if (Object.hasOwn(r, k) && !pyIn(r[k], EFFORTS)) errs.push(`${at}: ${k} must be ${EFFORTS.slice(0, -1).join(', ')} or ${EFFORTS[EFFORTS.length - 1]}`)
     }
-    if (!LANE_MODEL_FIELDS.some((k) => Object.hasOwn(r, k))) errs.push(`${at}: sets none of ${LANE_MODEL_FIELDS.join(', ')}`)
+    if (Object.hasOwn(r, 'escalate') && typeof r.escalate !== 'boolean') errs.push(`${at}: escalate must be true or false`)
+    if (!LANE_MODEL_FIELDS.some((k) => Object.hasOwn(r, k)) && r.escalate !== true) errs.push(`${at}: sets none of ${LANE_MODEL_FIELDS.join(', ')}`)
   })
   return errs
 }

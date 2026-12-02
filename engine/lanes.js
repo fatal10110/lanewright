@@ -186,18 +186,20 @@ var __lw = (() => {
   }
 
   // src/shared/models.ts
+  var ESCALATE_FROM = ["failed", "stalled"];
   function whenMatches(when, lane) {
     return Object.entries(when || {}).every(([k, re]) => {
       const v = lane[k];
       return v !== void 0 && [].concat(v).some((x) => new RegExp(String(re)).test(String(x)));
     });
   }
-  function resolveLaneModels(lane, rules, models) {
+  function resolveLaneModels(lane, rules, models, retriedFrom) {
     const rule = (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane)) || {};
     const M = models || {};
     const pick = (k, dflt) => lane[k] || rule[k] || dflt || null;
+    const escalated = rule.escalate === true && !lane.implModel && ESCALATE_FROM.includes(retriedFrom || "");
     return {
-      implModel: pick("implModel", M.impl),
+      implModel: escalated ? null : pick("implModel", M.impl),
       implEffort: pick("implEffort", null),
       reviewModel: pick("reviewModel", M.review),
       reviewEffort: pick("reviewEffort", null)
@@ -338,7 +340,7 @@ var __lw = (() => {
     return String(text).replace(/\{\{(\w+)\}\}/g, (m, k) => k in ctx ? String(ctx[k]) : m);
   }
   var matches = whenMatches;
-  var laneModels = (c, L) => resolveLaneModels(L, c.P.laneModels, c.M);
+  var laneModels = (c, L) => resolveLaneModels(L, c.P.laneModels, c.M, L.retriedFrom);
   function laneText(c, L) {
     return (c.T.lanes || []).filter((e) => matches(e.when, L)).map((e) => fill(c, e.text, L)).join("\n");
   }
@@ -1118,6 +1120,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
           return { slug: L.slug, status: "skipped", notes: "deps not merged: " + bad.join(", ") };
         }
         const retryPrev = prev && retrying ? Object.assign({}, prev, { status: "active" }) : prev;
+        if (prev && retrying) L.retriedFrom = prev.status;
         const notStarted = { slug: L.slug, status: "stopped", notes: "run stopping: lane not started" };
         if (ctx.STOPPING) return notStarted;
         return withHot(ctx, L.hot || [], () => laneSem(() => ctx.STOPPING ? notStarted : lifecycle(ctx, L, retryPrev, retrying)));
@@ -1196,8 +1199,11 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
           const L = c.lane && LANE_BY[c.lane];
           if (L) {
             const prev = parseLines([c.prev_line || ""])[L.slug];
-            if (prev && c.retried) prev.status = "active";
             const lane = Object.assign({ wave: "-" }, L);
+            if (prev && c.retried) {
+              lane.retriedFrom = prev.status;
+              prev.status = "active";
+            }
             active.set(L.slug, lifecycle(ctx, lane, prev, !!c.retried, true).catch((e) => ({ slug: L.slug, status: "failed", notes: String(e) })).then((r) => {
               active.delete(L.slug);
               results.push(r);
