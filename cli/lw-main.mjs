@@ -516,6 +516,10 @@ var COMMANDS = [
   ] },
   { name: "ensure-base", help: "create the integration branch if missing" },
   { name: "local-merge", help: "squash a lane branch into the local base", args: [lane, { name: "--head" }, { name: "--message" }] },
+  { name: "landed", help: "record a lane whose PR was merged outside the run, and close its issues off the default branch", args: [
+    lane,
+    { name: "--pr", type: "int", help: "the lane's PR (default: the one in its state)" }
+  ] },
   {
     name: "stopcheck",
     run: false,
@@ -1014,6 +1018,7 @@ async function updateState(ctx, run, lane2, changes, budget) {
   return budget.with(join5(ld, ".state.lock"), () => {
     const st = readJson(file, { lane: lane2 });
     if (!isObj(st)) throw new CliError(`${file}: the lane state must be a JSON object`);
+    if (Object.hasOwn(changes, "status") && !Object.hasOwn(changes, "notes") && changes.status !== st.status) delete st.notes;
     setKeys(st, changes);
     st.updated = nowRounded();
     writeAtomic(file, pyJson(pySortKeys(st), 1));
@@ -2477,6 +2482,11 @@ function ghGraphql(ctx, query, variables) {
   }
   return gh(ctx, args);
 }
+function ghWrite(ctx, method, path, fields) {
+  const args = ["api", "-X", method, path];
+  for (const [k, v] of Object.entries(fields)) args.push("-f", `${k}=${v}`);
+  return gh(ctx, args);
+}
 function ghRepo(ctx) {
   return String(ctx.config.ghRepo);
 }
@@ -2831,9 +2841,70 @@ async function cmdOwnerApprove(a, ctx) {
   out(ctx, { approved: true, id: rid, merger_alive: brokerAlive(ctx, a.run, "merge") });
 }
 
+// src/cli/landed.ts
+import { join as join13 } from "node:path";
+function laneIssues(ctx, run, slug) {
+  const l = planLanes(runPlan(ctx, run)).map(asObj).find((x) => x.slug === slug);
+  const issues = l && Array.isArray(l.issues) ? l.issues : [];
+  return issues.filter((n) => Number.isInteger(n) && n > 0);
+}
+function closeIssues(ctx, repo, issues) {
+  const res = { closed: [], already_closed: [], failed: [] };
+  for (const n of issues) {
+    try {
+      if (asObj(ghApi(ctx, `repos/${repo}/issues/${n}`)).state === "closed") {
+        res.already_closed.push(n);
+        continue;
+      }
+      ghWrite(ctx, "PATCH", `repos/${repo}/issues/${n}`, { state: "closed", state_reason: "completed" });
+      res.closed.push(n);
+    } catch (e) {
+      if (!isGhFailure(e)) throw e;
+      res.failed.push({ issue: n, error: e.message });
+    }
+  }
+  return res;
+}
+async function cmdLanded(a, ctx) {
+  const slug = check(a.lane, SLUG_RE, "lane slug");
+  const repo = ghRepo(ctx);
+  if (!repo) throw new CliError("lw landed: the profile names no repo");
+  const st = asObj(readJson(join13(laneDir(ctx, a.run, slug), "state.json"), {}));
+  const pr = pyTruthy(a.pr) ? Number(a.pr) : Number(st.pr);
+  if (!Number.isInteger(pr) || pr <= 0) throw new CliError(`lw landed: lane ${slug} has no PR in its state; pass --pr`);
+  let p;
+  let defaultBranch;
+  try {
+    p = asObj(ghApi(ctx, `repos/${repo}/pulls/${pr}`));
+    if (!pyTruthy(p.merged)) {
+      out(ctx, { status: "not_merged", lane: slug, pr, state: p.state ?? null, error: `PR #${pr} is ${String(p.state ?? "not merged")}, not merged: nothing recorded` });
+      return 1;
+    }
+    defaultBranch = asObj(ghApi(ctx, `repos/${repo}`)).default_branch;
+  } catch (e) {
+    if (!isGhFailure(e)) throw e;
+    out(ctx, { lane: slug, pr, error: e.message });
+    return 1;
+  }
+  const mergeSha = p.merge_commit_sha ?? null;
+  const base = asObj(p.base).ref ?? null;
+  await updateState(ctx, a.run, slug, { status: "merged", merge_sha: mergeSha, pr, notes: `PR #${pr} merged outside the run (lw landed)` }, new LockBudget());
+  const res = { status: "merged", lane: slug, pr, merge_sha: mergeSha, base, default_branch: defaultBranch ?? null };
+  if (pyTruthy(base) && pyTruthy(defaultBranch) && base === defaultBranch) {
+    res.issues_closed_by_github = true;
+    out(ctx, res);
+    return 0;
+  }
+  const c = closeIssues(ctx, repo, laneIssues(ctx, a.run, slug));
+  Object.assign(res, { issues_closed: c.closed, issues_already_closed: c.already_closed });
+  if (c.failed.length) res.issues_failed = c.failed;
+  out(ctx, res);
+  return c.failed.length ? 1 : 0;
+}
+
 // src/cli/profile.ts
 import { mkdirSync as mkdirSync10, readFileSync as readFileSync8 } from "node:fs";
-import { basename as basename5, dirname as dirname6, isAbsolute as isAbsolute2, join as join13 } from "node:path";
+import { basename as basename5, dirname as dirname6, isAbsolute as isAbsolute2, join as join14 } from "node:path";
 var isObj3 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function readText2(path) {
   try {
@@ -2874,7 +2945,7 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
   if (!fullmatch(REPO_RE, prof.repo)) errs.push("repo must be owner/name of the GitHub repository");
   prof.root = absp(pyTruthy(prof.root) ? prof.root : ".");
   const root = pyStr(prof.root);
-  if (!exists(join13(root, ".git"))) errs.push(`root ${root} is not a git checkout`);
+  if (!exists(join14(root, ".git"))) errs.push(`root ${root} is not a git checkout`);
   prof.worktrees = pyTruthy(absp(prof.worktrees)) ? absp(prof.worktrees) : `${root}-worktrees`;
   prof.state = pyTruthy(absp(prof.state)) ? absp(prof.state) : `${pyStr(prof.worktrees)}/.lanewright`;
   if (pyTruthy(prof.toolsDir)) prof.toolsDir = absp(prof.toolsDir);
@@ -2949,7 +3020,7 @@ async function cmdProfile(a, ctx) {
   if (a.write) {
     const st = prof.state;
     mkdirSync10(st, { recursive: true });
-    writeAtomic(join13(st, "profile.json"), pyJson(prof, 1));
+    writeAtomic(join14(st, "profile.json"), pyJson(prof, 1));
   }
   out(ctx, a.quiet ? { ok: true, state: prof.state, cli: prof.cli } : prof);
   return 0;
@@ -2987,7 +3058,8 @@ var HANDLERS = {
   "head-check": cmdHeadCheck,
   "owner-approve": cmdOwnerApprove,
   "ensure-base": cmdEnsureBase,
-  "local-merge": cmdLocalMerge
+  "local-merge": cmdLocalMerge,
+  landed: cmdLanded
 };
 var needsState = (a) => !NO_STATE_COMMANDS.has(a.cmd) && !(a.cmd === "agents" && (!a.install || pyTruthy(a.dir)));
 async function main(argv, opts) {

@@ -269,6 +269,8 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--head', required: true }] },
   { name: 'ensure-base', help: 'create the integration branch if missing' },
   { name: 'local-merge', help: 'squash a lane branch into the local base', args: [lane, { name: '--head' }, { name: '--message' }] },
+  { name: 'landed', help: "record a lane whose PR was merged outside the run, and close its issues off the default branch", args: [lane,
+    { name: '--pr', type: 'int', help: "the lane's PR (default: the one in its state)" }] },
   { name: 'stopcheck', run: false, help: 'print a STOP banner (exit 3) when a path is in a stopping lane worktree',
     args: [{ name: 'paths', rest: true }] },
   { name: 'pause', run: false, help: 'sleep, keeping a broker marked alive', args: [{ name: '--secs', type: 'float', required: true },

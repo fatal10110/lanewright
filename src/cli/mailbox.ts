@@ -36,13 +36,17 @@ export function boxDir(ctx: Ctx, run: unknown, lane: unknown, box: unknown): str
   return d
 }
 
-/** Merge `changes` into a lane's state.json under its `.state` lock; returns the new state. */
+/** Merge `changes` into a lane's state.json under its `.state` lock; returns the new state. A
+ * change of status without new notes clears the old ones. */
 export async function updateState(ctx: Ctx, run: unknown, lane: unknown, changes: Obj, budget: LockBudget): Promise<Obj> {
   const ld = laneDir(ctx, run, lane)
   const file = join(ld, 'state.json')
   return budget.with(join(ld, '.state.lock'), () => {
     const st = readJson(file, { lane })
     if (!isObj(st)) throw new CliError(`${file}: the lane state must be a JSON object`)
+    // A status change drops the notes of the old status ("deps did not land: ..." on a lane that
+    // runs after all), unless the same update sets new ones.
+    if (Object.hasOwn(changes, 'status') && !Object.hasOwn(changes, 'notes') && changes.status !== st.status) delete st.notes
     setKeys(st, changes)
     st.updated = nowRounded()
     writeAtomic(file, pyJson(pySortKeys(st), 1))

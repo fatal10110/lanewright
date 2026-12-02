@@ -169,8 +169,20 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   (clean; waits for the owner, below), `no_change`, `blocked`, `unresolved` (findings after `maxRounds`;
   PR stays open; `retry` resumes it at its last review with a fresh round budget), `stalled` (idle
   `maxIdleMin`, or no first push within `maxImplMin`), `merge_blocked` (the permission system denied the
-  merge: merge by hand, then `lw state --run R --lane S --set status=merged`), `failed`, `skipped`
-  (a dep did not merge), `stopped`.
+  merge: see "Merges the permission system refuses" below), `failed`, `skipped` (a dep did not
+  merge), `stopped`. A status change clears the lane's old `notes` unless the same update sets new
+  ones.
+- **Merges the permission system refuses.** The merge agent merges with
+  `gh api -X PUT repos/<repo>/pulls/<n>/merge -f merge_method=squash -f sha=<head>`. To let it,
+  allow that call in the project's `.claude/settings.json` before the launch:
+  `"permissions": {"allow": ["Bash(gh api -X PUT repos/<repo>/pulls/*/merge *)"]}`. A lane whose
+  merge was refused anyway ends `merge_blocked`: merge its PR by hand, then run
+  `lw landed --run R --lane S` (`--pr N` when the lane state has no PR). It reads the PR through the
+  REST API and refuses (exit 1, nothing recorded) unless it is merged; then it records
+  `status=merged`, `merge_sha`, `pr` and a note, and closes the lane's plan issues that are still
+  open when the PR merged into a branch other than the repository's default one (an integration
+  base: GitHub closes linked issues only for merges into the default branch). Its dependents run at
+  the next claim (relaunch with a new `epoch` if the run has ended).
 - Drain: `lw stop --run <run> --drain` (lanes under way finish, no lane starts). Stop:
   `lw stop --run <run>` (every agent wraps up at its next lw call).
 - **Resume** after a restart, stop, drain or usage limit: `lw resume --run <run>` (clears STOP and
@@ -194,8 +206,8 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   skipped, and the run ends listing it under `waiting_owner`; once the owner's lane has merged,
   relaunch with a new epoch and the workers pick it up. `retry` reruns the listed lanes once per
   epoch, resumed from their saved state (never a merged one); a lane skipped because of a dep runs
-  again by itself once that dep is retried or lands (also a dep you merged by hand and marked
-  `merged`), and is skipped again if the retried dep fails again. Retrying a lane whose own dep is
+  again by itself once that dep is retried or lands (also a dep you merged by hand and recorded
+  with `lw landed`), and is skipped again if the retried dep fails again. Retrying a lane whose own dep is
   still dead skips it again: retry the dead dep too. Pass the same `workers` list to
   the merger and the helper: they end when every listed worker has finished.
 
