@@ -29,7 +29,7 @@ its saved state.
 | `engine/lanes.js` | the Workflow script: lane lifecycle, tracks, waves, merger and helper brokers |
 | `cli/lw.py` | the mailbox and run-state CLI: lane boxes, request queues, lane claims, barrier, worktrees, gates, PR state, plan validation and graph view, profile resolution |
 | `src/cli/`, `src/shared/` | the Node CLI the Python one is being ported to (`docs/refactor-plan.md`), built to `cli/lw.mjs` (entry point, Node version check) and `cli/lw-main.mjs`; so far `profile`, `validate`, `graph` and `stopcheck` |
-| `agents/lw-*.md` | slim agent types, one per role, each with only the tools it uses |
+| `agents/lw-*.md` | slim agent types, one per role: only the tools it uses, a small model and a turn cap for the mechanical roles; `lw agents --install` copies them into a project |
 | `skills/plan/` | the skill that breaks a big piece of work into a dependency-graph plan |
 | `skills/run/` | the skill that launches, monitors and resumes a run |
 | `docs/profile.md` | the project profile reference |
