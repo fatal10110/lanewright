@@ -34,7 +34,8 @@ jobs:
 
   # node:sqlite BEGIN EXCLUSIVE locks (src/cli/lock.ts) rest on POSIX fcntl locks, whose behavior
   # differs by OS; this job runs the whole check, including tests/cli/lock.test.ts, on macOS. It is a
-  # separate job so the ubuntu check names above stay unchanged.
+  # separate job so the ubuntu check names above stay unchanged. The lock tests are blocking; the
+  # rest of the full check is non-blocking until #63 (macOS failures in non-lock tests) is fixed.
   check-macos:
     runs-on: macos-latest
     strategy:
