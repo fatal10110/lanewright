@@ -63,8 +63,8 @@ function readLines(p: string): string[] {
  * a lane's local gates one at a time, since they share one worktree.
  *
  * The command runs in a detached gate worktree (gate-<lane>) checked out at the head, after the
- * gate's setup (default: the profile's worktreeSetup), under `timeout <timeoutMin>m`. Its result
- * is kept per head, so asking again never reruns a finished check.
+ * gate's setup (default: the profile's worktreeSetup), with a deadline of timeoutMin minutes (see
+ * gateScript). Its result is kept per head, so asking again never reruns a finished check.
  */
 async function gateLocal(a: Args, ctx: Ctx, g: GateSpec, start: boolean): Promise<GateResult> {
   const lane = a.lane as string
@@ -75,6 +75,10 @@ async function gateLocal(a: Args, ctx: Ctx, g: GateSpec, start: boolean): Promis
   const resF = join(d, `${key}.json`)
   const logF = join(d, `${key}.log`)
   const pidF = join(d, `${key}.pid`)
+  // The leader first, then the result: a check writes its result before it ends, so one that ends
+  // between the two reads is seen with its result, never as dead without one (and started again).
+  const info = asObj(readJson(pidF, {}))
+  const running = pidAlive(info.pid, info.started)
   const res = readJson(resF, null)
   if (res !== null) {
     const r = asObj(res)
@@ -87,12 +91,11 @@ async function gateLocal(a: Args, ctx: Ctx, g: GateSpec, start: boolean): Promis
     writeAtomic(f, `# Gate ${pyStr(g.name)} failed at ${head}\n\nCommand: \`${pyStr(g.run)}\` (exit ${rc})\n\n\`\`\`\n${tail.join('\n')}\n\`\`\`\n`)
     return { state: 'fail', rc: r.rc ?? null, file: f }
   }
-  const info = asObj(readJson(pidF, {}))
-  if (pidAlive(info.pid, info.started)) return { state: 'pending', running: g.name }
+  if (running) return { state: 'pending', running: g.name }
   if (!start) return { state: 'pending', queued: g.name }
   // Every local gate of the lane shares the gate worktree, and cmdGate starts them one at a time:
-  // whatever still runs there belongs to an older head. Stop all of it first (its whole session:
-  // `timeout` moves the command into a process group of its own), so two checks never share files.
+  // whatever still runs there belongs to an older head. Stop all of it first (its whole session,
+  // whatever process group a command moved to), so two checks never share files.
   await stopGates(d)
   const go = ctx.config.needRepo()
   const path = join(worktreesRoot(ctx), gateWorktreeName(lane))
@@ -110,13 +113,32 @@ async function gateLocal(a: Args, ctx: Ctx, g: GateSpec, start: boolean): Promis
   // The setup is deliberately not quoted: it is a shell command line of the profile's.
   const rawSetup = Object.hasOwn(g, 'setup') ? g.setup : ctx.config.worktreeSetup
   const setup = pyTruthy(rawSetup) ? String(rawSetup) : 'true'
-  const timeoutMin = Object.hasOwn(g, 'timeoutMin') ? Math.trunc(Number(g.timeoutMin)) : 30
-  const q = shellQuote(resF)
-  const script = `( ${setup} ) && timeout ${timeoutMin}m bash -c ${shellQuote(String(g.run))}; rc=$?; `
-    + `printf '{"rc": %d}' $rc > ${q}.tmp && mv ${q}.tmp ${q}`
-  const proc = spawnDetached(script, { cwd: path, logFile: logF, env: ctx.env })
+  const timeoutMin = Object.hasOwn(g, 'timeoutMin') ? Number(g.timeoutMin) : 30
+  const proc = spawnDetached(gateScript(setup, String(g.run), timeoutMin, resF), { cwd: path, logFile: logF, env: ctx.env })
   writeAtomic(pidF, pyJson({ pid: proc.pid, started: procStarted(proc.pid), head, ts: nowSecs() }))
   return { state: 'pending', started: g.name }
+}
+
+/**
+ * The shell script of a local gate check: the setup, then the command with a deadline, then its
+ * exit code as {"rc": N} in resF (written to a temporary file first, so a reader never sees half).
+ *
+ * The deadline needs no GNU `timeout`: a watchdog subshell sleeps timeoutMin minutes (fractions
+ * allowed, at least 1 s; 0 or less: no deadline; not a number: 30), then writes {"rc": 124}, as
+ * `timeout` exits, and sends SIGTERM to the check's whole process group (the session leader this
+ * script runs as, the command and everything it started there), itself included, so no other
+ * code is written. A command that ends first kills the watchdog, whose trap stops its sleep.
+ */
+export function gateScript(setup: string, run: string, timeoutMin: number, resF: string): string {
+  const q = shellQuote(resF)
+  const result = (rc: string) => `printf '{"rc": %d}' ${rc} > ${q}.tmp && mv ${q}.tmp ${q}`
+  const cmd = `bash -c ${shellQuote(run)}`
+  const secs = Number.isFinite(timeoutMin) ? Math.max(timeoutMin > 0 ? 1 : 0, Math.round(timeoutMin * 60)) : 30 * 60
+  const timed = secs > 0
+    ? `( trap 'kill $s 2>/dev/null; exit 0' TERM; sleep ${secs} & s=$!; wait $s && { ${result('124')}; kill -TERM 0; } ) & w=$!; `
+      + `${cmd}; rc=$?; kill $w 2>/dev/null`
+    : `${cmd}; rc=$?`
+  return `if ( ${setup} ); then ${timed}; else rc=$?; fi; ${result('$rc')}`
 }
 
 async function gateOwner(a: Args, ctx: Ctx): Promise<GateResult> {

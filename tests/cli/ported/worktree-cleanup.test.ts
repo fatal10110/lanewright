@@ -33,7 +33,7 @@ class CleanupCase extends Case {
     writeJson(join(proj, '.lanewright', 'profile.json'), { repo: 'acme/widgets', gates: [{ kind: 'local', name: 'slow', run: 'sleep 31' }] })
     this.prof = this.cli(['profile', '--write'], { cwd: proj })
     this.env.LW_STATE = this.prof.state
-    this.addCleanup(() => killAll(procsRunning('sleep\x0031\x00', this.tmp)))
+    this.addCleanup(() => killAll(procsRunning('sleep 31', this.tmp)))
     return proj
   }
 
@@ -53,14 +53,14 @@ test('one --remove call removes the lane, review and gate worktrees and stops th
   assert.equal(c.cli(['gate', '--run', 'r', '--lane', 'a', '--head', head, '--gates', 'slow', '--wait', '0']).state, 'pending')
   for (const p of [lane, review, gateWt]) assert.ok(existsSync(join(p, '.git')), `${p} exists`)
   await sleep(0.3)
-  assert.equal(procsRunning('sleep\x0031\x00', c.tmp).length, 1, 'the check runs in the gate worktree')
+  assert.equal(procsRunning('sleep 31', c.tmp).length, 1, 'the check runs in the gate worktree')
   assert.equal(c.worktrees(proj).length, 4)
 
   const r = c.cli(['worktree', '--run', 'r', '--lane', 'a', '--remove'])
   assert.equal(r.removed, lane)
   assert.deepEqual(r.worktrees, [lane, review, gateWt])
   for (const p of [lane, review, gateWt]) assert.ok(!existsSync(p), `${p} is gone`)
-  assert.deepEqual(procsRunning('sleep\x0031\x00', c.tmp), [], 'the running check was stopped')
+  assert.deepEqual(procsRunning('sleep 31', c.tmp), [], 'the running check was stopped')
   assert.deepEqual(c.worktrees(proj), [proj], 'git knows only the main checkout')
   assert.equal(c.git(['branch', '--list', 'wf/a'], proj), '', 'the local branch is gone')
   // A second call finds nothing left and still succeeds.

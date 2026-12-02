@@ -558,6 +558,26 @@ test('review worktree is not reset under a running setup', (t) => {
   assert.equal(read(join(prof.worktrees, 'runs')), 'run\nrun\n', 'one setup per worktree')
 })
 
+test('a review setup that ended between two calls is recorded, not run again', (t) => {
+  const c = new LwCase(t)
+  const proj = c.makeProject()
+  c.projectProfile(proj, { repo: 'acme/widgets', worktreeSetup: 'echo run >> ../runs; sleep 1' })
+  const prof = c.cli(['profile', '--write'], { cwd: proj })
+  Object.assign(c.env, { LW_STATE: prof.state, LW_SETUP_TIMEOUT: '10' })
+  const wt = c.cli(['worktree', '--run', 'r', '--lane', 'a'])
+  c.git(['push', '-q', 'origin', 'wf/a'], wt.worktree)
+  c.env.LW_SETUP_TIMEOUT = '0.2'
+  assert.equal(c.cli(['worktree', '--run', 'r', '--lane', 'a', '--review']).setup.pending, true)
+  // A slow runner: the setup ends before the next call looks at it.
+  const rc = join(prof.state, 'r', 'lanes', 'a', 'setup-review.rc')
+  for (let i = 0; i < 100 && !existsSync(rc); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
+  assert.ok(existsSync(rc), 'the setup ended')
+  const done = c.cli(['worktree', '--run', 'r', '--lane', 'a', '--review'])
+  assert.ok(!('setup' in done), JSON.stringify(done))
+  assert.equal(read(join(prof.worktrees, 'runs')), 'run\nrun\n', 'one setup per worktree')
+  assert.equal(c.cli(['state', '--run', 'r', '--lane', 'a']).setup_ok_review, true)
+})
+
 test('a reused setup pid is not taken for the setup', (t) => {
   const c = new LwCase(t)
   const proj = c.makeProject()

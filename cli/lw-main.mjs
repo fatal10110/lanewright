@@ -2160,21 +2160,22 @@ function procStarted(pid) {
     if (f === null) return null;
     return f[0] === "Z" ? null : f[19];
   }
-  const r = procps("ps", ["-o", "stat=,lstart=", "-p", String(p)]);
+  const r = procps("ps", ["-o", "stat=", "-o", "lstart=", "-p", String(p)]);
   if (r === null) return "";
   const line = r.stdout.trim();
   if (r.code !== 0 || !line || line.startsWith("Z")) return null;
   const sp = line.search(/\s/);
   return sp < 0 ? "" : line.slice(sp).trim();
 }
-function getpgid(pid) {
+function readPgid(pid) {
   if (pid <= 0) return null;
   if (hasProc()) {
     const f = statFields(pid);
     return f === null ? null : Number(f[2]);
   }
   const r = procps("ps", ["-o", "pgid=", "-p", String(pid)]);
-  if (r === null || r.code !== 0 || !/^\s*\d+\s*$/.test(r.stdout)) return null;
+  if (r === null) return void 0;
+  if (r.code !== 0 || !/^\s*\d+\s*$/.test(r.stdout)) return null;
   return Number(r.stdout.trim());
 }
 function signalable(pid) {
@@ -2187,7 +2188,9 @@ function signalable(pid) {
 }
 function pidAlive(pid, started) {
   const p = toPid(pid);
-  if (p === null || p <= 0 || getpgid(p) !== p) return false;
+  if (p === null || p <= 0) return false;
+  const g = readPgid(p);
+  if (g === void 0 ? !(signalable(p) && signalable(-p)) : g !== p) return false;
   const now = procStarted(p);
   return now !== null && (!started || !now || now === started);
 }
@@ -2210,9 +2213,8 @@ function sessionPids(sid) {
 function sessionAlive(sid) {
   const pids = sessionPids(sid);
   if (pids !== null) return pids.length > 0;
-  const r = procps("pgrep", ["-s", String(sid)]);
-  if (r !== null) return r.code === 0;
-  return pidAlive(sid);
+  if (procps("pgrep", ["-s", String(sid)])?.code === 0) return true;
+  return signalable(-sid);
 }
 async function killSession(sidIn) {
   const sid = toPid(sidIn);
@@ -2226,7 +2228,8 @@ async function killSession(sidIn) {
         } catch {
         }
       }
-    } else if (procps("pkill", [`-${sig.slice(3)}`, "-s", String(sid)]) === null) {
+    } else {
+      procps("pkill", [`-${sig.slice(3)}`, "-s", String(sid)]);
       try {
         process.kill(-sid, sig);
       } catch {
@@ -2360,7 +2363,7 @@ async function runSetup(ctx, path, run, slug, kind, start) {
   const alive = () => pidAlive(saved.pid, saved.started);
   const running = !exists(rc) && alive();
   if (!running) {
-    if (!start) return null;
+    if (!start) return exists(rc) ? { ok: pyStrip(readText(rc)) === "0", tail: tailOf(log) } : null;
     rmSync3(rc, { force: true });
     proc = spawnDetached('bash -c "$LW_SETUP_CMD"; echo $? > "$LW_SETUP_RC.tmp" && mv "$LW_SETUP_RC.tmp" "$LW_SETUP_RC"', {
       cwd: path,
@@ -2879,6 +2882,8 @@ async function gateLocal(a, ctx, g, start) {
   const resF = join13(d, `${key}.json`);
   const logF = join13(d, `${key}.log`);
   const pidF = join13(d, `${key}.pid`);
+  const info = asObj(readJson(pidF, {}));
+  const running = pidAlive(info.pid, info.started);
   const res = readJson(resF, null);
   if (res !== null) {
     const r = asObj(res);
@@ -2898,8 +2903,7 @@ ${tail.join("\n")}
 `);
     return { state: "fail", rc: r.rc ?? null, file: f };
   }
-  const info = asObj(readJson(pidF, {}));
-  if (pidAlive(info.pid, info.started)) return { state: "pending", running: g.name };
+  if (running) return { state: "pending", running: g.name };
   if (!start) return { state: "pending", queued: g.name };
   await stopGates(d);
   const go = ctx.config.needRepo();
@@ -2917,12 +2921,18 @@ ${tail.join("\n")}
   }
   const rawSetup = Object.hasOwn(g, "setup") ? g.setup : ctx.config.worktreeSetup;
   const setup = pyTruthy(rawSetup) ? String(rawSetup) : "true";
-  const timeoutMin = Object.hasOwn(g, "timeoutMin") ? Math.trunc(Number(g.timeoutMin)) : 30;
-  const q = shellQuote(resF);
-  const script = `( ${setup} ) && timeout ${timeoutMin}m bash -c ${shellQuote(String(g.run))}; rc=$?; printf '{"rc": %d}' $rc > ${q}.tmp && mv ${q}.tmp ${q}`;
-  const proc = spawnDetached(script, { cwd: path, logFile: logF, env: ctx.env });
+  const timeoutMin = Object.hasOwn(g, "timeoutMin") ? Number(g.timeoutMin) : 30;
+  const proc = spawnDetached(gateScript(setup, String(g.run), timeoutMin, resF), { cwd: path, logFile: logF, env: ctx.env });
   writeAtomic(pidF, pyJson({ pid: proc.pid, started: procStarted(proc.pid), head, ts: nowSecs() }));
   return { state: "pending", started: g.name };
+}
+function gateScript(setup, run, timeoutMin, resF) {
+  const q = shellQuote(resF);
+  const result = (rc) => `printf '{"rc": %d}' ${rc} > ${q}.tmp && mv ${q}.tmp ${q}`;
+  const cmd = `bash -c ${shellQuote(run)}`;
+  const secs = Number.isFinite(timeoutMin) ? Math.max(timeoutMin > 0 ? 1 : 0, Math.round(timeoutMin * 60)) : 30 * 60;
+  const timed = secs > 0 ? `( trap 'kill $s 2>/dev/null; exit 0' TERM; sleep ${secs} & s=$!; wait $s && { ${result("124")}; kill -TERM 0; } ) & w=$!; ${cmd}; rc=$?; kill $w 2>/dev/null` : `${cmd}; rc=$?`;
+  return `if ( ${setup} ); then ${timed}; else rc=$?; fi; ${result("$rc")}`;
 }
 async function gateOwner(a, ctx) {
   const raw = readJson(join13(laneDir(ctx, a.run, a.lane), "owner-approval.json"), null);

@@ -1,7 +1,9 @@
 // Processes the CLI starts and watches (the old Python CLI: proc_started, pid_alive, session_pids, kill_session):
 // the detached worktree setup and local gate checks, each the leader of a session of its own, and
 // the shell quoting of the commands they run. /proc is read where it exists; ps, pgrep and pkill
-// are the fallbacks (each with a 30 s timeout), so a system without procps still works on Linux.
+// are the fallbacks (each with a 30 s timeout), and kill(2) on the leader's process group the
+// last one, so a system without procps still works, on Linux and on macOS (no /proc, and a pgrep
+// and pkill without -s).
 import { spawn, spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { closeSync, openSync, readdirSync, readFileSync } from 'node:fs'
@@ -51,7 +53,8 @@ export function procStarted(pid: unknown): string | null {
     if (f === null) return null
     return f[0] === 'Z' ? null : f[19] // state, then starttime (clock ticks)
   }
-  const r = procps('ps', ['-o', 'stat=,lstart=', '-p', String(p)])
+  // One -o per column: BSD ps (macOS) reads everything after '=' as the header, commas included.
+  const r = procps('ps', ['-o', 'stat=', '-o', 'lstart=', '-p', String(p)])
   if (r === null) return ''
   const line = r.stdout.trim()
   if (r.code !== 0 || !line || line.startsWith('Z')) return null
@@ -59,16 +62,22 @@ export function procStarted(pid: unknown): string | null {
   return sp < 0 ? '' : line.slice(sp).trim()
 }
 
-/** os.getpgid(): field 5 of /proc/<pid>/stat, else `ps -o pgid=`; null when the process is gone. */
-export function getpgid(pid: number): number | null {
+/** A process's group: null when it is gone, undefined when it cannot be read (no /proc, no ps). */
+function readPgid(pid: number): number | null | undefined {
   if (pid <= 0) return null
   if (hasProc()) {
     const f = statFields(pid)
     return f === null ? null : Number(f[2])
   }
   const r = procps('ps', ['-o', 'pgid=', '-p', String(pid)])
-  if (r === null || r.code !== 0 || !/^\s*\d+\s*$/.test(r.stdout)) return null
+  if (r === null) return undefined
+  if (r.code !== 0 || !/^\s*\d+\s*$/.test(r.stdout)) return null
   return Number(r.stdout.trim())
+}
+
+/** os.getpgid(): field 5 of /proc/<pid>/stat, else `ps -o pgid=`; null when the process is gone or neither can be read. */
+export function getpgid(pid: number): number | null {
+  return readPgid(pid) ?? null
 }
 
 /** kill(pid, 0): the process exists (EPERM: it exists but belongs to someone else). */
@@ -87,7 +96,11 @@ export function signalable(pid: number): boolean {
  */
 export function pidAlive(pid: unknown, started?: unknown): boolean {
   const p = toPid(pid)
-  if (p === null || p <= 0 || getpgid(p) !== p) return false
+  if (p === null || p <= 0) return false
+  const g = readPgid(p)
+  // Unreadable group (no /proc, no ps): a live group numbered p stands in, since a pid is not
+  // reused while a process group of that number exists.
+  if (g === undefined ? !(signalable(p) && signalable(-p)) : g !== p) return false
   const now = procStarted(p)
   return now !== null && (!started || !now || now === started)
 }
@@ -110,17 +123,21 @@ export function sessionPids(sid: number): number[] | null {
   return pids.sort((x, y) => x - y)
 }
 
+/**
+ * Something of session sid still runs. No /proc: `pgrep -s`, where it finds the session, else the
+ * leader's process group (macOS's pgrep has no -s and finds nothing).
+ */
 export function sessionAlive(sid: number): boolean {
   const pids = sessionPids(sid)
   if (pids !== null) return pids.length > 0
-  const r = procps('pgrep', ['-s', String(sid)])
-  if (r !== null) return r.code === 0
-  return pidAlive(sid)
+  if (procps('pgrep', ['-s', String(sid)])?.code === 0) return true
+  return signalable(-sid)
 }
 
 /**
- * Stop every process of the session a detached gate started (sid is its leader's pid): the
- * command under `timeout` runs in a process group of its own, but in the same session.
+ * Stop every process of the session a detached gate or setup started (sid is its leader's pid),
+ * whatever process group a command moved itself to inside it. No /proc: `pkill -s` (where it
+ * works) and a signal to the leader's process group, which the gate and setup commands share.
  */
 export async function killSession(sidIn: unknown): Promise<void> {
   const sid = toPid(sidIn)
@@ -135,7 +152,8 @@ export async function killSession(sidIn: unknown): Promise<void> {
           // gone already
         }
       }
-    } else if (procps('pkill', [`-${sig.slice(3)}`, '-s', String(sid)]) === null) {
+    } else {
+      procps('pkill', [`-${sig.slice(3)}`, '-s', String(sid)])
       try {
         process.kill(-sid, sig)
       } catch {

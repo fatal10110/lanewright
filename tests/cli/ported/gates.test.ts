@@ -367,7 +367,7 @@ test("local gate stops an older head's check and reruns on request", async (t) =
   await sleep(0.3)
   assert.ok(!alive(pidA), "the older head's check was stopped")
   await sleep(2.5)
-  assert.ok(!existsSync(join(c.prof.worktrees, 'old-finished')), 'the command under timeout (its own process group) was stopped too')
+  assert.ok(!existsSync(join(c.prof.worktrees, 'old-finished')), 'the command (a child of the check, in its session) was stopped too')
   writeFileSync(join(c.prof.worktrees, 'gate-a', 'ok'), '')
   assert.equal(c.gate('--head', hb, '--gates', 'verify', '--wait', '0').state, 'fail', 'a finished result is kept')
   // --rerun forgets the result (the check runs again; the worktree reset drops the ok file).
@@ -410,7 +410,7 @@ test('local gate works without procps', async (t) => {
   const c = new GateCase(t)
   c.env.PATH = c.pathWithout(['pkill', 'pgrep', 'ps'])
   c.project({ gates: [{ kind: 'local', name: 'verify', run: 'echo start >> ../log; if test -f slow; then sleep 31; fi; true' }] })
-  c.reap('sleep\x0031\x00')
+  c.reap('sleep 31')
   const wt = c.cli(['worktree', '--run', 'r', '--lane', 'a']).worktree
   const ha = c.commitIn(wt, 'slow', '', 'slow head')
   for (let i = 0; i < 2; i++) {
@@ -424,13 +424,47 @@ test('local gate works without procps', async (t) => {
   const hb = c.git(['rev-parse', 'HEAD'], wt)
   const r = c.gate('--head', hb, '--gates', 'verify', '--wait', '10')
   assert.equal(r.state, 'pass', 'one JSON answer, no traceback')
-  assert.deepEqual(procsRunning('sleep\x0031\x00', c.tmp), [], "the slow head's command, under timeout, was stopped")
+  assert.deepEqual(procsRunning('sleep 31', c.tmp), [], "the slow head's command was stopped")
+})
+
+test('a local gate past its deadline fails with 124 and its processes are stopped', async (t) => {
+  const c = new GateCase(t)
+  // 0.02 minutes: a deadline of 1 s, kept by the check itself (no GNU `timeout`).
+  c.project({ gates: [{ kind: 'local', name: 'verify', run: '(sleep 35; echo late >> ../late) & sleep 36', timeoutMin: 0.02 }] })
+  c.reap('sleep 35')
+  c.reap('sleep 36')
+  const wt = c.cli(['worktree', '--run', 'r', '--lane', 'a']).worktree
+  const h = c.commitIn(wt, 'f', 'x', 'head')
+  const r = c.gate('--head', h, '--gates', 'verify', '--wait', '15')
+  assert.equal(r.state, 'fail', JSON.stringify(r))
+  assert.equal(r.result.rc, 124, 'the exit code GNU `timeout` gives')
+  // The watchdog signals the group right after it writes the result: give a loaded runner time.
+  let left: number[][] = []
+  for (let i = 0; i < 25; i++) {
+    await sleep(0.2)
+    left = [procsRunning('sleep 35', c.tmp), procsRunning('sleep 36', c.tmp)]
+    if (left.every((x) => x.length === 0)) break
+  }
+  assert.deepEqual(left, [[], []], "the check's whole process group was stopped")
+  assert.ok(read(r.result.file).includes('(exit 124)'), read(r.result.file))
+})
+
+test('a local gate that ends before its deadline keeps its exit code', async (t) => {
+  const c = new GateCase(t)
+  c.project({ gates: [{ kind: 'local', name: 'verify', run: 'exit 3', timeoutMin: 0.02 }] })
+  const wt = c.cli(['worktree', '--run', 'r', '--lane', 'a']).worktree
+  const h2 = c.commitIn(wt, 'f', 'y', 'head')
+  const r2 = c.gate('--head', h2, '--gates', 'verify', '--wait', '15')
+  assert.equal(r2.result.rc, 3, JSON.stringify(r2))
+  await sleep(1.5)
+  assert.equal(readJson(join(c.gatesDir, `verify-${h2.slice(0, 12)}.json`)).rc, 3, 'the watchdog wrote no 124 later')
+  assert.deepEqual(procsRunning('sleep 1', c.tmp), [], 'the watchdog sleep was stopped')
 })
 
 test("a finished check's background leftovers are stopped", (t) => {
   const c = new GateCase(t)
   c.project({ gates: [{ kind: 'local', name: 'verify', run: '(sleep 29; echo late >> ../late) & true' }] })
-  c.reap('sleep\x0029\x00')
+  c.reap('sleep 29')
   const wt = c.cli(['worktree', '--run', 'r', '--lane', 'a']).worktree
   const ha = c.commitIn(wt, 'f', '1', 'first')
   assert.equal(c.gate('--head', ha, '--gates', 'verify', '--wait', '10').state, 'pass')
@@ -439,14 +473,14 @@ test("a finished check's background leftovers are stopped", (t) => {
   const sid = readJson(join(c.gatesDir, `verify-${hb.slice(0, 12)}.pid`)).pid
   c.gate('--head', c.commitIn(wt, 'f', '3', 'third'), '--gates', 'verify', '--wait', '10')
   // The first two heads' background sleeps were stopped when the next head started.
-  assert.equal(procsRunning('sleep\x0029\x00', c.tmp).length, 1, "only the newest head's leftover still runs")
+  assert.equal(procsRunning('sleep 29', c.tmp).length, 1, "only the newest head's leftover still runs")
   assert.notEqual(sid ?? null, null)
 })
 
 test('a check whose leader died is stopped before it runs again', async (t) => {
   const c = new GateCase(t)
   c.project({ gates: [{ kind: 'local', name: 'verify', run: 'echo start >> ../log; sleep 33' }] })
-  c.reap('sleep\x0033\x00')
+  c.reap('sleep 33')
   const wt = c.cli(['worktree', '--run', 'r', '--lane', 'a']).worktree
   const h = c.commitIn(wt, 'f', 'x', 'head')
   assert.equal(c.gate('--head', h, '--gates', 'verify', '--wait', '0').state, 'pending')
@@ -456,7 +490,7 @@ test('a check whose leader died is stopped before it runs again', async (t) => {
   await sleep(0.3)
   assert.equal(c.gate('--head', h, '--gates', 'verify', '--wait', '0').state, 'pending')
   await sleep(0.5)
-  assert.equal(procsRunning('sleep\x0033\x00', c.tmp).length, 1, "the first copy's command was stopped")
+  assert.equal(procsRunning('sleep 33', c.tmp).length, 1, "the first copy's command was stopped")
 })
 
 test('local gates of a lane run one at a time', (t) => {
