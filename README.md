@@ -26,7 +26,7 @@ its saved state.
 
 | Path | What it is |
 | --- | --- |
-| `engine/lanes.js` | the Workflow script: lane lifecycle, tracks, waves, merger and helper brokers, built from `src/engine/` (context, agents, prompts, lifecycle, roles, brokers) |
+| `engine/lanes.js` | the Workflow script: lane lifecycle, tracks, waves, merger and helper brokers, built from `src/engine/` (the run context and runtime passed in, `lw` command builders, agents, prompts, lifecycle, roles, brokers) and `src/shared/` (statuses, names, the prompt markers in `protocol.ts`) |
 | `cli/lw.mjs`, `cli/lw-main.mjs` | the mailbox and run-state CLI (lane boxes, request queues, lane claims, barrier, worktrees, gates, PR state, plan validation and graph view, profile resolution), built from `src/cli/` and `src/shared/`; `lw.mjs` is the entry point with the Node version check |
 | `cli/lw.py` | a forwarder that runs `node cli/lw.mjs` with the same arguments, so sessions, profiles and `stopTools` from before 0.2.0 still work (kept for one release) |
 | `agents/lw-*.md` | slim agent types, one per role: only the tools it uses, a small model and a turn cap for the mechanical roles; `lw agents --install` copies them into a project |
@@ -35,8 +35,8 @@ its saved state.
 | `docs/profile.md` | the project profile reference |
 | `examples/` | example plans (dependency graph, waves), the acis_golang profile, and a gated profile (local verify, threads, owner approval) |
 | `sim/lanes_sim.mjs` | offline simulation of the engine with fake agents |
-| `scripts/` | the build (`build.mjs`), the type-check, the Workflow sandbox check (`check-engine.mjs`), `npm run check` (`check.mjs`), and `capture-golden.mjs`, which records the engine's prompts per simulation scenario into `tests/golden/` (`--check` compares) |
-| `tests/` | CLI tests: mailbox and brokers (`test_lw.py`), gates and integration modes (`test_gates.py`), graph plans and claims (`test_graph.py`), run adoption and the rollback check (`test_adoption.py`), a long GraphQL refusal (`test_threads_refusal.py`); the forwarder (`test_forwarder.py`); `_cli.py` runs the CLI under test (`LW_CLI`); `reference/lw_py.py` is the Python implementation, kept for the tests only; `cli/*.test.ts` unit-test the Node CLI, and `cli/engine-golden.test.ts` checks the engine's prompts against `golden/`; `cli/ported/*.test.ts` are the TypeScript ports of every Python test (same scenarios and assertions; `cli/ported/helpers.ts` runs the CLI under test and writes the fake `gh`) |
+| `scripts/` | the build (`build.mjs`), the type-check, the Workflow sandbox check (`check-engine.mjs`), `npm run check` (`check.mjs`), and `capture-golden.mjs`, which writes every engine prompt function's output for fixed inputs into `tests/golden/` (`--check` compares) |
+| `tests/` | CLI tests: mailbox and brokers (`test_lw.py`), gates and integration modes (`test_gates.py`), graph plans and claims (`test_graph.py`), run adoption and the rollback check (`test_adoption.py`), a long GraphQL refusal (`test_threads_refusal.py`); the forwarder (`test_forwarder.py`); `_cli.py` runs the CLI under test (`LW_CLI`); `reference/lw_py.py` is the Python implementation, kept for the tests only; `cli/*.test.ts` unit-test the Node CLI, `cli/engine-golden.test.ts` checks the engine's prompts against `golden/`, `cli/engine-lw.test.ts` parses every command builder's output with the CLI's argument table, `cli/engine-protocol.test.ts` checks the sim's prompt markers, and `cli/engine-context.test.ts` the run context; `cli/ported/*.test.ts` are the TypeScript ports of every Python test (same scenarios and assertions; `cli/ported/helpers.ts` runs the CLI under test and writes the fake `gh`) |
 
 ## Using it in a project
 

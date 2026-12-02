@@ -1,16 +1,26 @@
-// The engine sends the golden prompts: scripts/capture-golden.mjs runs the simulation against the
-// built engine/lanes.js and compares each scenario's normalized prompt set with tests/golden/.
-// Five captures in a row, so timing left in the simulation shows up as a failure here.
+// The engine's prompts match the golden files: tests/cli/golden-prompts.ts calls every prompt
+// function with fixed inputs (three run shapes) and tests/golden/ holds what they returned. A
+// deliberate prompt change rewrites them with `node scripts/capture-golden.mjs`, in the same PR.
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { readFileSync, readdirSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { goldenFiles } from './golden-prompts.ts'
 
-const ROOT = fileURLToPath(new URL('../..', import.meta.url))
-const RUNS = 5
+const GOLDEN = fileURLToPath(new URL('../golden/', import.meta.url))
+const HINT = 'If a prompt changed on purpose, run node scripts/capture-golden.mjs and commit tests/golden/.'
 
-test(`the engine sends the golden prompts in every sim scenario, ${RUNS} captures in a row`, () => {
-  const r = spawnSync(process.execPath, ['scripts/capture-golden.mjs', '--check', '--runs', String(RUNS)], { cwd: ROOT, encoding: 'utf8' })
-  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}\nIf a prompt changed on purpose, rerun node scripts/capture-golden.mjs and commit tests/golden/.`)
-  assert.equal(r.stdout.match(/scenarios match/g)?.length, RUNS, r.stdout)
+test('tests/golden/ holds exactly the golden files of the prompt shapes', () => {
+  const onDisk = readdirSync(GOLDEN).filter((f) => f.endsWith('.txt')).sort()
+  assert.deepEqual(onDisk, Object.keys(goldenFiles()).sort(), HINT)
+})
+
+for (const [name, text] of Object.entries(goldenFiles())) {
+  test(`the engine's prompts match tests/golden/${name}`, () => {
+    assert.equal(text, readFileSync(GOLDEN + name, 'utf8'), HINT)
+  })
+}
+
+test('the prompts are deterministic: a second rendering is identical', () => {
+  assert.deepEqual(goldenFiles(), goldenFiles())
 })

@@ -1,14 +1,15 @@
 // Roles: the track (waves) and the worker (dependency graph).
 import { CLAIM_SCHEMA, LINES_SCHEMA, agentAs } from './agents.ts'
-import { DONE_BEFORE, LANES, LANE_BY, M, PLAN, RETRY, SATISFIED, STOPPING, TRACK, WAIT_CALLS, setStopping } from './context.ts'
+import { DONE_BEFORE, SATISFIED } from '../shared/status.ts'
+import type { RunContext } from './context.ts'
 import { lifecycle, parseLines } from './lifecycle.ts'
 import { barrierPrompt, claimPrompt, statusPrompt, workerFinishPrompt, workerStartPrompt } from './prompts/coord.ts'
-import { log, parallel, phase } from './runtime.ts'
 import { sem, withHot } from './sync.ts'
 
-export async function trackMain() {
+export async function trackMain(ctx: RunContext) {
+  const { LANES, M, PLAN, RETRY, TRACK, rt: { log, parallel, phase } } = ctx
   phase('Coordinate')
-  const st0 = await agentAs('coord', statusPrompt(), { label: 'status', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  const st0 = await agentAs(ctx, 'coord', statusPrompt(ctx), { label: 'status', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
   let STATE = parseLines(st0 && st0.lines)
   const laneSem = sem(LANES)
   const results = []
@@ -27,7 +28,7 @@ export async function trackMain() {
       const sameSt = await Promise.all(same.map((d: any) => settled[d].p))
       const bad = (L.deps || []).filter((d: any) => {
         const s = settled[d] ? sameSt[same.indexOf(d)] : (STATE[d] && STATE[d].status)
-        return !SATISFIED.includes(s)
+        return !SATISFIED.has(s)
       })
       if (bad.length) {
         log(`${L.slug}: skipped, deps not merged: ${bad.join(', ')}`)
@@ -35,13 +36,13 @@ export async function trackMain() {
       }
       const retryPrev = prev && retrying ? Object.assign({}, prev, { status: 'active' }) : prev
       const notStarted = { slug: L.slug, status: 'stopped', notes: 'run stopping: lane not started' }
-      if (STOPPING) return notStarted
-      return withHot(L.hot || [], () => laneSem(() => STOPPING ? notStarted : lifecycle(L, retryPrev, retrying)))
+      if (ctx.STOPPING) return notStarted
+      return withHot(ctx, L.hot || [], () => laneSem(() => ctx.STOPPING ? notStarted : lifecycle(ctx, L, retryPrev, retrying)))
     }
     const rs = await parallel(mine.map((L: any) => async () => {
       let r
       try { r = await runOne(L) } catch (e) { r = { slug: L.slug, status: 'failed', notes: String(e) } }
-      if (r.status === 'stopped') setStopping(true)
+      if (r.status === 'stopped') ctx.STOPPING = true
       settled[L.slug].res(r.status)
       STATE[L.slug] = Object.assign({}, STATE[L.slug], { status: r.status, pr: r.pr })
       return r
@@ -50,7 +51,7 @@ export async function trackMain() {
     log(`track ${TRACK}: wave ${wi + 1} done (${rs.filter(r => r && r.status === 'merged').length}/${mine.length} merged); waiting for the other tracks`)
     let b: any = null
     for (let tries = 0; tries < 20; tries++) {
-      b = await agentAs('coord', barrierPrompt(wi, wi === waves.length - 1), { label: `barrier:w${wi + 1}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+      b = await agentAs(ctx, 'coord', barrierPrompt(ctx, wi, wi === waves.length - 1), { label: `barrier:w${wi + 1}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
       if (b && (b.passed || b.stop)) break
     }
     if (!b || b.stop || !b.passed) { log(`track ${TRACK}: stopping after wave ${wi + 1} (${b && b.stop ? 'STOP' : 'barrier did not pass'})`); break }
@@ -66,9 +67,10 @@ export async function trackMain() {
 // decides what is ready (deps merged, no hot or touches conflict with a running lane) across all
 // workers; the lane itself runs the same lifecycle as in a track.
 // ---------------------------------------------------------------------------
-export async function workerMain() {
+export async function workerMain(ctx: RunContext) {
+  const { LANES, LANE_BY, M, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx
   phase('Coordinate')
-  await agentAs('coord', workerStartPrompt(), { label: 'release', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  await agentAs(ctx, 'coord', workerStartPrompt(ctx), { label: 'release', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
   const active = new Map()
   const results: any = []
   let done: any = [] // slug=status of lanes finished since the last claim
@@ -77,11 +79,11 @@ export async function workerMain() {
   let fails = 0
   log(`worker ${TRACK}: claiming lanes, ${LANES} at a time`)
   for (;;) {
-    if (!finished && !STOPPING && active.size < LANES) {
+    if (!finished && !ctx.STOPPING && active.size < LANES) {
       // Lanes that finish while this call runs land in `done` again; only what it carries is cleared.
       const sent: any = done
       done = []
-      const c = await agentAs('coord', claimPrompt(sent, active.size ? 1 : WAIT_CALLS, false, [...active.keys()]), { label: 'claim', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
+      const c = await agentAs(ctx, 'coord', claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, false, [...active.keys()]), { label: 'claim', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
       const L0 = c && c.lane && LANE_BY[c.lane]
       if (!c || !(L0 || c.stop || c.done || c.wait)) {
         // No answer, or one this worker cannot use (an unknown lane): report the lanes again next
@@ -96,18 +98,18 @@ export async function workerMain() {
           const prev = parseLines([c.prev_line || ''])[L.slug]
           if (prev && c.retried) prev.status = 'active' // a retried lane resumes, whatever it ended with
           const lane = Object.assign({ wave: '-' }, L)
-          active.set(L.slug, lifecycle(lane, prev, !!c.retried)
+          active.set(L.slug, lifecycle(ctx, lane, prev, !!c.retried)
             .catch(e => ({ slug: L.slug, status: 'failed', notes: String(e) }))
             .then(r => {
               active.delete(L.slug)
               results.push(r)
               done.push(`${r.slug}=${r.status}`)
-              if (r.status === 'stopped') setStopping(true)
+              if (r.status === 'stopped') ctx.STOPPING = true
               return r
             }))
           continue
         }
-        if (c.stop) setStopping(true)
+        if (c.stop) ctx.STOPPING = true
         if (c.stop || c.done) {
           finished = true
           if ((c.waiting_owner || []).length) log(`worker ${TRACK}: waiting for an owner-approved dep: ${c.waiting_owner.join(', ')}`)
@@ -115,16 +117,16 @@ export async function workerMain() {
       }
     }
     if (!active.size) {
-      if (finished || STOPPING) break
+      if (finished || ctx.STOPPING) break
       continue
     }
     await Promise.race(active.values())
   }
-  if (done.length) await agentAs('coord', claimPrompt(done, 1, true), { label: 'claim:record', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
+  if (done.length) await agentAs(ctx, 'coord', claimPrompt(ctx, done, 1, true), { label: 'claim:record', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
   // A claim whose answer was lost stays open under this worker: free it, or other workers wait on it
   // (and its conflicts) forever.
-  if (gaveUp) await agentAs('coord', workerStartPrompt(), { label: 'release:end', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
-  await agentAs('coord', workerFinishPrompt(), { label: 'finish', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  if (gaveUp) await agentAs(ctx, 'coord', workerStartPrompt(ctx), { label: 'release:end', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  await agentAs(ctx, 'coord', workerFinishPrompt(ctx), { label: 'finish', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
   return results.map((r: any) => ({ slug: r.slug, status: r.status, pr: r.pr, rounds: r.rounds, merge_sha: r.merge_sha, notes: r.notes, history: r.history,
     summary: r.impl ? r.impl.summary : undefined, closes: r.impl ? r.impl.closes : undefined, followups: r.impl ? r.impl.followups_filed : undefined,
     review: r.review ? r.review.summary : undefined }))

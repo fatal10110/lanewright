@@ -1,4 +1,0 @@
-======== prompt ========
-Reply with the single word OK. Use no tool.
-======== prompt ========
-Run only this Bash command (timeout 600000), copied exactly, and return lines []: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright stop --run sim
