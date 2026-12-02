@@ -1,5 +1,4 @@
-// Port of tests/test_graph.py (GraphTest): dependency-graph plans, validation, levels and
-// conflicts, and workers claiming lanes. Same scenarios and assertions.
+// Dependency-graph plans: validation, levels and conflicts, and workers claiming lanes.
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'

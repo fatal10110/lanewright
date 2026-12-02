@@ -12,9 +12,9 @@ import { awaitExit, getpgid, pidAlive, procStarted, shellQuote, spawnDetached } 
 
 test('shellQuote matches shlex.quote', () => {
   const cases = ['', 'abc', 'a b', "it's", 'x;rm -rf /', '/p/a-b_c.json', 'é', '$HOME']
-  const py = spawnSync('python3', ['-c', 'import shlex,sys,json; print(json.dumps([shlex.quote(s) for s in json.loads(sys.argv[1])]))', JSON.stringify(cases)], { encoding: 'utf8' })
-  if (py.status !== 0) return // no python3: nothing to compare against
-  assert.deepEqual(cases.map(shellQuote), JSON.parse(py.stdout))
+  // shlex.quote's output for each case
+  const quoted = ["''", 'abc', "'a b'", `'it'"'"'s'`, "'x;rm -rf /'", '/p/a-b_c.json', "'é'", "'$HOME'"]
+  assert.deepEqual(cases.map(shellQuote), quoted)
   for (const s of cases) assert.equal(spawnSync('bash', ['-c', `printf %s ${shellQuote(s)}`], { encoding: 'utf8' }).stdout, s)
 })
 

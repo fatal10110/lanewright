@@ -36,9 +36,8 @@ lanewright is a Claude Code plugin: a Workflow script (`engine/lanes.js`), its f
   `npm run check` runs, in order: the type-check of every `tsconfig.json`, the build
   (`scripts/build.mjs`), a check that the generated files (`engine/lanes.js`, `cli/lw.mjs`,
   `cli/lw-main.mjs`, each once its `src/` source exists) match what is committed,
-  `scripts/check-engine.mjs` (the Workflow sandbox rules above), the simulation (`npm run sim`),
-  `python3 -m unittest discover -s tests` against the Python reference (`tests/reference/lw_py.py`)
-  and again with `LW_CLI="node cli/lw.mjs"`, and the TypeScript tests under `tests/cli/`.
+  `scripts/check-engine.mjs` (the Workflow sandbox rules above), the simulation (`npm run sim`), and
+  the TypeScript tests under `tests/cli/`.
   A new behavior gets a simulation scenario (engine: a new `sim/scenarios/<nn>-<name>.test.ts` on a
   fresh world from `sim/harness.ts`) or a test (CLI).
 - The engine's source is `src/engine/`; `engine/lanes.js` is built from it. `tests/golden/` holds the

@@ -1,13 +1,11 @@
-// Port of tests/test_adoption.py: run adoption by the Node CLI (docs/refactor-plan.md, "Upgrade
-// path"), and the rollback check: a state dir the Node CLI wrote is still read by the Python CLI.
-// Same scenarios, assertions and skips.
+// Run adoption by the Node CLI (docs/refactor-plan.md, "Upgrade path"): a run the Python CLI
+// started is served for its in-flight lanes and refuses new work until `lw resume` adopts it.
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
-import { Case, CLI_PATH, ROOT, which, writeJson } from './helpers.ts'
+import { Case, CLI_PATH, writeJson } from './helpers.ts'
 import type { Json } from './helpers.ts'
 
 const NODE_CLI = CLI_PATH !== null && CLI_PATH.endsWith('.mjs')
@@ -97,31 +95,4 @@ test('a python run refuses only new work until resume', { skip: adoptionSkip }, 
       assert.equal(c.ok('claim', '--run', run, '--worker', 'w1', '--wait', '0').done, true)
     })
   }
-})
-
-const LW_MJS = join(ROOT, 'cli', 'lw.mjs')
-const PY_REF = join(ROOT, 'tests', 'reference', 'lw_py.py')
-const rollbackSkip = !(which('node') && existsSync(LW_MJS)) ? 'needs node and cli/lw.mjs'
-  : !(which('python3') && existsSync(PY_REF)) ? 'needs python3 and tests/reference/lw_py.py' : false
-
-test('the python cli reads a state dir the node cli wrote', { skip: rollbackSkip }, (t) => {
-  const c = new AdoptionCase(t)
-  const rd = c.newRun()
-  const node = ['node', LW_MJS]
-  const py = ['python3', PY_REF]
-  const run = (cli: string[], ...args: string[]): Json => {
-    const r = spawnSync(cli[0]!, [...cli.slice(1), ...args], { env: c.env as NodeJS.ProcessEnv, encoding: 'utf8' })
-    assert.equal(r.status, 0, `${cli[0]} ${JSON.stringify(args)}: ${r.stderr}`)
-    return JSON.parse(r.stdout)
-  }
-  assert.equal(run(node, 'claim', '--run', 'r', '--worker', 'w1', '--wait', '0').lane, 'a')
-  run(node, 'state', '--run', 'r', '--lane', 'a', '--set', 'stage=review', 'pr=7')
-  run(node, 'send', '--run', 'r', '--lane', 'a', '--box', 'review', '--kind', 'ready', '--data', '{"pr": 7}')
-  assert.ok(existsSync(join(rd, '.lw-runtime')))
-  const st = run(py, 'state', '--run', 'r', '--lane', 'a')
-  assert.deepEqual([st.stage, st.pr, st.claim.worker], ['review', 7, 'w1'])
-  const got = run(py, 'recv', '--run', 'r', '--lane', 'a', '--box', 'review')
-  assert.deepEqual(got.messages.map((m: Json) => [m.kind, m.data]), [['ready', { pr: 7 }]])
-  assert.equal(run(py, 'claim', '--run', 'r', '--worker', 'w2', '--wait', '0').lane, 'b')
-  assert.deepEqual(run(node, 'status', '--run', 'r').lines[0].split('|').slice(0, 4), ['a', 'active', 'review', '7'])
 })

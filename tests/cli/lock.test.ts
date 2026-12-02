@@ -1,7 +1,7 @@
 // The lock spike (#8): node:sqlite exclusive transactions as inter-process locks.
 import './quiet-sqlite.ts'
 import assert from 'node:assert/strict'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
@@ -131,16 +131,22 @@ test('the wait budget: missing or NaN means the default, clamped to 0..570 s', a
 
 test('leftover Python 0-byte .lock files are unaffected', { timeout: 60_000 }, async () => {
   const d = join(dir, 'python')
-  const pyLock = join(d, '.state.lock')
+  const oldLock = join(d, '.state.lock')
   await withLock(join(d, '.seq.lock'), () => {})
   for (const n of ['.state.lock', '.seq.lock', '.claim.lock']) writeFileSync(join(d, n), '')
-  // A Python process holding flock on its own .state.lock does not block the new .state.lock.db.
-  const py = spawn('python3', ['-c', `import fcntl,sys\nf=open(sys.argv[1],'a+')\nfcntl.flock(f,fcntl.LOCK_EX)\nprint('held',flush=True)\nsys.stdin.read()`, pyLock], { stdio: ['pipe', 'pipe', 'inherit'] })
-  try {
-    await line(py, 'held')
+  // A process holding flock on the old .state.lock, as the Python CLI did, does not block the new
+  // .state.lock.db. flock(1) holds it here; without flock(1) only the 0-byte files are checked.
+  if (spawnSync('flock', ['--version']).status === 0) {
+    const holder = spawn('flock', ['-x', oldLock, 'sh', '-c', 'echo held; cat'], { stdio: ['pipe', 'pipe', 'inherit'] })
+    try {
+      await line(holder, 'held')
+      await withLock(join(d, '.state.lock'), () => {}, { waitMs: 2_000 })
+    } finally {
+      holder.stdin?.end()
+      holder.kill('SIGKILL')
+    }
+  } else {
     await withLock(join(d, '.state.lock'), () => {}, { waitMs: 2_000 })
-  } finally {
-    py.kill('SIGKILL')
   }
   for (const n of ['.state.lock', '.seq.lock', '.claim.lock']) assert.equal(statSync(join(d, n)).size, 0, n)
   assert.deepEqual(readdirSync(d).filter((n) => !n.endsWith('.lock.db')).sort(), ['.claim.lock', '.seq.lock', '.state.lock'])
