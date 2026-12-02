@@ -10,8 +10,6 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const tick = (ms = 2) => new Promise(r => setTimeout(r, ms))
 
 function world(cap, scen) {
-  // scripts/capture-golden.mjs sets this hook to record every prompt with the scenario that made it.
-  const capture = globalThis.__LW_CAPTURE, site = capture && new Error().stack
   const boxes = {}
   const state = {}
   const labels = []
@@ -202,7 +200,6 @@ function world(cap, scen) {
     return { wait: true, skipped }
   }
   async function agent(prompt, opts = {}) {
-    if (capture) capture(site, prompt, opts)
     models.push([opts.label || '', opts.model || null, opts.effort || null])
     if (Object.entries(opts).some(([, v]) => v === null || v === undefined)) nullOpts.push(opts.label || '')
     if ((scen.$throwOnce || []).includes(opts.label)) {
