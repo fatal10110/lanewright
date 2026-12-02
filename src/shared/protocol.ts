@@ -1,0 +1,18 @@
+// The prompt markers the simulation (sim/lanes_sim.mjs) matches to recognize what an agent was
+// asked. The engine's prompts write them from here; tests/cli/engine-protocol.test.ts checks that
+// the prompts carry them and that the simulation still matches each one. The golden prompts
+// (tests/golden/) guard the full text the agents receive, so a shared constant cannot make the
+// simulation's check circular. No Node APIs here.
+
+/** Starts the reason an agent continues an earlier agent's work (a restart or a checkpoint). */
+export const RESUME = 'RESUME: '
+/** Heads the implementation agent's checkpoint rules while it may still checkpoint. */
+export const CHECKPOINTS = 'CHECKPOINTS ('
+/** Names the scout's brief, which the implementation agent gets inline before its first push. */
+export const LANE_BRIEF = 'LANE BRIEF'
+/** A resumed agent reads the lane state first: it wins over anything the agent remembers. */
+export const AUTHORITATIVE = 'is authoritative'
+/** The reviewer's round limit: at round N >= n it sends final unresolved. */
+export const ROUND_LIMIT = (n: number | string) => `N >= ${n}: send final`
+/** The engine's own final message to the implementation agent, sent at most once. */
+export const FINAL_ONCE = '--kind final --once --data'

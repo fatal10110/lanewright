@@ -61,7 +61,7 @@ test('current engine passes', { skip }, () => {
 test('engine with Date.now fails', { skip }, (t) => {
   const c = new ToolingCase(t)
   let src = readFileSync(join(ROOT, 'engine', 'lanes.js'), 'utf8')
-  src = src.replace('\nreturn await trackMain()', '\nconst t = Date.now()\nreturn await trackMain()')
+  src = src.replace('\nreturn await __lw.main(', '\nconst t = Date.now()\nreturn await __lw.main(')
   assert.ok(src.includes('Date.now()'))
   const r = node(['scripts/check-engine.mjs', c.write('lanes.js', src)])
   assert.equal(r.status, 1)

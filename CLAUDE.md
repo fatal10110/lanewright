@@ -18,8 +18,15 @@ lanewright is a Claude Code plugin: a Workflow script (`engine/lanes.js`), its f
   `Math.random()`, `export const meta` must stay a pure literal. Everything that touches disk
   goes through `cli/lw.mjs` (`node <cli> --state <state> ...`), whose every output is one JSON object.
 - The simulation (`sim/lanes_sim.mjs`) matches some prompt phrases (`RESUME:`, `CHECKPOINTS (`,
-  `LANE BRIEF`, `N >= <n>: send final`, `is authoritative`, `--kind final --once --data '...'`). Keep them
-  or update the simulation in the same change.
+  `LANE BRIEF`, `N >= <n>: send final`, `is authoritative`, `--kind final --once --data '...'`). They
+  live in `src/shared/protocol.ts`, which the prompts use; `tests/cli/engine-protocol.test.ts` checks
+  that the prompts carry them and that the simulation still matches each one. Change a marker there and
+  in the simulation in the same change.
+- The engine keeps no module state: `main()` builds one `RunContext` (`src/engine/context.ts`: the
+  args and profile, the run's mutable state, the Workflow runtime as `ctx.rt`) and passes it down.
+  Prompts are pure functions of the run config and their inputs, and write every `lw` command line
+  with the builders in `src/engine/lw.ts` (`tests/cli/engine-lw.test.ts` parses what they produce with
+  the CLI's argument table).
 - Verify every change:
   ```bash
   npm ci && npm run check
@@ -30,3 +37,8 @@ lanewright is a Claude Code plugin: a Workflow script (`engine/lanes.js`), its f
   `scripts/check-engine.mjs` (the Workflow sandbox rules above), `node sim/lanes_sim.mjs`, and the
   TypeScript tests under `tests/cli/`.
   A new behavior gets a simulation scenario (engine) or a test (CLI).
+- The engine's source is `src/engine/`; `engine/lanes.js` is built from it. `tests/golden/` holds the
+  text of every prompt function called with fixed inputs (`tests/cli/golden-prompts.ts`, three run
+  shapes; `tests/cli/engine-golden.test.ts` checks them). A change that alters a prompt on purpose
+  rewrites them with `node scripts/capture-golden.mjs` in the same change, and its PR explains the
+  diff.

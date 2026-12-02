@@ -1,0 +1,231 @@
+// The run context: the arguments and the resolved profile, read once per run by buildContext, plus
+// the run's mutable state. Nothing here is a module binding: main() builds one RunContext per
+// Workflow run and passes it down, so a prompt function is a pure function of (ctx, lane, ...).
+import { DEFAULT_BRANCH, INTEGRATE_MODES, REPO_RE, SLUG_RE, AGENT_ROLES, NAME_RE, fullmatch, laneBranch, laneWorktreeName, normalizeGates, reviewWorktreeName } from '../shared/names.ts'
+import type { Runtime } from './runtime.ts'
+import { sem, type Sem } from './sync.ts'
+
+// ---------------------------------------------------------------------------
+// Arguments: {run, epoch, role: 'track'|'merger'|'helper', track, plan, profile, ...}
+// `profile` is the resolved project profile that `lw profile` prints. Every project-specific word
+// of every prompt comes from it; this file holds only the protocol.
+// ---------------------------------------------------------------------------
+
+/** What the prompts read: the arguments and the profile, fixed for the whole run. */
+export interface RunConfig {
+  A: any // the arguments
+  P: any // the resolved profile
+  T: any // the profile's text blocks
+  ROOT: string
+  GH_REPO: string
+  WT: string
+  STATE: string
+  TOOL: string
+  RUN: string
+  ROLE: 'track' | 'worker' | 'merger' | 'helper'
+  PLAN: any
+  BASE: string
+  GRAPH: boolean
+  TRACKS: string[]
+  TRACK: string
+  RUNDIR: string
+  M: Record<string, any>
+  SLOTS: number
+  LANES: number
+  MAX_ROUNDS: number
+  REVIEW_CI_FIXES: boolean
+  WAIT_CALLS: number
+  TAKE_CALLS: number
+  MAX_IDLE_MIN: number
+  MAX_IMPL_MIN: number
+  RESTARTS: number
+  BRIEF: boolean
+  MAX_CHECKPOINTS: number
+  EPOCH: string
+  RETRY: string[]
+  HELPERS_DEF: Record<string, any>
+  MODE: string
+  LOCAL: boolean
+  MB: string // `node <cli> --state <state>`: the start of every lw command line (lw.ts builds them)
+  ALL_LANES: any[]
+  LANE_BY: Record<string, any>
+  BASE_REF: string
+  CTX: Record<string, any>
+  GATES: any[]
+  SKILL_DIR: string
+  HELPER_NAMES: string[]
+  DECISIONS: string
+}
+
+/** The run's mutable state: every value that changes while the run goes on. */
+export interface RunState {
+  // Agent type candidates per role (a type missing from the session is dropped once), the roles that
+  // may fall back to the default subagent, and every candidate tried (for the error message).
+  AT: Record<string, string[]>
+  DEFAULT_OK: Set<string>
+  TRIED: Record<string, string[]>
+  // Set once any lane of this track has seen STOP: lanes not started yet then return without starting.
+  STOPPING: boolean
+  // One lock per hot group: lanes that share a group run one at a time.
+  hotLocks: Record<string, Sem>
+  // Requests this broker received but could not answer (every deliver attempt failed): the next take
+  // puts them back (--requeue-ids) so they are served again, instead of a lane waiting on an answer
+  // nobody writes.
+  RETAKE: Set<string>
+}
+
+/** One Workflow run: its configuration, its mutable state and the Workflow runtime it was given. */
+export interface RunContext extends RunConfig, RunState {
+  rt: Runtime
+}
+
+// Slim agent types: each role runs as a type that lists only the tools it uses (and, for the
+// mechanical roles, a cheap model and a turn cap), so no agent pays for the session's MCP tools,
+// skill listing or deferred-tool list. The plugin ships them as lw-<role>; installed as a plugin they
+// are namespaced, copied into a project (lw agents --install) they are not. A candidate missing from
+// the session's registry is dropped once. A role with no candidate left stops the workflow: it never
+// falls back to the default subagent, which carries every tool, unless the profile opts in for that
+// role with agentTypes.<role> = [].
+export const ROLES: readonly string[] = AGENT_ROLES
+
+/** The run's configuration from the Workflow args; throws on arguments the run cannot use. */
+export function buildConfig(args: any, log: Runtime['log']): RunConfig {
+  const A = args || {}
+  const P = A.profile || {}
+  const PLAN = A.plan || {}
+  const ROLE = A.role === 'broker' ? 'helper' : (A.role || (Array.isArray(PLAN.lanes) ? 'worker' : 'track'))
+  // A plan is waves and tracks, or a dependency graph (`lanes` with deps) that worker workflows
+  // claim lanes from (lw claim). Workers stand in for tracks in the brokers' end condition.
+  const GRAPH = Array.isArray(PLAN.lanes)
+  const SLOTS = A.slots || 2
+  const c: any = {
+    A, P, PLAN, ROLE, GRAPH, SLOTS,
+    T: P.text || {},
+    ROOT: P.root,
+    GH_REPO: P.repo,
+    WT: P.worktrees,
+    STATE: P.state,
+    TOOL: P.cli,
+    RUN: A.run,
+    // A plan's base (an integration branch) wins over the profile's for its run.
+    BASE: PLAN.base || P.base || 'main',
+    TRACKS: GRAPH ? (A.workers || ['w1']) : (PLAN.tracks || []),
+    TRACK: GRAPH ? A.worker : A.track,
+    // Models per role. Nothing is hard-coded here: a role the profile (or args.models) does not name runs
+    // on its agent type's own model (agents/lw-<role>.md). impl/review: a lane's implModel/reviewModel
+    // overrides them for that lane.
+    M: Object.assign({ merge: null, coord: null, deliver: null, scout: null, runner: null, brief: null, impl: null, review: null }, P.models || {}, A.models || {}),
+    LANES: A.lanesPerTrack || Math.max(1, Math.floor(SLOTS / 2)),
+    MAX_ROUNDS: A.maxRounds || 8,
+    REVIEW_CI_FIXES: A.reviewCiFixes !== false,
+    // lw-coord's turn cap (40) bounds one agent's polls: a few turns go to the output and a first drain.
+    WAIT_CALLS: Math.min(A.waitCalls || 6, 30),
+    TAKE_CALLS: Math.min(A.takeCalls || 6, 30),
+    MAX_IDLE_MIN: A.maxIdleMin || 240,
+    // Before the first push the implementation agent is working, not idle: it gets its own budget.
+    MAX_IMPL_MIN: A.maxImplMin || 720,
+    RESTARTS: A.restarts === undefined ? 2 : A.restarts,
+    // A lane brief (a cheap scout gathers the lane's issues, references, code anchors and commands)
+    // before the implementation agent starts, so the expensive agent does not explore with dozens of lookups.
+    BRIEF: A.brief !== false,
+    // An implementation agent returns "checkpoint" to hand over to a fresh agent with an empty context;
+    // checkpoints are not failures and do not use the restart budget.
+    MAX_CHECKPOINTS: A.maxCheckpoints === undefined ? 6 : A.maxCheckpoints,
+    EPOCH: String(A.epoch || '1'),
+    RETRY: A.retry || [],
+    HELPERS_DEF: P.helpers || {},
+    // How a clean lane lands: squash (merge the PR), pr-only (leave it open, reviewed and gated: status
+    // ready), local (no remote: squash the lane branch into the local base with lw local-merge).
+    MODE: PLAN.integrate || P.integrate || 'squash',
+  }
+  c.RUNDIR = c.STATE + '/' + c.RUN
+  c.LOCAL = c.MODE === 'local'
+  const { ROOT, WT, STATE, TOOL, RUN, GH_REPO, MODE, TRACKS, TRACK, EPOCH, LANES } = c
+
+  if (!RUN) throw new Error('args.run is required')
+  if (!ROOT || !String(ROOT).startsWith('/') || !WT || !STATE || !TOOL) throw new Error('args.profile must be the resolved profile that `lw profile` prints (root, worktrees, state and cli are missing)')
+  if (/\.py$/.test(String(TOOL))) throw new Error(`profile.cli ${TOOL} is the Python CLI, which this engine no longer runs: rerun \`lw profile --write\` with the updated plugin (node <plugin>/cli/lw.mjs profile --write) and pass the profile it prints`)
+  if (!fullmatch(REPO_RE, GH_REPO || '')) throw new Error('profile.repo must be owner/name')
+  if (!(INTEGRATE_MODES as readonly string[]).includes(MODE)) throw new Error('integrate must be squash, pr-only or local')
+  if (!['track', 'worker', 'merger', 'helper'].includes(ROLE)) throw new Error('args.role must be track, worker, merger or helper')
+  if (ROLE === 'track' && GRAPH) throw new Error('this plan is a dependency graph (lanes): launch workers (role worker), not tracks')
+  if (ROLE === 'worker' && !GRAPH) throw new Error('role worker needs a dependency-graph plan (lanes); this plan has waves: launch tracks')
+  if (ROLE === 'track' && !TRACKS.includes(TRACK)) throw new Error(`args.track ${TRACK} is not in plan.tracks ${TRACKS.join(',')}`)
+  if (GRAPH && ['merger', 'helper'].includes(ROLE) && !Array.isArray(A.workers)) throw new Error('a dependency-graph run needs args.workers (every worker\'s name) for the merger and the helper too: they end when every worker has finished')
+  if (ROLE === 'worker' && !TRACKS.includes(TRACK)) throw new Error(`args.worker ${TRACK} is not in args.workers ${TRACKS.join(',')}`)
+  for (const L of GRAPH ? PLAN.lanes : (PLAN.waves || []).flatMap((w: any) => w.lanes || [])) {
+    if (!fullmatch(SLUG_RE, L.slug || '')) throw new Error(`bad lane slug ${JSON.stringify(L.slug)}: run lw validate on the plan`)
+  }
+  if (!fullmatch(NAME_RE, String(RUN)) || !fullmatch(NAME_RE, EPOCH)) throw new Error('args.run and args.epoch must be simple names')
+  if (LANES * 2 > SLOTS) log(`warning: ${LANES} lanes need ${LANES * 2} agent slots but slots=${SLOTS}; lanes will stall on the concurrency cap`)
+
+  c.MB = `node ${TOOL} --state ${STATE}`
+  c.ALL_LANES = GRAPH ? PLAN.lanes : (PLAN.waves || []).flatMap((w: any) => w.lanes || [])
+  c.LANE_BY = Object.fromEntries(c.ALL_LANES.map((l: any) => [l.slug, l]))
+  // What lanes branch from and compare against: the remote base, or in local mode the local branch.
+  c.BASE_REF = c.LOCAL ? c.BASE : `origin/${c.BASE}`
+  // Profile text: {{name}} placeholders are filled from the run (and, in lane prompts, the lane).
+  c.CTX = { ...(P.paths || {}), root: ROOT, repo: GH_REPO, base: c.BASE, worktrees: WT, state: STATE, run: RUN, rundir: c.RUNDIR, lw: c.MB, tools: P.toolsDir || '' }
+  // Gates: what must pass on a head before the lane lands. A gate applies to a lane when it has no
+  // `when`, its `when` matches, or the lane lists it in its own `gates`.
+  c.GATES = normalizeGates(P.gates || null, MODE)
+  c.SKILL_DIR = (P.skills || {}).dir || ''
+  c.HELPER_NAMES = Object.keys(c.HELPERS_DEF)
+  // Where agents record decisions: the PR body, or the worklog in a local run (no PR, no GitHub writes).
+  c.DECISIONS = c.LOCAL ? 'a "Decisions" section of the lane worklog' : 'a "Decisions" section of the PR body'
+  return c as RunConfig
+}
+
+/** The run's starting state for a configuration. */
+export function initialState(cfg: RunConfig): RunState {
+  const { P, A } = cfg
+  const AT: Record<string, string[]> = Object.fromEntries(ROLES.map(r => [r, ['lanewright:lw-' + r, 'lw-' + r]]))
+  const DEFAULT_OK = new Set<string>()
+  for (const [r, t] of Object.entries(Object.assign({}, P.agentTypes || {}, A.agentTypes || {}))) {
+    AT[r] = t ? ([] as any[]).concat(t) : []
+    if (!AT[r].length) DEFAULT_OK.add(r)
+  }
+  const TRIED = Object.fromEntries(Object.entries(AT).map(([r, t]) => [r, t.slice()]))
+  const hotLocks: Record<string, Sem> = {}
+  for (const L of cfg.ALL_LANES) for (const h of (L.hot || [])) if (!hotLocks[h]) hotLocks[h] = sem(1)
+  return { AT, DEFAULT_OK, TRIED, STOPPING: false, hotLocks, RETAKE: new Set() }
+}
+
+/** args + profile -> RunContext, with the Workflow runtime the script was given. */
+export function buildContext(args: any, rt: Runtime): RunContext {
+  const cfg = buildConfig(args, rt.log)
+  return Object.assign(cfg, initialState(cfg), { rt })
+}
+
+// ---------------------------------------------------------------------------
+// Pure helpers of the configuration
+// ---------------------------------------------------------------------------
+export const LANE_DIR = (c: RunConfig, slug: any) => `${c.RUNDIR}/lanes/${slug}`
+export const BRANCH = (c: RunConfig, L: any) => L.branch || laneBranch(c.P.branch || DEFAULT_BRANCH, L.slug)
+export const LWT = (c: RunConfig, L: any) => `${c.WT}/${laneWorktreeName(L.slug)}`
+export const sq = (obj: any) => JSON.stringify(obj).replace(/'/g, '\\u0027')
+export const laneCtx = (c: RunConfig, L: any) => L ? { slug: L.slug, branch: BRANCH(c, L), worktree: LWT(c, L), review_worktree: `${c.WT}/${reviewWorktreeName(L.slug)}`, lane_dir: LANE_DIR(c, L.slug) } : {}
+export function fill(c: RunConfig, text: any, L?: any) {
+  if (!text) return ''
+  const ctx: any = Object.assign({}, c.CTX, laneCtx(c, L))
+  return String(text).replace(/\{\{(\w+)\}\}/g, (m, k) => (k in ctx ? String(ctx[k]) : m))
+}
+// `when` matches a lane when every listed lane field (milestone, slug, labels, any field) matches its regex.
+export const matches = (when: any, L: any) => Object.entries(when || {}).every(([k, re]: any) => {
+  const v = L[k]
+  return v !== undefined && ([] as any[]).concat(v).some(x => new RegExp(re).test(String(x)))
+})
+// Lane-specific text: entries whose `when` matches the lane.
+export function laneText(c: RunConfig, L: any) {
+  return (c.T.lanes || []).filter((e: any) => matches(e.when, L)).map((e: any) => fill(c, e.text, L)).join('\n')
+}
+export const laneGates = (c: RunConfig, L: any) => c.GATES.filter((g: any) => !g.when || matches(g.when, L) || (L.gates || []).includes(g.name)).map((g: any) => g.name)
+export const needsOwner = (c: RunConfig, L: any) => laneGates(c, L).some((n: any) => c.GATES.find((g: any) => g.name === n).kind === 'owner-approval')
+export const skill = (c: RunConfig, key: any) => (c.P.skills || {})[key]
+export const skillRef = (c: RunConfig, name: any, overrides: any) => `the project skill \`${name}\` (Read ${c.SKILL_DIR}/${name}/SKILL.md with the Read tool and follow it${overrides ? ', with the LANE OVERRIDES below' : ''}; paths it names resolve from ${c.SKILL_DIR}/${name}/)`
+export const commitTrailer = (c: RunConfig, model: any, L: any) => fill(c, ((c.P.commitTrailers || {})[model || ''] || c.P.commitTrailer || ''), L)
+export const issuesText = (L: any) => ([] as any[]).concat((L.issues || []).map((i: any) => '#' + i), (L.tasks || []).length ? [`${L.tasks.length} task(s)`] : []).join(', ')
+export const tasksBlock = (L: any) => (L.tasks || []).length ? `\nTASKS (this lane's work items; each is part of the PR):\n${L.tasks.map((t: any, i: any) => `${i + 1}. ${t}`).join('\n')}\n` : ''
+// The merge answers a reviewer can get, by how the run lands lanes.
+export const ANSWERS = (c: RunConfig, L: any) => (needsOwner(c, L) ? ['ready'] : c.LOCAL ? ['merged'] : c.MODE === 'pr-only' ? ['ready'] : ['merged'])
+  .concat(['conflict', 'ci_failed'], c.LOCAL ? [] : ['threads_open'], ['awaiting_owner', 'head_moved', 'merge_blocked', 'retry']).join('|')
