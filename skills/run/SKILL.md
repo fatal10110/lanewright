@@ -232,4 +232,4 @@ Report per lane: status, PR, merge SHA, rounds, follow-ups filed; every lane tha
 with the reason and what is left (open PR, worktree kept, owner approval pending). A run with an
 integration `base`: offer to open its PR into the profile's base. A local run: the lanes are on
 the local base branch; nothing was pushed. Check that each "Closes" issue is
-closed and that no `wf-<slug>` worktree remains for a merged lane.
+closed and that no `wf-<slug>`, `review-<slug>` or `gate-<lane>` worktree remains for a merged lane.
