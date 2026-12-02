@@ -111,7 +111,8 @@ function readText(p: string): string {
  * its exit code to setup-<kind>.rc, so a killed agent call does not kill it and a setup longer
  * than one call keeps going. Each call waits at most worktreeSetupWait seconds (LW_SETUP_TIMEOUT
  * overrides, default 480): a setup still running then reports pending, and the next call waits
- * for it instead of starting another. With start false, only a running setup is waited for.
+ * for it instead of starting another. With start false, only a running setup is waited for (or
+ * the exit code of one that ended since the last call read).
  */
 export async function runSetup(ctx: Ctx, path: string, run: unknown, slug: string, kind: string, start: boolean): Promise<SetupResult | null> {
   const d = laneDir(ctx, run, slug)
@@ -124,7 +125,9 @@ export async function runSetup(ctx: Ctx, path: string, run: unknown, slug: strin
   const alive = () => pidAlive(saved.pid, saved.started)
   const running = !exists(rc) && alive()
   if (!running) {
-    if (!start) return null
+    // Only waiting: a setup that ended since the last call is recorded with its exit code (a
+    // slow call can miss its end), so the caller does not run it again.
+    if (!start) return exists(rc) ? { ok: pyStrip(readText(rc)) === '0', tail: tailOf(log) } : null
     rmSync(rc, { force: true })
     // The exit code goes to a temporary file first, so a reader never sees it half written.
     proc = spawnDetached('bash -c "$LW_SETUP_CMD"; echo $? > "$LW_SETUP_RC.tmp" && mv "$LW_SETUP_RC.tmp" "$LW_SETUP_RC"', {

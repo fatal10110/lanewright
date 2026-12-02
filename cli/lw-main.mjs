@@ -2213,9 +2213,8 @@ function sessionPids(sid) {
 function sessionAlive(sid) {
   const pids = sessionPids(sid);
   if (pids !== null) return pids.length > 0;
-  const r = procps("pgrep", ["-s", String(sid)]);
-  if (r !== null) return r.code === 0;
-  return pidAlive(sid);
+  if (procps("pgrep", ["-s", String(sid)])?.code === 0) return true;
+  return signalable(-sid);
 }
 async function killSession(sidIn) {
   const sid = toPid(sidIn);
@@ -2229,7 +2228,8 @@ async function killSession(sidIn) {
         } catch {
         }
       }
-    } else if (procps("pkill", [`-${sig.slice(3)}`, "-s", String(sid)]) === null) {
+    } else {
+      procps("pkill", [`-${sig.slice(3)}`, "-s", String(sid)]);
       try {
         process.kill(-sid, sig);
       } catch {
@@ -2363,7 +2363,7 @@ async function runSetup(ctx, path, run, slug, kind, start) {
   const alive = () => pidAlive(saved.pid, saved.started);
   const running = !exists(rc) && alive();
   if (!running) {
-    if (!start) return null;
+    if (!start) return exists(rc) ? { ok: pyStrip(readText(rc)) === "0", tail: tailOf(log) } : null;
     rmSync3(rc, { force: true });
     proc = spawnDetached('bash -c "$LW_SETUP_CMD"; echo $? > "$LW_SETUP_RC.tmp" && mv "$LW_SETUP_RC.tmp" "$LW_SETUP_RC"', {
       cwd: path,

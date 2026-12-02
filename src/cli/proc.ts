@@ -1,8 +1,9 @@
 // Processes the CLI starts and watches (the old Python CLI: proc_started, pid_alive, session_pids, kill_session):
 // the detached worktree setup and local gate checks, each the leader of a session of its own, and
 // the shell quoting of the commands they run. /proc is read where it exists; ps, pgrep and pkill
-// are the fallbacks (each with a 30 s timeout), and kill(2) on a process group the last one, so a
-// system without procps still works, on Linux and on macOS (no /proc).
+// are the fallbacks (each with a 30 s timeout), and kill(2) on the leader's process group the
+// last one, so a system without procps still works, on Linux and on macOS (no /proc, and a pgrep
+// and pkill without -s).
 import { spawn, spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { closeSync, openSync, readdirSync, readFileSync } from 'node:fs'
@@ -121,17 +122,21 @@ export function sessionPids(sid: number): number[] | null {
   return pids.sort((x, y) => x - y)
 }
 
+/**
+ * Something of session sid still runs. No /proc: `pgrep -s`, where it finds the session, else the
+ * leader's process group (macOS's pgrep has no -s and finds nothing).
+ */
 export function sessionAlive(sid: number): boolean {
   const pids = sessionPids(sid)
   if (pids !== null) return pids.length > 0
-  const r = procps('pgrep', ['-s', String(sid)])
-  if (r !== null) return r.code === 0
-  return pidAlive(sid)
+  if (procps('pgrep', ['-s', String(sid)])?.code === 0) return true
+  return signalable(-sid)
 }
 
 /**
  * Stop every process of the session a detached gate or setup started (sid is its leader's pid),
- * whatever process group a command moved itself to inside it.
+ * whatever process group a command moved itself to inside it. No /proc: `pkill -s` (where it
+ * works) and a signal to the leader's process group, which the gate and setup commands share.
  */
 export async function killSession(sidIn: unknown): Promise<void> {
   const sid = toPid(sidIn)
@@ -146,7 +151,8 @@ export async function killSession(sidIn: unknown): Promise<void> {
           // gone already
         }
       }
-    } else if (procps('pkill', [`-${sig.slice(3)}`, '-s', String(sid)]) === null) {
+    } else {
+      procps('pkill', [`-${sig.slice(3)}`, '-s', String(sid)])
       try {
         process.kill(-sid, sig)
       } catch {
