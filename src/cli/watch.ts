@@ -1,0 +1,91 @@
+// lw watch: block until something in a run changed that its driver should hear about, print it as one
+// JSON object and exit. The Workflow tool tells its caller only when the whole workflow ends; a
+// watcher run in the background wakes the caller for each lane that ended, opened its first PR or
+// waits on an unmerged holder. A cursor (<run>/watch.json) remembers what was reported, so the
+// next call reports only what is new.
+import { join } from 'node:path'
+import { FINISHED, SATISFIED } from '../shared/status.ts'
+import type { Args } from './args.ts'
+import { readJson, writeAtomic } from './fsx.ts'
+import { out, runDir, stopRequested } from './io.ts'
+import type { Ctx } from './io.ts'
+import { allStates, asObj, isObj, unclaimed } from './mailbox.ts'
+import type { Obj } from './mailbox.ts'
+import { planLanes, runPlan } from './plan.ts'
+import { pyGet, pyJson, pySortKeys, pyStr } from './pycompat.ts'
+import { LockBudget, nowSecs, poll, waitSecs } from './wait.ts'
+
+/** The statuses of a lane that is under way: not a change worth waking the driver for. */
+const RUNNING = new Set(['active', 'claimed'])
+
+/** What the cursor remembers of one lane. */
+interface Seen { status: string, pr: string, waits: string }
+
+const str = (v: unknown): string => (v === null || v === undefined ? '' : pyStr(v))
+
+/** One lane's state as the watcher compares it; `waits` is what lw status prints for it ('' when none). */
+function snapshot(st: Obj, stateOf: ReadonlyMap<string, Obj>): Seen {
+  const w = asObj(st.waits_on)
+  const blocker = str(w.lane)
+  const waiting = blocker && !FINISHED.has(st.status as string) && !SATISFIED.has(stateOf.get(blocker)?.status as string)
+  return {
+    status: unclaimed(st) ? '' : str(pyGet(st, 'status', 'active')),
+    pr: str(st.pr),
+    waits: waiting ? `${blocker}: ${str(w.why)}` : '',
+  }
+}
+
+/** Every planned lane is finished (stopped lanes are not: a relaunch resumes them); false without a plan. */
+function runEnded(ctx: Ctx, run: unknown, stateOf: ReadonlyMap<string, Obj>): boolean {
+  const slugs = planLanes(runPlan(ctx, run)).filter(isObj).map((l) => String(l.slug))
+  return slugs.length > 0 && slugs.every((s) => FINISHED.has(stateOf.get(s)?.status as string))
+}
+
+/** The changes since the cursor, and the cursor to store once they are reported. */
+function diff(states: ReadonlyArray<[string, Obj]>, cursor: Obj): { changes: Obj[], next: Obj } {
+  const stateOf = new Map(states)
+  const changes: Obj[] = []
+  const next: Obj = {}
+  for (const [slug, st] of states) {
+    const now = snapshot(st, stateOf)
+    const was = asObj(cursor[slug])
+    next[slug] = now
+    let event = ''
+    if (now.status && !RUNNING.has(now.status) && now.status !== was.status) event = 'status'
+    else if (now.status && RUNNING.has(now.status) && now.pr && now.pr !== was.pr) event = 'pr'
+    else if (now.waits && now.waits !== was.waits) event = 'waiting'
+    if (!event) continue
+    const c: Obj = { lane: slug, event, status: now.status || 'pending' }
+    for (const k of ['stage', 'pr', 'round']) if (st[k] !== undefined && st[k] !== null && st[k] !== '') c[k] = st[k]
+    if (now.waits) c.waits_on = now.waits
+    if (event === 'status' && st.notes) c.notes = st.notes
+    changes.push(c)
+  }
+  return { changes, next }
+}
+
+/**
+ * Wait up to --wait seconds for a lane to reach a status other than active/claimed, an active lane to
+ * get its first PR, a lane to wait on an unmerged holder (lw status's waits_on), or the run to end;
+ * print {changes, ended, timeout} once. The first call reports every lane already past active.
+ */
+export async function cmdWatch(a: Args, ctx: Ctx): Promise<void> {
+  const cursorFile = join(runDir(ctx, a.run), 'watch.json')
+  const budget = new LockBudget(a.wait as number)
+  const deadline = nowSecs() + waitSecs(a.wait)
+  for (;;) {
+    const found = await budget.with(join(runDir(ctx, a.run), 'watch.lock'), () => {
+      const states = allStates(ctx, a.run)
+      const { changes, next } = diff(states, asObj(readJson(cursorFile, {})))
+      const ended = runEnded(ctx, a.run, new Map(states))
+      if (changes.length) writeAtomic(cursorFile, pyJson(pySortKeys(next), 1))
+      return { changes, ended }
+    })
+    const stopping = stopRequested(ctx, a.run)
+    if (found.changes.length || found.ended || stopping || nowSecs() >= deadline) {
+      out(ctx, { changes: found.changes, ended: found.ended, timeout: !found.changes.length && !found.ended && !stopping })
+      return
+    }
+    await poll(ctx.env)
+  }
+}

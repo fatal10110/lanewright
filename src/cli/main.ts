@@ -26,6 +26,7 @@ import { cmdDrain, cmdRecv, cmdSend, cmdState, cmdStatus } from './mailbox.ts'
 import { cmdClaim, cmdGraph, cmdReleaseWorker, cmdValidate } from './plan.ts'
 import { cmdProfile } from './profile.ts'
 import { pyTruthy } from './pycompat.ts'
+import { cmdWatch } from './watch.ts'
 
 /** A command: its exit status (0 when it returns nothing). */
 export type Handler = (a: Args, ctx: Ctx) => Promise<number | void>
@@ -37,6 +38,7 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   drain: cmdDrain,
   state: cmdState,
   status: cmdStatus,
+  watch: cmdWatch,
   ask: cmdAsk,
   'answer-wait': cmdAnswerWait,
   answer: cmdAnswer,

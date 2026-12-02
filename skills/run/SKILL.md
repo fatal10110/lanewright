@@ -129,6 +129,12 @@ launching unless they approved it already.
 - No open PR already covers a lane (search open PRs for its issue numbers).
 - A plan with a `base`, or a local run: `lw ensure-base --run <run>` (creates the base; in local
   mode it refuses a base that a worktree has checked out).
+- The merge permission, when the landing mode merges (`integrate` `squash`; skip it for `pr-only`
+  and `local`, which never call the merge API): the project's settings (`.claude/settings.json`,
+  `.claude/settings.local.json`, or the user's) allow
+  `Bash(gh api -X PUT repos/<repo>/pulls/*/merge *)` with `<repo>` the profile's repo. When the
+  rule is missing, tell the user the exact line to add (see "Merges the permission system
+  refuses" in Step 4) before launching: a lane otherwise ends `merge_blocked` after all its work.
 - Pick `run`: a short id such as `r1201`. Reusing a run id resumes it (Step 4).
 
 ## Step 3: launch
@@ -155,9 +161,15 @@ Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: 
 Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "track", track: "B", plan, profile}})
 ```
 
-`plan` and `profile` are JSON values, not strings. If the tool refuses a path outside the session
-directory, Read the file once and pass its text as `script`, then reuse the persisted path the
-result returns. `epoch` names the launch: a new value for every relaunch of the whole run.
+`plan` and `profile` are JSON values, not strings. The Workflow tool refuses a `scriptPath`
+inside the plugin cache (it accepts the working directory and the session scratchpad), so copy
+the engine first and pass the copy: `cp <plugin>/engine/lanes.js <scratchpad>/lanes.js`, then
+`scriptPath: "<scratchpad>/lanes.js"` in every Workflow above. Passing the engine's text as
+`script` is the last resort: it costs about 90 KB of context for every launch (reuse the persisted
+path the result returns). `epoch` names the launch: a new value for every relaunch of the whole run.
+
+Right after launching, start the watcher (Step 4): the Workflow tool notifies you only when a
+whole workflow ends, so a lane that stops early goes unnoticed without it.
 
 Optional args: `slots` (2), `lanesPerTrack`, `maxRounds` (8), `reviewCiFixes` (true),
 `waitCalls` (6, at most 30), `takeCalls` (6, at most 30), `maxIdleMin` (240: minutes a lane may wait on its mailbox after
@@ -172,6 +184,19 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   ends with both in the claim's `waiting_on`. Each lane directory
   (`<state>/<run>/lanes/<slug>/`) holds `brief.md`, `worklog.md`, `reviews/r<N>.md`, `ci/c<N>.md`
   and the mailboxes.
+- **Watcher.** `lw watch --run <run> [--wait <s>]` blocks until something new happens, prints
+  one JSON object and exits: `{"changes": [...], "ended": bool, "timeout": bool}`. A change is
+  `{lane, event, status, stage, pr, round}` (plus `notes`, or `waits_on`) with `event` one of
+  `status` (a lane reached a status other than active or claimed), `pr` (an active lane got its
+  first PR) or `waiting` (a lane waits on a holder that has not merged: the same text as
+  `lw status`'s `waits_on`). `ended` is true when every planned lane is finished (a stopped lane is
+  not: a relaunch resumes it); `timeout` is true when `--wait` (at most 570 s, default 570) ran out
+  with nothing new; a stopping run returns with `"stop": true`. The cursor `<state>/<run>/watch.json` keeps a change from being
+  reported twice, so the first call reports every lane already past active. After launching,
+  run it with Bash `run_in_background` (timeout 600000). Each time it exits, tell the user
+  each change in one line (lane, status, PR, what it needs: for example `merge_blocked`, see
+  below), then re-arm it, unless `ended` or `stop` is true or the run was stopped. A `timeout`
+  needs no report: just re-arm.
 - Terminal statuses: `merged`, `ready` (pr-only: clean and gated, PR open), `awaiting_owner`
   (clean; waits for the owner, below), `no_change`, `blocked`, `unresolved` (findings after `maxRounds`;
   PR stays open; `retry` resumes it at its last review with a fresh round budget), `stalled` (idle
