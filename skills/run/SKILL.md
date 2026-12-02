@@ -23,7 +23,8 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
 
 - **worker** (one Workflow per worker; for a dependency-graph plan) claims the next ready lane
   (`lw claim`: its deps merged, no `hot` or `touches` overlap with a running lane) and runs it, until
-  nothing is left. Lanes whose deps will not land are skipped. Or, for a waves plan, a **track**
+  nothing is left. One coordinator agent runs between two lanes: it delivers the finished lane's
+  final message, reports the lane (`--done`) and claims the next. Lanes whose deps will not land are skipped. Or, for a waves plan, a **track**
   (one Workflow per track) works its lanes wave by wave, and every track meets at a barrier after
   each wave. Per lane (one PR), either way:
   1. a **brief** agent gathers the issues, references, code anchors and commands into

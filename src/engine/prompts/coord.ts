@@ -12,9 +12,14 @@ While its output has "timeout": true and no "stop", run it again: at most ${c.WA
 Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.`
 }
 
+// The final message of a lane: it ends the lane's implementation agent. --once makes it a no-op
+// when the review agent sent one already.
+export type Final = { slug: string, data: any }
+const finalLine = (c: RunConfig, f: Final) => lw.send(c, { lane: f.slug, box: 'impl', kind: 'final', once: true, data: f.data, set: [`status=${f.data.reason}`] })
+
 export function deliverFinalPrompt(c: RunConfig, L: any, data: any) {
   return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
-${lw.send(c, { lane: L.slug, box: 'impl', kind: 'final', once: true, data, set: [`status=${data.reason}`] })}`
+${finalLine(c, { slug: L.slug, data })}`
 }
 
 export function retryDrainPrompt(c: RunConfig, L: any) {
@@ -35,11 +40,16 @@ ${finish ? `2. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRAC
 
 // Worker role: claim lanes from the dependency graph. --done reports the lanes this worker finished
 // since its last claim (engine-only outcomes such as failed or skipped reach the state that way).
-export function claimPrompt(c: RunConfig, done: any, calls: any, recordOnly: any, holding?: any) {
+// The claim also delivers the finals of those lanes first, so one coordinator agent runs between
+// two lanes of a worker.
+export function claimPrompt(c: RunConfig, done: any, calls: any, holding?: any, finals: readonly Final[] = []) {
   const retry = c.RETRY.length ? c.RETRY : undefined
-  if (recordOnly) return `Run only this Bash command (timeout 600000), copied exactly, once, and return its output fields:
-${lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry, done, recordOnly: true, wait: 0 })}`
-  return `You are a lane claimer. Run only this Bash command (timeout 600000), copied exactly:
+  const first = finals.length
+    ? `First run ${finals.length > 1 ? 'each of these commands once, each' : 'this command once'} in its own Bash call (timeout 600000), copied exactly: ${finals.length > 1 ? 'each delivers' : 'it delivers'} the final message of a lane this worker finished.
+${finals.map(f => finalLine(c, f)).join('\n')}
+Then run`
+    : 'Run'
+  return `You are a lane claimer. ${first} only this Bash command (timeout 600000), copied exactly:
 ${lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry, holding: (holding || []).join(',') || '-', done: done.length ? done : undefined, wait: 570 })}
 ${done.length ? 'Drop the " --done ..." part on every later run.\n' : ''}While it prints "wait": true, run it again: at most ${calls} runs in total. Do nothing else.
 Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner), copied exactly.`
@@ -49,8 +59,18 @@ export function workerStartPrompt(c: RunConfig) {
   return `Run only this Bash command (timeout 600000), copied exactly, and return its "lines" array verbatim (empty if absent): ${lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })}`
 }
 
-export function workerFinishPrompt(c: RunConfig) {
-  return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}`
+// The worker's last coordinator agent: the finals not delivered yet, the lanes finished since the
+// last claim (--record-only), the release of claims a lost answer may hold, then finish-track.
+export function workerFinishPrompt(c: RunConfig, o: { finals?: readonly Final[], done?: readonly string[], release?: boolean } = {}) {
+  const finish = lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })
+  const steps = [
+    ...(o.finals || []).map(f => finalLine(c, f)),
+    ...((o.done || []).length ? [lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry: c.RETRY.length ? c.RETRY : undefined, done: o.done, recordOnly: true, wait: 0 })] : []),
+    ...(o.release ? [lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })] : []),
+  ]
+  if (!steps.length) return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${finish}`
+  return `Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
+${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join('\n')}`
 }
 
 // The run-wide stop a preflight or a failing broker issues.

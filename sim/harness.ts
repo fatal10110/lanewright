@@ -113,7 +113,8 @@ export function world(cap: number, scen: any) {
         }
       }
       const out = merge()
-      if (out === 'merged') { post(slug, 'impl', 'final', { reason: 'merged' }); set(slug, { status: 'merged' }); return { status: 'merged', pr_number: sc.pr || 100, rounds: r.round, merge_sha: 'sha-' + slug, summary: '' } }
+      // reviewNoFinal: the review agent merges but its final never reaches the impl box; the engine's does.
+      if (out === 'merged') { if (!sc.reviewNoFinal) post(slug, 'impl', 'final', { reason: 'merged' }); set(slug, { status: 'merged' }); return { status: 'merged', pr_number: sc.pr || 100, rounds: r.round, merge_sha: 'sha-' + slug, summary: '' } }
       if (out === 'awaiting_owner' || out === 'ready') {
         // An owner lane's clean gate check (ready) becomes a request to the owner.
         const st = out === 'ready' && /lands only on the owner's explicit approval/.test(prompt) ? 'awaiting_owner' : out
@@ -135,8 +136,25 @@ export function world(cap: number, scen: any) {
       if (scen.$stopFails > 0) { scen.$stopFails--; throw new Error('stop crashed') }
       scen.$runStopped = true; return { lines: [], stop: true }
     }
-    if (kind === 'release' || kind === 'finish') { (scen.$coord ||= []).push(kind + ' ' + (prompt.match(/--worker (\S+)|--track (\S+)/) || []).slice(1).join('')); return { lines: [] } }
-    if (kind === 'claim') return fakeClaim(prompt)
+    if (kind === 'release') { (scen.$coord ||= []).push('release ' + prompt.match(/--worker (\S+)/)![1]); return { lines: [] } }
+    if (kind === 'finish') {
+      // The worker's last agent: finals, then claim --record-only, release-worker, finish-track.
+      ;(scen.$finishPrompts ||= []).push(prompt)
+      postFinals(prompt)
+      if (/--record-only/.test(prompt)) await fakeClaim(prompt)
+      for (const ln of prompt.split('\n')) {
+        const m = ln.match(/ release-worker .*--worker (\S+)| finish-track .*--track (\S+)/)
+        if (m) (scen.$coord ||= []).push(m[1] ? 'release ' + m[1] : 'finish ' + m[2])
+      }
+      return { lines: [] }
+    }
+    if (kind === 'claim') {
+      ;(scen.$claimPrompts ||= []).push(prompt)
+      // A claim agent that fails runs nothing; one that answers delivers its finals before claiming.
+      if (scen.$claimDown || (scen.$claimDownAfter !== undefined && ++claims > scen.$claimDownAfter)) return null
+      postFinals(prompt)
+      return fakeClaim(prompt)
+    }
     if (kind === 'drain') {
       scen.$drainPrompts = (scen.$drainPrompts || []).concat(prompt)
       lane(slug).impl = lane(slug).impl.filter(m => m.kind !== 'final')
@@ -157,9 +175,7 @@ export function world(cap: number, scen: any) {
     }
     if (kind === 'final') {
       assert.ok(prompt.includes(FINAL_ONCE), 'the engine never sends a second final behind the reviewer')
-      const m = prompt.match(FINAL_DATA_RE)
-      assert.ok(m, 'the engine\'s final carries its data')
-      post(slug, 'impl', 'final', JSON.parse(m[1]))
+      assert.equal(postFinals(prompt), 1, 'the engine\'s final carries its data')
       return 'ok'
     }
     if (kind === 'barrier') return { passed: !scen.$stop, stop: !!scen.$stop, lines: Object.entries(state).map(([k, v]) => `${k}|${v.status || 'active'}|${v.stage || ''}|${v.pr || ''}|${v.round || ''}`) }
@@ -185,8 +201,19 @@ export function world(cap: number, scen: any) {
   // A stand-in for lw claim over the world's lane state: deps merged, no hot conflict with a
   // running lane, dead deps skip, nothing left -> done.
   const claimed: Record<string, string> = {}
+  let claims = 0
+  // Posts every final a coordinator prompt sends (lw send --lane <slug> ... final --once): the count.
+  function postFinals(prompt: string) {
+    let n = 0
+    for (const ln of prompt.split('\n').filter(l => l.includes(FINAL_ONCE))) {
+      const m = ln.match(FINAL_DATA_RE)
+      assert.ok(m, 'the engine\'s final carries its data')
+      post(ln.match(/ --lane (\S+)/)![1], 'impl', 'final', JSON.parse(m[1]))
+      n++
+    }
+    return n
+  }
   async function fakeClaim(prompt: string) {
-    if (scen.$claimDown && !/--record-only/.test(prompt)) return null
     const done = prompt.match(/--done (\S+)/)
     if (done) for (const it of done[1].split(',')) {
       const [sl, st] = it.split('=')
