@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Removed `cli/lw.py`, the forwarder kept for one release. The CLI is `cli/lw.mjs` only. A session,
+  profile or `stopTools` entry that still runs `python3 .../cli/lw.py` now fails: rerun
+  `lw profile --write` with the updated plugin and use the `cli` it prints (it ends in `.mjs`).
+
 ## 0.2.0
 
 - The CLI is Node: `cli/lw.mjs` (Node >= 22.13, see `engines` in `package.json`), built from

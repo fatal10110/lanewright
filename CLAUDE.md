@@ -1,7 +1,7 @@
 # Agent rules for lanewright
 
 lanewright is a Claude Code plugin: a Workflow script (`engine/lanes.js`), its file-mailbox CLI
-(`cli/lw.mjs`, built from `src/cli/`; `cli/lw.py` only forwards to it), slim agent types (`agents/`), and the `run` skill. The README explains the parts.
+(`cli/lw.mjs`, built from `src/cli/`), slim agent types (`agents/`), and the `run` skill. The README explains the parts.
 
 - **No project-specific text in the engine or the CLI.** Names of languages, repositories, tools,
   test commands and review rules belong in a project's profile (`docs/profile.md`). If a project

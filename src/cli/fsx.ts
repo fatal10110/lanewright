@@ -54,7 +54,7 @@ export function writeAtomic(path: string, text: string): void {
   renameSync(tmp, path)
 }
 
-/** JSON from a file, or `dflt` when the file is missing or not JSON (lw.py read_json). */
+/** JSON from a file, or `dflt` when the file is missing or not JSON (the old Python CLI: read_json). */
 export function readJson<T = unknown>(path: string, dflt: T): unknown | T {
   let text: string
   try {

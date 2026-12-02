@@ -1,4 +1,4 @@
-// The request queues the broker workflows serve (lw.py ask, answer-wait, answer, take, request):
+// The request queues the broker workflows serve (the old Python CLI: ask, answer-wait, answer, take, request):
 // helper requests (the profile's helper types) and merge requests. A request moves from
 // requests/new/ to requests/taken/ when a broker takes it; its answer is answers/<id>.md. A broker
 // is alive while it touches broker-<broker>.alive (take, pause, ci-wait); the ack ledger

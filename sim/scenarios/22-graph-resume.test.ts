@@ -23,5 +23,5 @@ test("22. Graph resume: a claimed lane's saved state reaches its lifecycle (no n
   await assert.rejects(run({ run: 'sim', role: 'worker', worker: 'w1', plan: { tracks: ['A'], waves: [] } }, {}), /needs a dependency-graph plan/)
   // A profile saved before the switch to Node (cli ends in .py) is refused with the rerun hint, before any agent runs.
   const pyw = { $take: [] }
-  await assert.rejects(run({ run: 'sim', role: 'worker', worker: 'w1', plan, profile: { cli: '/plugin/cli/lw.py' } }, pyw), /profile\.cli \/plugin\/cli\/lw\.py is the Python CLI.*lw profile --write/)
+  await assert.rejects(run({ run: 'sim', role: 'worker', worker: 'w1', plan, profile: { cli: '/plugin/cli/old.py' } }, pyw), /profile\.cli \/plugin\/cli\/old\.py is the Python CLI.*lw profile --write/)
 })

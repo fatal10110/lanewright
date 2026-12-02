@@ -217,7 +217,7 @@ const wait = (dflt: number = MAX_WAIT): ArgSpec => ({ name: '--wait', type: 'flo
 const lane: ArgSpec = { name: '--lane', required: true }
 const epoch: ArgSpec = { name: '--epoch', default: '1' }
 
-/** Every command of the CLI with its arguments (lw.py main). */
+/** Every command of the CLI with its arguments (the old Python CLI: main). */
 export const COMMANDS: readonly CommandSpec[] = [
   { name: 'send', help: 'put a message in a lane box', args: [lane, { name: '--box', required: true }, { name: '--kind', required: true },
     { name: '--data', help: 'JSON object, or - for stdin' },

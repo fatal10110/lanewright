@@ -322,7 +322,7 @@ export async function cmdGraph(a: Args, ctx: Ctx): Promise<number> {
 // are sequential: record the done lanes once, then one per pass of the wait loop, released before
 // each sleep.
 
-/** The run's plan.json, or {} (lw.py run_plan). */
+/** The run's plan.json, or {} (the old Python CLI: run_plan). */
 export function runPlan(ctx: Ctx, run: unknown): Obj {
   return pyTruthy(run) ? asObj(readJson(join(runDir(ctx, run), 'plan.json'), {})) : {}
 }

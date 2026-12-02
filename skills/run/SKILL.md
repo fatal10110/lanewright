@@ -15,7 +15,7 @@ description: >
 # lanewright: run
 
 `engine/lanes.js` is the Workflow script; `cli/lw.mjs` (Node.js 22.13 or later) is the file mailbox
-every agent talks through (`cli/lw.py` only forwards to it, for sessions and tools from before 0.2.0). Both live in this plugin, two directories above this file (`<plugin>` below). Everything
+every agent talks through. Both live in this plugin, two directories above this file (`<plugin>` below). Everything
 project-specific comes from the project's profile, `.lanewright/profile.json` (reference:
 `<plugin>/docs/profile.md`).
 
@@ -191,13 +191,13 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   `lw stop --run <run> --drain`, wait until every workflow of the run has ended, update the plugin,
   run `lw profile --write` again with the updated plugin, `lw resume --run <run>`, then relaunch with
   a **new `epoch`** and the newly printed profile. The new profile matters: the old one's `cli` names
-  the old version's `lw.py`, and the engine refuses a `cli` ending in `.py`. The resume is required:
+  the old version's Python CLI, and the engine refuses a `cli` ending in `.py`. The resume is required:
   a drained run relaunched without it starts nothing (`worktree` refuses and `claim` returns drain),
   and a run the Python CLI started refuses new work until `lw resume` adopts it. This holds however
   the plugin updates: a marketplace install puts the new version in a new directory beside the old
   one (Claude Code removes the old one about 14 days later), and a plugin loaded in place
   (`--plugin-dir`, a local-path marketplace) changes under the running agents, whose
-  `python3 .../cli/lw.py` calls then reach the Node CLI through the forwarder.
+  calls of the old Python CLI then fail.
 - A dead merger is relaunched alone with the same `epoch`; its first take re-serves what the dead
   one took. It starts a new helper broker once the dead one's has not polled for 10 minutes and a
   helper request waits or was taken and never answered; that broker's first take re-serves them. (A `role: "helper"` Workflow still runs a standalone helper broker, for a run launched

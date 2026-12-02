@@ -1,6 +1,6 @@
 // What a command handler gets: the loaded config, the run it serves, and its output streams.
 // out() is the one way a command prints its result: one JSON object on a line, in Python's
-// json.dumps format, with "stop": true added while the run is stopping (lw.py out()).
+// json.dumps format, with "stop": true added while the run is stopping (the old Python CLI: out()).
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { NAME_RE, SLUG_RE } from '../shared/names.ts'

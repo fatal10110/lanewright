@@ -64,7 +64,7 @@ test('gates: CI by default, none in a local run, names filled in from kinds', ()
 test('the arguments are checked when the context is built', () => {
   const bad: Array<[any, RegExp]> = [
     [{ ...ARGS, run: undefined }, /args.run is required/],
-    [{ ...ARGS, profile: { ...PROFILE, cli: '/plugin/cli/lw.py' } }, /Python CLI/],
+    [{ ...ARGS, profile: { ...PROFILE, cli: '/plugin/cli/old.py' } }, /Python CLI/],
     [{ ...ARGS, profile: { ...PROFILE, repo: 'widgets' } }, /owner\/name/],
     [{ ...ARGS, profile: { ...PROFILE, integrate: 'rebase' } }, /integrate must be/],
     [{ ...ARGS, track: 't9' }, /not in plan.tracks/],

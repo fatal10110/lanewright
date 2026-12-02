@@ -6,7 +6,7 @@ import { CliError } from './errors.ts'
 import { readJson, resolvePath } from './fsx.ts'
 import { pyFloat, pyRepr, pySorted, pyTruthy } from './pycompat.ts'
 
-/** Commands that run without a state dir (lw.py main). */
+/** Commands that run without a state dir (the old Python CLI: main). */
 export const NO_STATE_COMMANDS: ReadonlySet<string> = new Set(['profile', 'validate', 'pause', 'graph'])
 
 export const STATE_REQUIRED = '--state (or LW_STATE) is required: the state dir that `lw profile --write` printed'
