@@ -6,6 +6,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEAD, FINISHED, SATISFIED, TERMINAL_STATUSES, WAITING } from '../shared/status.ts'
+import { EFFORTS, resolveLaneModels } from '../shared/models.ts'
 import { BRANCH_RE, INTEGRATE_MODES, NAME_RE, SLUG_RE, fullmatch, laneBranch, normalizeGates } from '../shared/names.ts'
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
@@ -21,7 +22,6 @@ import { cmpCodePoints, pyEq, pyGet, pyIn, pyRepr, pyStr, pyStrip, pyTruthy } fr
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
 /** An issue number: a positive int. Python counts booleans as ints, so `true` passes too. */
 const isIssueNumber = (i: unknown) => i === true || (typeof i === 'number' && Number.isInteger(i) && i > 0)
@@ -301,18 +301,24 @@ export async function cmdGraph(a: Args, ctx: Ctx): Promise<number> {
       if (why) conflicts.push([l1.slug as string, l2.slug as string, why])
     }
   })
+  // What each lane's agents run on: the lane's own fields, else the profile's first matching
+  // laneModels rule, else its models.impl/models.review; null: the agent type's model (or the session effort).
+  const models = Object.fromEntries(lanes.map((l) => [l.slug as string, resolveLaneModels(l, ctx.config.laneModels, ctx.config.models)]))
   const lines = ['graph LR']
   for (const l of lanes) {
     const issues = pyGet(l, 'issues', []) as unknown[]
     const tasks = pyGet(l, 'tasks')
     const what = [...issues.map((i) => `#${pyStr(i)}`), ...(pyTruthy(tasks) ? [`${(tasks as unknown[]).length} task(s)`] : [])].join(', ')
-    lines.push(`  ${mermaidId(l.slug as string)}["${l.slug as string}<br/>${what}"]`)
+    const m = models[l.slug as string]
+    // The models line only when the plan or the profile chose one (unset: the agent type's model).
+    const run = Object.values(m).some(Boolean) ? `<br/>impl ${m.implModel || 'default'}${m.implEffort ? ' ' + m.implEffort : ''}, review ${m.reviewModel || 'default'}${m.reviewEffort ? ' ' + m.reviewEffort : ''}` : ''
+    lines.push(`  ${mermaidId(l.slug as string)}["${l.slug as string}<br/>${what}${run}"]`)
   }
   for (const l of lanes) {
     for (const d of pyGet(l, 'deps', []) as string[]) lines.push(`  ${mermaidId(d)} --> ${mermaidId(l.slug as string)}`)
   }
   for (const [x, y, why] of conflicts) lines.push(`  ${mermaidId(x)} -.-|${why}| ${mermaidId(y)}`)
-  out(ctx, { ok: true, levels: graphLevels(lanes), conflicts, mermaid: lines.join('\n') })
+  out(ctx, { ok: true, levels: graphLevels(lanes), conflicts, models, mermaid: lines.join('\n') })
   return 0
 }
 

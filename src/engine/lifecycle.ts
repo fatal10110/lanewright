@@ -1,6 +1,6 @@
 import { IMPL_SCHEMA, LINES_SCHEMA, REVIEWER_SCHEMA, WAIT_SCHEMA, agentAs } from './agents.ts'
 import { DONE_BEFORE, FINAL } from '../shared/status.ts'
-import type { RunContext } from './context.ts'
+import { laneModels, type RunContext } from './context.ts'
 import { deliverFinalPrompt, retryDrainPrompt, watchPrompt } from './prompts/coord.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from './prompts/lane.ts'
 
@@ -40,12 +40,13 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
   const start = (role: any, resume: any) => {
     const n = ++runs[role]
     done[role] = null
-    const model = role === 'impl' ? (L.implModel || M.impl) : (L.reviewModel || M.review)
+    const lm = laneModels(ctx, L)
+    const model = role === 'impl' ? lm.implModel : lm.reviewModel
     const opts: any = role === 'impl'
       ? { label: `impl:${slug}${n > 1 ? '#' + n : ''}`, phase: 'Implement', schema: IMPL_SCHEMA }
       : { label: `review:${slug}${n > 1 ? '#' + n : ''}`, phase: 'Review', schema: REVIEWER_SCHEMA }
     if (model) opts.model = model
-    const effort = role === 'impl' ? L.implEffort : L.reviewEffort
+    const effort = role === 'impl' ? lm.implEffort : lm.reviewEffort
     if (effort) opts.effort = effort
     const prompt = role === 'impl' ? implPrompt(ctx, L, resume, pushed ? null : brief, checkpoints < MAX_CHECKPOINTS) : reviewerPrompt(ctx, L, resume, roundLimit)
     live[role] = agentAs(ctx, role, prompt, opts).catch(e => { log(`${slug}: ${role} agent failed: ${String(e).slice(0, 200)}`); return null }).then(r => {

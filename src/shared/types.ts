@@ -18,6 +18,15 @@ export interface Helper {
   [key: string]: unknown
 }
 
+/** A `laneModels` rule: the first whose `when` matches a lane sets the fields the lane leaves unset. */
+export interface LaneModelRule {
+  when?: { [field: string]: string }
+  implModel?: string
+  implEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  reviewModel?: string
+  reviewEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+}
+
 /** A resolved profile, as `lw profile --write` stores it in <state>/profile.json. */
 export interface Profile {
   repo: string
@@ -31,6 +40,8 @@ export interface Profile {
   helpers: { [name: string]: Helper }
   integrate: 'squash' | 'pr-only' | 'local'
   gates?: Gate[]
+  /** Rules that pick a lane's implModel/implEffort/reviewModel/reviewEffort by `when` (docs/profile.md). */
+  laneModels?: LaneModelRule[]
   paths: { [name: string]: string }
   skills: { dir?: string, [key: string]: Json | undefined }
   text: { [key: string]: Json }

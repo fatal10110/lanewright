@@ -108,10 +108,11 @@ Plan-level, optional: `base` (an integration branch every lane branches from and
 `integrate` (`squash`, `pr-only`, `local`; default the profile's), `exclusions`, `env` (extra rule
 lines for every agent). Per lane, optional: `labels` (matched by the profile's gate and text `when`
 rules), `gates` (extra gate names), `branch` (default: the profile's `branch` template),
-`implModel`, `reviewModel`, `implEffort`, `reviewEffort` (low|medium|high|xhigh|max).
+`implModel`, `reviewModel`, `implEffort`, `reviewEffort` (low|medium|high|xhigh|max; unset: the
+profile's first matching `laneModels` rule, else its `models`).
 
 Save the plan as `<state>/<run>/plan.json`, then `lw validate <plan.json>` and, for a graph,
-`lw graph <plan.json>` (levels, conflicts, a mermaid diagram). Show the user the plan before
+`lw graph <plan.json>` (levels, conflicts, each lane's models and efforts, a mermaid diagram). Show the user the plan before
 launching unless they approved it already.
 
 ## Step 2: preflight
