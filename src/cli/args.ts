@@ -231,6 +231,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--history', type: 'flag', help: 'also retire messages of these kinds already read' }] },
   { name: 'state', help: "read or update a lane's state", args: [lane, { name: '--set', extend: true, help: 'key=value [key=value ...]' }] },
   { name: 'status', help: "every lane's state of a run" },
+  { name: 'watch', help: 'wait for the next change of a run (a lane ended, its first PR, a wait on a holder, the run end)', args: [wait()] },
   { name: 'ask', help: 'ask a helper agent through the helper broker', args: [
     { name: '--from', dest: 'sender', required: true, help: '<lane>/<role>' }, { name: '--type', required: true },
     { name: '--question', required: true, help: 'text, or - for stdin' }, { name: '--worktree' }, wait(), { name: '--nowait', type: 'flag' }] },

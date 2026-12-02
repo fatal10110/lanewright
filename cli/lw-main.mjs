@@ -446,6 +446,7 @@ var COMMANDS = [
   ] },
   { name: "state", help: "read or update a lane's state", args: [lane, { name: "--set", extend: true, help: "key=value [key=value ...]" }] },
   { name: "status", help: "every lane's state of a run" },
+  { name: "watch", help: "wait for the next change of a run (a lane ended, its first PR, a wait on a holder, the run end)", args: [wait()] },
   { name: "ask", help: "ask a helper agent through the helper broker", args: [
     { name: "--from", dest: "sender", required: true, help: "<lane>/<role>" },
     { name: "--type", required: true },
@@ -3242,6 +3243,68 @@ async function cmdProfile(a, ctx) {
   return 0;
 }
 
+// src/cli/watch.ts
+import { join as join16 } from "node:path";
+var RUNNING = /* @__PURE__ */ new Set(["active", "claimed"]);
+var str = (v) => v === null || v === void 0 ? "" : pyStr(v);
+function snapshot(st, stateOf) {
+  const w = asObj(st.waits_on);
+  const blocker = str(w.lane);
+  const waiting = blocker && !FINISHED.has(st.status) && !SATISFIED.has(stateOf.get(blocker)?.status);
+  return {
+    status: unclaimed(st) ? "" : str(pyGet(st, "status", "active")),
+    pr: str(st.pr),
+    waits: waiting ? `${blocker}: ${str(w.why)}` : ""
+  };
+}
+function runEnded(ctx, run, stateOf) {
+  const slugs = planLanes(runPlan(ctx, run)).filter(isObj2).map((l) => String(l.slug));
+  return slugs.length > 0 && slugs.every((s) => FINISHED.has(stateOf.get(s)?.status));
+}
+function diff(states, cursor) {
+  const stateOf = new Map(states);
+  const changes = [];
+  const next = {};
+  for (const [slug, st] of states) {
+    const now = snapshot(st, stateOf);
+    const was = asObj(cursor[slug]);
+    next[slug] = now;
+    let event = "";
+    if (now.status && !RUNNING.has(now.status) && now.status !== was.status) event = "status";
+    else if (now.status && RUNNING.has(now.status) && now.pr && now.pr !== was.pr) event = "pr";
+    else if (now.waits && now.waits !== was.waits) event = "waiting";
+    if (!event) continue;
+    const c = { lane: slug, event, status: now.status || "pending" };
+    for (const k of ["stage", "pr", "round"]) if (st[k] !== void 0 && st[k] !== null && st[k] !== "") c[k] = st[k];
+    if (now.waits) c.waits_on = now.waits;
+    if (event === "status" && st.notes) c.notes = st.notes;
+    changes.push(c);
+  }
+  return { changes, next };
+}
+async function cmdWatch(a, ctx) {
+  const cursorFile = join16(runDir(ctx, a.run), "watch.json");
+  const budget = new LockBudget(a.wait);
+  const deadline = nowSecs() + waitSecs(a.wait);
+  for (; ; ) {
+    const found = await budget.with(join16(runDir(ctx, a.run), "watch.lock"), () => {
+      const states = allStates(ctx, a.run);
+      const cursor = asObj(readJson(cursorFile, {}));
+      const { changes, next } = diff(states, cursor);
+      const ended = runEnded(ctx, a.run, new Map(states));
+      const stored = pyJson(pySortKeys(next), 1);
+      if (stored !== pyJson(pySortKeys(cursor), 1)) writeAtomic(cursorFile, stored);
+      return { changes, ended };
+    });
+    const stopping = stopRequested(ctx, a.run);
+    if (found.changes.length || found.ended || stopping || nowSecs() >= deadline) {
+      out(ctx, { changes: found.changes, ended: found.ended, timeout: !found.changes.length && !found.ended && !stopping });
+      return;
+    }
+    await poll(ctx.env);
+  }
+}
+
 // src/cli/main.ts
 var HANDLERS = {
   send: cmdSend,
@@ -3249,6 +3312,7 @@ var HANDLERS = {
   drain: cmdDrain,
   state: cmdState,
   status: cmdStatus,
+  watch: cmdWatch,
   ask: cmdAsk,
   "answer-wait": cmdAnswerWait,
   answer: cmdAnswer,
