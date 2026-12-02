@@ -2,7 +2,7 @@
 // DONE_BEFORE does not, and the CLI's FINISHED leaves `stopped` out too (a relaunch resumes a
 // stopped lane). Shared by the CLI and the engine: no Node APIs here.
 
-/** A lane status a lane can end a run with (lw.py TERMINAL_STATUSES). */
+/** A lane status a lane can end a run with (the old Python CLI: TERMINAL_STATUSES). */
 export const TERMINAL_STATUSES: ReadonlySet<string> = new Set([
   'merged', 'no_change', 'blocked', 'unresolved', 'stalled', 'merge_blocked', 'failed', 'skipped', 'stopped',
   'awaiting_owner', 'ready',

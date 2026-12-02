@@ -66,10 +66,14 @@ A lane is one PR, reviewed as one change.
   file, a registry, a golden every lane edits), never run at the same time; the scheduler runs
   them one after the other. Prefer splitting work so lanes touch different places.
 - `labels`: what the profile's `when` rules match (a gate such as owner approval, extra prompt
-  text). Mark sensitive lanes the way the profile expects.
+  text, the model a lane runs on through `laneModels`). Mark sensitive lanes the way the profile
+  expects, and label each lane the way its `laneModels` rules expect.
 - `note`: one or two lines the lane's agents read first: the intent, the trap, the boundary with
   the next lane.
 - Optional per lane: `implModel`, `reviewModel`, `implEffort`, `reviewEffort`, `gates`, `branch`.
+  Leave `implModel`, `reviewModel` and the efforts out when a profile `laneModels` rule already
+  covers the lane (a lane's own field wins over the rule); set them only for a lane that needs
+  something the rules do not give it.
 
 Plan level:
 
@@ -90,10 +94,13 @@ lw graph <state>/<run>/plan.json
 
 `validate` catches unknown or cyclic deps, bad slugs and branches, and invalid fields. `graph`
 prints the levels (what can run in parallel at each step), every pair of lanes that cannot run
-together and why, and a mermaid diagram. Show the user:
+together and why, the model and effort each lane runs on (`models`: the lane's own, else the
+profile's `laneModels` rule, else its `models`; null is the agent type's model), and a mermaid
+diagram. Show the user:
 
 - the mermaid diagram;
-- a table of lanes: slug, issues or tasks, deps, touches, labels, note;
+- a table of lanes: slug, issues or tasks, deps, touches, labels, model and effort (impl and
+  review, from `lw graph`'s `models`; null: the default), note;
 - the levels, the longest chain, and the conflicts that serialize lanes;
 - the exclusions and anything left out as a blocker.
 

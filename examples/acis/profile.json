@@ -21,9 +21,11 @@
     "merge": "haiku",
     "coord": "haiku",
     "deliver": "haiku",
-    "scout": "haiku",
-    "runner": "haiku"
+    "scout": "haiku"
   },
+  "laneModels": [
+    {"when": {"labels": "^(quest|scenario|tests)$"}, "implModel": "sonnet", "implEffort": "high"}
+  ],
   "helpers": {
     "java-lookup": {
       "describe": "one exact fact from the Java reference (symbol, constant, opcode, caller list, narrow behavior).",
@@ -37,11 +39,6 @@
     "go-scout": {
       "describe": "locate Go code in a given worktree (read-only).",
       "role": "scout"
-    },
-    "runner": {
-      "describe": "run the commands you list, in the given worktree, through acis-heavy, and return a compressed result (pass/fail, failing tests, first error lines with file:line).",
-      "role": "runner",
-      "task": "@prompts/runner.md"
     }
   },
   "text": {

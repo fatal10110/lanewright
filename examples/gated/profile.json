@@ -3,15 +3,12 @@
   "base": "v2",
   "branch": "wf/{slug}",
   "worktreeSetup": "corepack yarn install --immutable >/dev/null",
-  "models": {"brief": "sonnet", "merge": "haiku", "coord": "haiku", "deliver": "haiku", "scout": "haiku", "runner": "haiku"},
+  "models": {"brief": "sonnet", "merge": "haiku", "coord": "haiku", "deliver": "haiku", "scout": "haiku"},
   "gates": [
     {"name": "verify", "kind": "local", "run": "corepack yarn verify", "timeoutMin": 40},
     "threads",
     {"name": "owner", "kind": "owner-approval", "when": {"labels": "^safety$"}}
   ],
-  "helpers": {
-    "runner": {"describe": "run scoped checks (corepack yarn jest <paths>, compile, eslint <files>) and return a compressed result.", "role": "runner"}
-  },
   "text": {
     "checks": "- While iterating: `corepack yarn compile`, ESLint on the changed files, and the related Jest tests.\n- There is no hosted CI: the merger runs `corepack yarn verify` on the final head (the verify gate). Run it yourself before every push.",
     "env": "- A React Native app: UI -> view-model hooks -> domain -> data -> storage. Rules: {{root}}/CLAUDE.md.",

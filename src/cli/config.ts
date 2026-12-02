@@ -6,7 +6,7 @@ import { CliError } from './errors.ts'
 import { readJson, resolvePath } from './fsx.ts'
 import { pyFloat, pyRepr, pySorted, pyTruthy } from './pycompat.ts'
 
-/** Commands that run without a state dir (lw.py main). */
+/** Commands that run without a state dir (the old Python CLI: main). */
 export const NO_STATE_COMMANDS: ReadonlySet<string> = new Set(['profile', 'validate', 'pause', 'graph'])
 
 export const STATE_REQUIRED = '--state (or LW_STATE) is required: the state dir that `lw profile --write` printed'
@@ -71,6 +71,9 @@ export class Config {
   integrate: unknown = 'squash'
   /** The profile's gates as written; null: the default for the run's mode. */
   gatesRaw: unknown = null
+  /** The profile's `laneModels` rules and `models` (for `lw graph`'s per-lane models). */
+  laneModels: unknown[] = []
+  models: Record<string, unknown> = {}
 
   /** The config of a state dir. A missing (or unreadable) profile.json is not an error. */
   static load(state: string): Config {
@@ -102,6 +105,8 @@ export class Config {
     c.helperTypes = helpers && typeof helpers === 'object' && !Array.isArray(helpers) ? pySorted(Object.keys(helpers)) : []
     c.integrate = get('integrate', 'squash')
     c.gatesRaw = get('gates', null)
+    if (Array.isArray(p.laneModels)) c.laneModels = [...p.laneModels]
+    if (p.models && typeof p.models === 'object' && !Array.isArray(p.models)) c.models = { ...(p.models as Record<string, unknown>) }
     return c
   }
 

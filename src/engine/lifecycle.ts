@@ -1,6 +1,6 @@
 import { IMPL_SCHEMA, LINES_SCHEMA, REVIEWER_SCHEMA, WAIT_SCHEMA, agentAs } from './agents.ts'
 import { DONE_BEFORE, FINAL } from '../shared/status.ts'
-import type { RunContext } from './context.ts'
+import { laneModels, type RunContext } from './context.ts'
 import { deliverFinalPrompt, retryDrainPrompt, watchPrompt } from './prompts/coord.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from './prompts/lane.ts'
 
@@ -17,10 +17,18 @@ export function parseData(s: any) {
   try { return JSON.parse(s || '{}') } catch (e) { return {} }
 }
 
+// One coordinator agent that sends a lane's final message (a no-op after the review agent's).
+export async function deliverFinal(ctx: RunContext, slug: string, data: any) {
+  await agentAs(ctx, 'coord', deliverFinalPrompt(ctx, { slug }, data), { label: `final:${slug}`, phase: 'Coordinate', model: ctx.M.coord, effort: 'low' })
+}
+
 // ---------------------------------------------------------------------------
 // Track role: one lane = one long-lived implementation agent + one long-lived review agent
 // ---------------------------------------------------------------------------
-export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any) {
+// A deferred final (a worker's lane): the lane returns with `final` (the message's data) and `exit`
+// (the implementation agent's run) instead of sending it and waiting; the worker's next coordinator
+// agent delivers it.
+export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any, deferFinal = false) {
   const { BRIEF, M, MAX_CHECKPOINTS, MAX_IMPL_MIN, MAX_ROUNDS, RESTARTS, WAIT_CALLS, rt: { log } } = ctx
   const slug = L.slug
   const history: any = []
@@ -40,12 +48,13 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
   const start = (role: any, resume: any) => {
     const n = ++runs[role]
     done[role] = null
-    const model = role === 'impl' ? (L.implModel || M.impl) : (L.reviewModel || M.review)
+    const lm = laneModels(ctx, L)
+    const model = role === 'impl' ? lm.implModel : lm.reviewModel
     const opts: any = role === 'impl'
       ? { label: `impl:${slug}${n > 1 ? '#' + n : ''}`, phase: 'Implement', schema: IMPL_SCHEMA }
       : { label: `review:${slug}${n > 1 ? '#' + n : ''}`, phase: 'Review', schema: REVIEWER_SCHEMA }
     if (model) opts.model = model
-    const effort = role === 'impl' ? L.implEffort : L.reviewEffort
+    const effort = role === 'impl' ? lm.implEffort : lm.reviewEffort
     if (effort) opts.effort = effort
     const prompt = role === 'impl' ? implPrompt(ctx, L, resume, pushed ? null : brief, checkpoints < MAX_CHECKPOINTS) : reviewerPrompt(ctx, L, resume, roundLimit)
     live[role] = agentAs(ctx, role, prompt, opts).catch(e => { log(`${slug}: ${role} agent failed: ${String(e).slice(0, 200)}`); return null }).then(r => {
@@ -55,8 +64,12 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     })
   }
   const why = (role: any, r: any) => `The previous ${role === 'impl' ? 'implementation' : 'review'} agent of this lane exited early (${r.status}: ${(r.summary || '').slice(0, 300)}).`
-  const sendFinal = async (data: any) => {
-    await agentAs(ctx, 'coord', deliverFinalPrompt(ctx, L, data), { label: `final:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low' })
+  // Ends the lane with a final message to its implementation agent; res reads the result after it.
+  const endWith = async (data: any, res: () => any) => {
+    if (deferFinal) return Object.assign(res(), { final: data, exit: live.impl })
+    await deliverFinal(ctx, slug, data)
+    await live.impl
+    return res()
   }
 
   // A retried lane may still hold the final messages of its earlier run: drop them first.
@@ -123,20 +136,12 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
       continue
     }
     if (!w) {
-      if (++watchFails > 3) {
-        await sendFinal({ reason: 'failed' })
-        await live.impl
-        return { slug, status: 'failed', notes: 'mailbox watcher failed repeatedly', history, impl: done.impl }
-      }
+      if (++watchFails > 3) return endWith({ reason: 'failed' }, () => ({ slug, status: 'failed', notes: 'mailbox watcher failed repeatedly', history, impl: done.impl }))
       continue
     }
     watchFails = 0
     idleMin += WAIT_CALLS * 9.5
-    if (idleMin > MAX_IMPL_MIN) {
-      await sendFinal({ reason: 'stalled' })
-      await live.impl
-      return { slug, status: 'stalled', history, impl: done.impl }
-    }
+    if (idleMin > MAX_IMPL_MIN) return endWith({ reason: 'stalled' }, () => ({ slug, status: 'stalled', history, impl: done.impl }))
   }
 
   log(`${slug}: first push ready; review agent starting`)
@@ -157,20 +162,16 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     if (role === 'review') {
       if (FINAL.includes(r.status)) {
         history.push(`review: ${r.status} — ${(r.summary || '').slice(0, 300)}`)
-        if (!done.impl) {
-          if (r.status !== 'stopped') await sendFinal({ reason: r.status, merge_sha: r.merge_sha || '' })
-          await live.impl
-        }
         log(`${slug}: ${r.status}${r.pr_number ? ' (PR #' + r.pr_number + ')' : ''}${r.merge_sha ? ' ' + r.merge_sha : ''}`)
-        return { slug, status: r.status, pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r }
+        const res = () => ({ slug, status: r.status, pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r })
+        if (done.impl) return res()
+        if (r.status === 'stopped') { await live.impl; return res() } // it sees the stop itself
+        return endWith({ reason: r.status, merge_sha: r.merge_sha || '' }, res)
       }
       const implGone = done.impl && seen.impl === runs.impl && (FINAL.includes(done.impl.status) || fails.impl > RESTARTS)
       if (++fails.review > RESTARTS || implGone) {
-        if (!done.impl) {
-          await sendFinal({ reason: 'failed' })
-          await live.impl
-        }
-        return { slug, status: 'failed', notes: 'review agent exited too often', history, impl: done.impl, review: r }
+        const res = () => ({ slug, status: 'failed', notes: 'review agent exited too often', history, impl: done.impl, review: r })
+        return done.impl ? res() : endWith({ reason: 'failed' }, res)
       }
       history.push(`review#${runs.review} exited: ${r.status}`)
       log(`${slug}: review agent exited (${r.status}); starting a replacement`)
