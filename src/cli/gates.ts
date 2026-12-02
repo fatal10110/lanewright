@@ -75,6 +75,10 @@ async function gateLocal(a: Args, ctx: Ctx, g: GateSpec, start: boolean): Promis
   const resF = join(d, `${key}.json`)
   const logF = join(d, `${key}.log`)
   const pidF = join(d, `${key}.pid`)
+  // The leader first, then the result: a check writes its result before it ends, so one that ends
+  // between the two reads is seen with its result, never as dead without one (and started again).
+  const info = asObj(readJson(pidF, {}))
+  const running = pidAlive(info.pid, info.started)
   const res = readJson(resF, null)
   if (res !== null) {
     const r = asObj(res)
@@ -87,8 +91,7 @@ async function gateLocal(a: Args, ctx: Ctx, g: GateSpec, start: boolean): Promis
     writeAtomic(f, `# Gate ${pyStr(g.name)} failed at ${head}\n\nCommand: \`${pyStr(g.run)}\` (exit ${rc})\n\n\`\`\`\n${tail.join('\n')}\n\`\`\`\n`)
     return { state: 'fail', rc: r.rc ?? null, file: f }
   }
-  const info = asObj(readJson(pidF, {}))
-  if (pidAlive(info.pid, info.started)) return { state: 'pending', running: g.name }
+  if (running) return { state: 'pending', running: g.name }
   if (!start) return { state: 'pending', queued: g.name }
   // Every local gate of the lane shares the gate worktree, and cmdGate starts them one at a time:
   // whatever still runs there belongs to an older head. Stop all of it first (its whole session,

@@ -438,8 +438,14 @@ test('a local gate past its deadline fails with 124 and its processes are stoppe
   const r = c.gate('--head', h, '--gates', 'verify', '--wait', '15')
   assert.equal(r.state, 'fail', JSON.stringify(r))
   assert.equal(r.result.rc, 124, 'the exit code GNU `timeout` gives')
-  await sleep(0.3)
-  assert.deepEqual([procsRunning('sleep 35', c.tmp), procsRunning('sleep 36', c.tmp)], [[], []], "the check's whole process group was stopped")
+  // The watchdog signals the group right after it writes the result: give a loaded runner time.
+  let left: number[][] = []
+  for (let i = 0; i < 25; i++) {
+    await sleep(0.2)
+    left = [procsRunning('sleep 35', c.tmp), procsRunning('sleep 36', c.tmp)]
+    if (left.every((x) => x.length === 0)) break
+  }
+  assert.deepEqual(left, [[], []], "the check's whole process group was stopped")
   assert.ok(read(r.result.file).includes('(exit 124)'), read(r.result.file))
 })
 

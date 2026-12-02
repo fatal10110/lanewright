@@ -2882,6 +2882,8 @@ async function gateLocal(a, ctx, g, start) {
   const resF = join13(d, `${key}.json`);
   const logF = join13(d, `${key}.log`);
   const pidF = join13(d, `${key}.pid`);
+  const info = asObj(readJson(pidF, {}));
+  const running = pidAlive(info.pid, info.started);
   const res = readJson(resF, null);
   if (res !== null) {
     const r = asObj(res);
@@ -2901,8 +2903,7 @@ ${tail.join("\n")}
 `);
     return { state: "fail", rc: r.rc ?? null, file: f };
   }
-  const info = asObj(readJson(pidF, {}));
-  if (pidAlive(info.pid, info.started)) return { state: "pending", running: g.name };
+  if (running) return { state: "pending", running: g.name };
   if (!start) return { state: "pending", queued: g.name };
   await stopGates(d);
   const go = ctx.config.needRepo();
