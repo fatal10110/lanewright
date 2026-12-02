@@ -185,6 +185,25 @@ var __lw = (() => {
     });
   }
 
+  // src/shared/models.ts
+  function whenMatches(when, lane) {
+    return Object.entries(when || {}).every(([k, re]) => {
+      const v = lane[k];
+      return v !== void 0 && [].concat(v).some((x) => new RegExp(String(re)).test(String(x)));
+    });
+  }
+  function resolveLaneModels(lane, rules, models) {
+    const rule = (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane)) || {};
+    const M = models || {};
+    const pick = (k, dflt) => lane[k] || rule[k] || dflt || null;
+    return {
+      implModel: pick("implModel", M.impl),
+      implEffort: pick("implEffort", null),
+      reviewModel: pick("reviewModel", M.review),
+      reviewEffort: pick("reviewEffort", null)
+    };
+  }
+
   // src/engine/sync.ts
   function sem(n) {
     let active = 0;
@@ -235,8 +254,8 @@ var __lw = (() => {
       TRACKS: GRAPH ? A.workers || ["w1"] : PLAN.tracks || [],
       TRACK: GRAPH ? A.worker : A.track,
       // Models per role. Nothing is hard-coded here: a role the profile (or args.models) does not name runs
-      // on its agent type's own model (agents/lw-<role>.md). impl/review: a lane's implModel/reviewModel
-      // overrides them for that lane.
+      // on its agent type's own model (agents/lw-<role>.md). impl/review: a lane's implModel/reviewModel,
+      // else the first profile `laneModels` rule that matches the lane, overrides them (laneModels below).
       M: Object.assign({ merge: null, coord: null, deliver: null, scout: null, runner: null, brief: null, impl: null, review: null }, P.models || {}, A.models || {}),
       LANES: A.lanesPerTrack || Math.max(1, Math.floor(SLOTS / 2)),
       MAX_ROUNDS: A.maxRounds || 8,
@@ -318,10 +337,8 @@ var __lw = (() => {
     const ctx = Object.assign({}, c.CTX, laneCtx(c, L));
     return String(text).replace(/\{\{(\w+)\}\}/g, (m, k) => k in ctx ? String(ctx[k]) : m);
   }
-  var matches = (when, L) => Object.entries(when || {}).every(([k, re]) => {
-    const v = L[k];
-    return v !== void 0 && [].concat(v).some((x) => new RegExp(re).test(String(x)));
-  });
+  var matches = whenMatches;
+  var laneModels = (c, L) => resolveLaneModels(L, c.P.laneModels, c.M);
   function laneText(c, L) {
     return (c.T.lanes || []).filter((e) => matches(e.when, L)).map((e) => fill(c, e.text, L)).join("\n");
   }
@@ -751,7 +768,7 @@ ${NO_USER(c)}${c.T.implOverrides ? "\n" + fill(c, c.T.implOverrides, L) : ""}`;
 
   // src/engine/prompts/lane.ts
   function implPrompt(c, L, resume, brief, canCheckpoint) {
-    const { BASE, BASE_REF, GH_REPO, GRAPH, LOCAL, M, MAX_IDLE_MIN, MB, T, TRACK } = c;
+    const { BASE, BASE_REF, GH_REPO, GRAPH, LOCAL, MAX_IDLE_MIN, MB, T, TRACK } = c;
     const D = LANE_DIR(c, L.slug);
     const checkpointRules = canCheckpoint ? `${CHECKPOINTS}your cost is turns x context, so hand over instead of growing):
 - Right after you send the first ready (reason initial): bring ${D}/worklog.md fully up to date (state, PR number, decisions and why, files changed, the exact test commands, open questions) and return status checkpoint. A fresh agent handles the review, CI and conflict rounds from the worklog.
@@ -792,7 +809,7 @@ ${checkpointRules}
 - Skills: Read each SKILL.md once per agent and keep what you need in your notes; never re-read or \`cat\` it again.
 ${IMPL_OVERRIDES(c, L)}
 ${HELPERS(c, L.slug, "impl")}
-${ENV(c, L)}${commitTrailer(c, L.implModel || M.impl, L) ? `- Your commit trailer: ${commitTrailer(c, L.implModel || M.impl, L)}
+${ENV(c, L)}${commitTrailer(c, laneModels(c, L).implModel, L) ? `- Your commit trailer: ${commitTrailer(c, laneModels(c, L).implModel, L)}
 ` : ""}
 ${resume ? "\n" + RESUME + resume : ""}
 Return: status, pr_number, closes, summary (what changed, key files, decisions), followups_filed.`;
@@ -916,10 +933,11 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     const start = (role, resume) => {
       const n = ++runs[role];
       done[role] = null;
-      const model = role === "impl" ? L.implModel || M.impl : L.reviewModel || M.review;
+      const lm = laneModels(ctx, L);
+      const model = role === "impl" ? lm.implModel : lm.reviewModel;
       const opts = role === "impl" ? { label: `impl:${slug}${n > 1 ? "#" + n : ""}`, phase: "Implement", schema: IMPL_SCHEMA } : { label: `review:${slug}${n > 1 ? "#" + n : ""}`, phase: "Review", schema: REVIEWER_SCHEMA };
       if (model) opts.model = model;
-      const effort = role === "impl" ? L.implEffort : L.reviewEffort;
+      const effort = role === "impl" ? lm.implEffort : lm.reviewEffort;
       if (effort) opts.effort = effort;
       const prompt = role === "impl" ? implPrompt(ctx, L, resume, pushed ? null : brief, checkpoints < MAX_CHECKPOINTS) : reviewerPrompt(ctx, L, resume, roundLimit);
       live[role] = agentAs(ctx, role, prompt, opts).catch((e) => {

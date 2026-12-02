@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { AGENT_ROLES, DEFAULT_BRANCH, GATE_KINDS, HELPER_ROLES, INTEGRATE_MODES, NAME_RE, REPO_RE, fullmatch, normalizeGates } from '../shared/names.ts'
 import type { GateSpec } from '../shared/names.ts'
+import { EFFORTS, LANE_MODEL_FIELDS } from '../shared/models.ts'
 import type { Args } from './args.ts'
 import { branchPatternError } from './config.ts'
 import { CliError } from './errors.ts'
@@ -127,12 +128,52 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
       errs.push(`gate ${name}: ${pyStr(g.kind)} gates need GitHub PRs; local mode has none`)
     }
   }
+  if (prof.laneModels !== null && prof.laneModels !== undefined) errs.push(...laneModelsErrors(prof.laneModels))
   // Unset: each run gets its mode's default (CI; none when local).
   if (prof.gates !== null && prof.gates !== undefined) prof.gates = gates
   setdefault('text', {})
   prof.cli = cliPath
   prof.profileFile = f
   return [prof, errs]
+}
+
+/** Every error of a profile's `laneModels` rules; [] when they are valid. */
+export function laneModelsErrors(rules: unknown): string[] {
+  const shape = `laneModels must be a list of {when, ${LANE_MODEL_FIELDS.join(', ')}} rules`
+  if (!Array.isArray(rules)) return [shape]
+  const errs: string[] = []
+  rules.forEach((r, i) => {
+    const at = `laneModels[${i}]`
+    if (!isObj(r)) {
+      errs.push(`${at}: ${shape}`)
+      return
+    }
+    for (const k of Object.keys(r)) {
+      if (k !== 'when' && !pyIn(k, LANE_MODEL_FIELDS)) errs.push(`${at}: unknown field ${pyRepr(k)}`)
+    }
+    if (r.when !== undefined && r.when !== null) {
+      if (!isObj(r.when)) errs.push(`${at}: when maps lane fields (labels, slug, milestone, ...) to regular expressions`)
+      else {
+        for (const [f, re] of Object.entries(r.when)) {
+          let ok = typeof re === 'string'
+          try {
+            if (ok) new RegExp(re as string)
+          } catch {
+            ok = false
+          }
+          if (!ok) errs.push(`${at}: when.${f} must be a JavaScript regular expression`)
+        }
+      }
+    }
+    for (const k of ['implModel', 'reviewModel']) {
+      if (Object.hasOwn(r, k) && !(typeof r[k] === 'string' && pyStrip(r[k] as string))) errs.push(`${at}: ${k} must be a model name or alias`)
+    }
+    for (const k of ['implEffort', 'reviewEffort']) {
+      if (Object.hasOwn(r, k) && !pyIn(r[k], EFFORTS)) errs.push(`${at}: ${k} must be ${EFFORTS.slice(0, -1).join(', ')} or ${EFFORTS[EFFORTS.length - 1]}`)
+    }
+    if (!LANE_MODEL_FIELDS.some((k) => Object.hasOwn(r, k))) errs.push(`${at}: sets none of ${LANE_MODEL_FIELDS.join(', ')}`)
+  })
+  return errs
 }
 
 export async function cmdProfile(a: Args, ctx: Ctx): Promise<number> {

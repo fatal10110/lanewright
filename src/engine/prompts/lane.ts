@@ -2,12 +2,12 @@
 // Prompts: the two long-lived agents of a lane
 // ---------------------------------------------------------------------------
 import { AUTHORITATIVE, CHECKPOINTS, LANE_BRIEF, RESUME, ROUND_LIMIT } from '../../shared/protocol.ts'
-import { ANSWERS, BRANCH, LANE_DIR, LWT, commitTrailer, fill, issuesText, laneText, needsOwner, skill, skillRef, tasksBlock, type RunConfig } from '../context.ts'
+import { ANSWERS, BRANCH, LANE_DIR, LWT, commitTrailer, fill, laneModels, issuesText, laneText, needsOwner, skill, skillRef, tasksBlock, type RunConfig } from '../context.ts'
 import { lw } from '../lw.ts'
 import { ENV, HELPERS, IMPL_OVERRIDES, REVIEW_OVERRIDES, STOP_TOOLS, TESTRULE } from './common.ts'
 
 export function implPrompt(c: RunConfig, L: any, resume: any, brief: any, canCheckpoint: any) {
-  const { BASE, BASE_REF, GH_REPO, GRAPH, LOCAL, M, MAX_IDLE_MIN, MB, T, TRACK } = c
+  const { BASE, BASE_REF, GH_REPO, GRAPH, LOCAL, MAX_IDLE_MIN, MB, T, TRACK } = c
   const D = LANE_DIR(c, L.slug)
   const checkpointRules = canCheckpoint
     ? `${CHECKPOINTS}your cost is turns x context, so hand over instead of growing):
@@ -49,7 +49,7 @@ ${checkpointRules}
 - Skills: Read each SKILL.md once per agent and keep what you need in your notes; never re-read or \`cat\` it again.
 ${IMPL_OVERRIDES(c, L)}
 ${HELPERS(c, L.slug, 'impl')}
-${ENV(c, L)}${commitTrailer(c, L.implModel || M.impl, L) ? `- Your commit trailer: ${commitTrailer(c, L.implModel || M.impl, L)}\n` : ''}
+${ENV(c, L)}${commitTrailer(c, laneModels(c, L).implModel, L) ? `- Your commit trailer: ${commitTrailer(c, laneModels(c, L).implModel, L)}\n` : ''}
 ${resume ? '\n' + RESUME + resume : ''}
 Return: status, pr_number, closes, summary (what changed, key files, decisions), followups_filed.`
 }

@@ -23,6 +23,9 @@
     "deliver": "haiku",
     "scout": "haiku"
   },
+  "laneModels": [
+    {"when": {"labels": "^(quest|scenario|tests)$"}, "implModel": "sonnet", "implEffort": "high"}
+  ],
   "helpers": {
     "java-lookup": {
       "describe": "one exact fact from the Java reference (symbol, constant, opcode, caller list, narrow behavior).",

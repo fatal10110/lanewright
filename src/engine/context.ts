@@ -2,6 +2,7 @@
 // the run's mutable state. Nothing here is a module binding: main() builds one RunContext per
 // Workflow run and passes it down, so a prompt function is a pure function of (ctx, lane, ...).
 import { DEFAULT_BRANCH, INTEGRATE_MODES, REPO_RE, SLUG_RE, AGENT_ROLES, NAME_RE, fullmatch, laneBranch, laneWorktreeName, normalizeGates, reviewWorktreeName } from '../shared/names.ts'
+import { resolveLaneModels, whenMatches } from '../shared/models.ts'
 import type { Runtime } from './runtime.ts'
 import { sem, type Sem } from './sync.ts'
 
@@ -112,8 +113,8 @@ export function buildConfig(args: any, log: Runtime['log']): RunConfig {
     TRACKS: GRAPH ? (A.workers || ['w1']) : (PLAN.tracks || []),
     TRACK: GRAPH ? A.worker : A.track,
     // Models per role. Nothing is hard-coded here: a role the profile (or args.models) does not name runs
-    // on its agent type's own model (agents/lw-<role>.md). impl/review: a lane's implModel/reviewModel
-    // overrides them for that lane.
+    // on its agent type's own model (agents/lw-<role>.md). impl/review: a lane's implModel/reviewModel,
+    // else the first profile `laneModels` rule that matches the lane, overrides them (laneModels below).
     M: Object.assign({ merge: null, coord: null, deliver: null, scout: null, runner: null, brief: null, impl: null, review: null }, P.models || {}, A.models || {}),
     LANES: A.lanesPerTrack || Math.max(1, Math.floor(SLOTS / 2)),
     MAX_ROUNDS: A.maxRounds || 8,
@@ -211,10 +212,10 @@ export function fill(c: RunConfig, text: any, L?: any) {
   return String(text).replace(/\{\{(\w+)\}\}/g, (m, k) => (k in ctx ? String(ctx[k]) : m))
 }
 // `when` matches a lane when every listed lane field (milestone, slug, labels, any field) matches its regex.
-export const matches = (when: any, L: any) => Object.entries(when || {}).every(([k, re]: any) => {
-  const v = L[k]
-  return v !== undefined && ([] as any[]).concat(v).some(x => new RegExp(re).test(String(x)))
-})
+export const matches = whenMatches
+// A lane's implModel/implEffort/reviewModel/reviewEffort: the lane's own, else the first matching
+// `laneModels` rule's, else models.impl/models.review; null leaves it to the agent type (or the session).
+export const laneModels = (c: RunConfig, L: any) => resolveLaneModels(L, c.P.laneModels, c.M)
 // Lane-specific text: entries whose `when` matches the lane.
 export function laneText(c: RunConfig, L: any) {
   return (c.T.lanes || []).filter((e: any) => matches(e.when, L)).map((e: any) => fill(c, e.text, L)).join('\n')

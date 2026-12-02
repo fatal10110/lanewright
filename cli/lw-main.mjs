@@ -716,6 +716,9 @@ var Config = class _Config {
   integrate = "squash";
   /** The profile's gates as written; null: the default for the run's mode. */
   gatesRaw = null;
+  /** The profile's `laneModels` rules and `models` (for `lw graph`'s per-lane models). */
+  laneModels = [];
+  models = {};
   /** The config of a state dir. A missing (or unreadable) profile.json is not an error. */
   static load(state) {
     const c = new _Config();
@@ -746,6 +749,8 @@ var Config = class _Config {
     c.helperTypes = helpers && typeof helpers === "object" && !Array.isArray(helpers) ? pySorted(Object.keys(helpers)) : [];
     c.integrate = get("integrate", "squash");
     c.gatesRaw = get("gates", null);
+    if (Array.isArray(p.laneModels)) c.laneModels = [...p.laneModels];
+    if (p.models && typeof p.models === "object" && !Array.isArray(p.models)) c.models = { ...p.models };
     return c;
   }
   needRepo() {
@@ -1571,8 +1576,30 @@ import { setTimeout as sleep5 } from "node:timers/promises";
 // src/cli/plan.ts
 import { readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
 import { join as join9 } from "node:path";
-var isObj2 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+// src/shared/models.ts
+var LANE_MODEL_FIELDS = ["implModel", "implEffort", "reviewModel", "reviewEffort"];
 var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+function whenMatches(when, lane2) {
+  return Object.entries(when || {}).every(([k, re]) => {
+    const v = lane2[k];
+    return v !== void 0 && [].concat(v).some((x) => new RegExp(String(re)).test(String(x)));
+  });
+}
+function resolveLaneModels(lane2, rules, models) {
+  const rule = (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane2)) || {};
+  const M = models || {};
+  const pick = (k, dflt) => lane2[k] || rule[k] || dflt || null;
+  return {
+    implModel: pick("implModel", M.impl),
+    implEffort: pick("implEffort", null),
+    reviewModel: pick("reviewModel", M.review),
+    reviewEffort: pick("reviewEffort", null)
+  };
+}
+
+// src/cli/plan.ts
+var isObj2 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 var isIssueNumber = (i) => i === true || typeof i === "number" && Number.isInteger(i) && i > 0;
 function laneErrors(l, mode, gateNames, cfg) {
   const errs = [];
@@ -1823,18 +1850,21 @@ async function cmdGraph(a, ctx) {
       if (why) conflicts.push([l1.slug, l2.slug, why]);
     }
   });
+  const models = Object.fromEntries(lanes.map((l) => [l.slug, resolveLaneModels(l, ctx.config.laneModels, ctx.config.models)]));
   const lines = ["graph LR"];
   for (const l of lanes) {
     const issues = pyGet(l, "issues", []);
     const tasks = pyGet(l, "tasks");
     const what = [...issues.map((i) => `#${pyStr(i)}`), ...pyTruthy(tasks) ? [`${tasks.length} task(s)`] : []].join(", ");
-    lines.push(`  ${mermaidId(l.slug)}["${l.slug}<br/>${what}"]`);
+    const m = models[l.slug];
+    const run = Object.values(m).some(Boolean) ? `<br/>impl ${m.implModel || "default"}${m.implEffort ? " " + m.implEffort : ""}, review ${m.reviewModel || "default"}${m.reviewEffort ? " " + m.reviewEffort : ""}` : "";
+    lines.push(`  ${mermaidId(l.slug)}["${l.slug}<br/>${what}${run}"]`);
   }
   for (const l of lanes) {
     for (const d of pyGet(l, "deps", [])) lines.push(`  ${mermaidId(d)} --> ${mermaidId(l.slug)}`);
   }
   for (const [x, y, why] of conflicts) lines.push(`  ${mermaidId(x)} -.-|${why}| ${mermaidId(y)}`);
-  out(ctx, { ok: true, levels: graphLevels(lanes), conflicts, mermaid: lines.join("\n") });
+  out(ctx, { ok: true, levels: graphLevels(lanes), conflicts, models, mermaid: lines.join("\n") });
   return 0;
 }
 function runPlan(ctx, run) {
@@ -3032,11 +3062,49 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
       errs.push(`gate ${name}: ${pyStr(g.kind)} gates need GitHub PRs; local mode has none`);
     }
   }
+  if (prof.laneModels !== null && prof.laneModels !== void 0) errs.push(...laneModelsErrors(prof.laneModels));
   if (prof.gates !== null && prof.gates !== void 0) prof.gates = gates;
   setdefault("text", {});
   prof.cli = cliPath;
   prof.profileFile = f;
   return [prof, errs];
+}
+function laneModelsErrors(rules) {
+  const shape = `laneModels must be a list of {when, ${LANE_MODEL_FIELDS.join(", ")}} rules`;
+  if (!Array.isArray(rules)) return [shape];
+  const errs = [];
+  rules.forEach((r, i) => {
+    const at = `laneModels[${i}]`;
+    if (!isObj3(r)) {
+      errs.push(`${at}: ${shape}`);
+      return;
+    }
+    for (const k of Object.keys(r)) {
+      if (k !== "when" && !pyIn(k, LANE_MODEL_FIELDS)) errs.push(`${at}: unknown field ${pyRepr(k)}`);
+    }
+    if (r.when !== void 0 && r.when !== null) {
+      if (!isObj3(r.when)) errs.push(`${at}: when maps lane fields (labels, slug, milestone, ...) to regular expressions`);
+      else {
+        for (const [f, re] of Object.entries(r.when)) {
+          let ok = typeof re === "string";
+          try {
+            if (ok) new RegExp(re);
+          } catch {
+            ok = false;
+          }
+          if (!ok) errs.push(`${at}: when.${f} must be a JavaScript regular expression`);
+        }
+      }
+    }
+    for (const k of ["implModel", "reviewModel"]) {
+      if (Object.hasOwn(r, k) && !(typeof r[k] === "string" && pyStrip(r[k]))) errs.push(`${at}: ${k} must be a model name or alias`);
+    }
+    for (const k of ["implEffort", "reviewEffort"]) {
+      if (Object.hasOwn(r, k) && !pyIn(r[k], EFFORTS)) errs.push(`${at}: ${k} must be ${EFFORTS.slice(0, -1).join(", ")} or ${EFFORTS[EFFORTS.length - 1]}`);
+    }
+    if (!LANE_MODEL_FIELDS.some((k) => Object.hasOwn(r, k))) errs.push(`${at}: sets none of ${LANE_MODEL_FIELDS.join(", ")}`);
+  });
+  return errs;
 }
 async function cmdProfile(a, ctx) {
   const [prof, errs] = resolveProfile(a.file, ctx.cliPath, ctx.cwd);

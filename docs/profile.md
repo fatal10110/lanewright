@@ -48,12 +48,39 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `toolsDir` | none | the project's own agent tools, `{{tools}}` in texts |
 | `skills` | `{}` | `dir` (the skills directory), `implement`, `review`, `fixComments`: skill names the agents Read and follow; leave one out and the agent gets generic steps |
 | `models` | `{}` | model per role: `impl`, `review`, `brief`, `merge`, `coord`, `deliver`, `scout`, `runner`. A role not named runs on its agent type's model: the session model for `impl` and `review`, a small model for the mechanical roles and a mid-size one for `brief` (see Agents below) |
+| `laneModels` | `[]` | rules that pick a lane's `implModel`, `implEffort`, `reviewModel`, `reviewEffort` by its labels, slug or any lane field (below) |
 | `agentTypes` | plugin types | agent type (or list of candidates) per role. `[]` or `null` opts that role into the default subagent, which carries every tool: without it, a role whose types are all missing stops the run before any lane starts |
 | `helpers` | `{}` | helper agents lanes can ask for (below) |
 | `commitTrailer` | none | the line implementation agents end commit messages with |
-| `commitTrailers` | `{}` | trailer per model alias, for lanes that run on another model (`implModel`) |
+| `commitTrailers` | `{}` | trailer per model alias, for lanes that run on another model (the lane's `implModel`, a `laneModels` rule's, or `models.impl`) |
 | `prFooter` | none | the line PR bodies end with |
 | `text` | `{}` | prompt fragments (below) |
+
+## Lane models
+
+`laneModels` chooses what a lane's implementation and review agents run on without naming it on
+every lane of every plan. Each rule has an optional `when` (lane field name to regular expression,
+the same matching as gates and lane texts below: every listed field must match, a list field such as
+`labels` matches when any item does, no `when` matches every lane) and any of `implModel`,
+`implEffort`, `reviewModel`, `reviewEffort` (efforts: `low`, `medium`, `high`, `xhigh`, `max`).
+
+```json
+"laneModels": [
+  {"when": {"labels": "^(quest|scenario|tests)$"}, "implModel": "sonnet", "implEffort": "high"}
+]
+```
+
+Each field is chosen on its own, first hit wins:
+
+1. the lane's own field in the plan;
+2. the FIRST rule whose `when` matches the lane (later matching rules are ignored);
+3. `models.impl` or `models.review` (models only; an effort has no profile default);
+4. the agent type's model (the session model for `lw-impl` and `lw-review`), or the session's effort.
+
+So a lane that sets `implModel` keeps it but still takes the rule's `implEffort` when it sets none.
+`lw profile` checks the rules (known fields, efforts, regular expressions that compile), `lw graph`
+prints the model and effort every lane will run on, and `commitTrailers` picks the trailer of the
+model chosen here.
 
 ## Gates
 
