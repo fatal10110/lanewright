@@ -1,6 +1,5 @@
-// Port of tests/test_threads_refusal.py (ThreadsRefusalTest): the threads gate falls back to REST
-// on a GraphQL refusal, however long gh's message is: the decision reads the whole message, not
-// the last 300 characters that get printed. Same scenarios and assertions, and the same skip.
+// The threads gate falls back to REST on a GraphQL refusal, however long gh's message is: the
+// decision reads the whole message, not the last 300 characters that get printed.
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'

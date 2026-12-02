@@ -1,5 +1,5 @@
-// Port of tests/test_lw.py (LwTest): mailboxes, brokers, tracks, the barrier and the lock,
-// validation, the profile, worktrees, agents and ci-wait. Same scenarios and assertions.
+// The CLI as a separate process: mailboxes, brokers, tracks, the barrier and the lock,
+// validation, the profile, worktrees, agents and ci-wait.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, readdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'

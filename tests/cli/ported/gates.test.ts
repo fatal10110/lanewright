@@ -1,5 +1,5 @@
-// Port of tests/test_gates.py (GateTest): gates, owner approval, integration bases and local
-// mode, against a local bare origin and a fake gh. Same scenarios and assertions.
+// Gates, owner approval, integration bases and local mode, run against a local bare origin and
+// a fake gh.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'

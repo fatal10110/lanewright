@@ -35,7 +35,7 @@ its saved state.
 | `docs/profile.md` | the project profile reference |
 | `examples/` | example plans (dependency graph, waves), the acis_golang profile, and a gated profile (local verify, threads, owner approval) |
 | `sim/lanes_sim.mjs` | offline simulation of the engine with fake agents |
-| `tests/` | CLI tests: `cli/*.test.ts` unit-test the Node CLI; `cli/ported/*.test.ts` run it as a separate process: mailbox and brokers (`lw.test.ts`), gates and integration modes (`gates.test.ts`), graph plans and claims (`graph.test.ts`), run adoption (`adoption.test.ts`), a long GraphQL refusal (`threads-refusal.test.ts`), the forwarder (`forwarder.test.ts`); `cli/ported/helpers.ts` runs the CLI under test (`LW_CLI`) and writes the fake `gh` |
+| `tests/` | CLI tests: `cli/*.test.ts` unit-test the Node CLI; `cli/ported/*.test.ts` run it as a separate process: mailbox and brokers (`lw.test.ts`), gates and integration modes (`gates.test.ts`), graph plans and claims (`graph.test.ts`), run adoption (`adoption.test.ts`), a long GraphQL refusal (`threads-refusal.test.ts`), the forwarder (`forwarder.test.ts`), the Node toolchain: check-engine, build, tsconfigs (`tooling.test.ts`); `cli/ported/helpers.ts` runs the CLI under test (`LW_CLI`) and writes the fake `gh` |
 
 ## Using it in a project
 
