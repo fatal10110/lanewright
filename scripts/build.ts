@@ -7,7 +7,7 @@
 //   src/engine/main.ts -> engine/lanes.js  `export const meta = <src/engine/meta.json>`, an IIFE
 //                                          bundle, then `return await __lw.main({...}, args)`
 //
-// Usage: node scripts/build.ts [root]   (root defaults to the repository root)
+// Usage: node --import tsx scripts/build.ts [root]   (root defaults to the repository root)
 import { build } from 'esbuild'
 import type { BuildOptions } from 'esbuild'
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
