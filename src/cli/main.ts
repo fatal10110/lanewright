@@ -11,22 +11,49 @@ import { COMMANDS, parseCli } from './args.ts'
 import type { Args } from './args.ts'
 import { Config, NO_STATE_COMMANDS, STATE_REQUIRED, stateFromEnv } from './config.ts'
 import type { Env } from './config.ts'
-import { cmdStopcheck } from './coord.ts'
+import { cmdAgents } from './agents.ts'
+import { cmdAnswer, cmdAnswerWait, cmdAsk, cmdRequest, cmdTake } from './brokers.ts'
+import { cmdBarrier, cmdFinishTrack, cmdLock, cmdPause, cmdResume, cmdStop, cmdStopcheck } from './coord.ts'
 import { CliError, UsageError } from './errors.ts'
 import type { Ctx, Streams } from './io.ts'
-import { cmdGraph, cmdValidate } from './plan.ts'
+import { LockError } from './lock.ts'
+import { cmdDrain, cmdRecv, cmdSend, cmdState, cmdStatus } from './mailbox.ts'
+import { cmdClaim, cmdGraph, cmdReleaseWorker, cmdValidate } from './plan.ts'
 import { cmdProfile } from './profile.ts'
+import { pyTruthy } from './pycompat.ts'
 
 /** A command: its exit status (0 when it returns nothing). */
 export type Handler = (a: Args, ctx: Ctx) => Promise<number | void>
 
 /** The commands this CLI runs. Every other command of the table is refused with exit 1. */
 export const HANDLERS: Readonly<Record<string, Handler>> = {
-  profile: cmdProfile,
+  send: cmdSend,
+  recv: cmdRecv,
+  drain: cmdDrain,
+  state: cmdState,
+  status: cmdStatus,
+  ask: cmdAsk,
+  'answer-wait': cmdAnswerWait,
+  answer: cmdAnswer,
+  take: cmdTake,
+  request: cmdRequest,
+  lock: cmdLock,
+  barrier: cmdBarrier,
+  'finish-track': cmdFinishTrack,
+  stop: cmdStop,
+  resume: cmdResume,
+  stopcheck: cmdStopcheck,
+  pause: cmdPause,
   validate: cmdValidate,
   graph: cmdGraph,
-  stopcheck: cmdStopcheck,
+  claim: cmdClaim,
+  'release-worker': cmdReleaseWorker,
+  agents: cmdAgents,
+  profile: cmdProfile,
 }
+
+/** `lw agents` needs the state dir only to install into the project's own .claude/agents. */
+const needsState = (a: Args) => !NO_STATE_COMMANDS.has(a.cmd) && !(a.cmd === 'agents' && (!a.install || pyTruthy(a.dir)))
 
 export interface MainOptions {
   io: Streams
@@ -49,7 +76,7 @@ export async function main(argv: readonly string[], opts: MainOptions): Promise<
     const handler = (opts.handlers ?? HANDLERS)[a.cmd]
     let config = new Config()
     if (a.state) config = Config.load(a.state)
-    else if (!NO_STATE_COMMANDS.has(a.cmd)) throw new CliError(STATE_REQUIRED)
+    else if (needsState(a)) throw new CliError(STATE_REQUIRED)
     if (!handler) throw new CliError(`lw ${a.cmd}: not available in this version of the Node CLI yet`)
     const stopRun = typeof a.run === 'string' && a.run ? a.run : null
     const ctx: Ctx = { config, stopRun, io, env: opts.env, cwd: opts.cwd, cliPath: opts.cliPath }
@@ -62,6 +89,10 @@ export async function main(argv: readonly string[], opts: MainOptions): Promise<
     if (e instanceof CliError) {
       io.stderr(`${e.message}\n`)
       return e.code
+    }
+    if (e instanceof LockError) {
+      io.stderr(`${e.message}\n`)
+      return e.exitCode
     }
     io.stderr(`lw: internal error: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`)
     return 1

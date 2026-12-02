@@ -27,6 +27,11 @@ export const INTEGRATE_MODES = ['squash', 'pr-only', 'local'] as const
 export type IntegrateMode = (typeof INTEGRATE_MODES)[number]
 export const GATE_KINDS = ['ci', 'threads', 'local', 'owner-approval'] as const
 
+/** The engine's roles, each run as a slim lw-<role> agent type (a profile's agentTypes keys). */
+export const AGENT_ROLES = ['coord', 'deliver', 'merge', 'impl', 'review', 'runner', 'scout', 'brief'] as const
+/** The roles a profile helper may run as. */
+export const HELPER_ROLES = ['scout', 'runner'] as const
+
 /** The default lane branch template. */
 export const DEFAULT_BRANCH = 'wf/{slug}'
 

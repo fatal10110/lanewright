@@ -1,14 +1,20 @@
-// Plans: `lw validate` (every check a plan must pass) and `lw graph` (a dependency-graph plan's
-// levels, conflicts and mermaid diagram). Claims and release-worker come with the run state.
+// Plans: `lw validate` (every check a plan must pass), `lw graph` (a dependency-graph plan's
+// levels, conflicts and mermaid diagram), and the claims of a dependency-graph run (`lw claim`,
+// `lw release-worker`).
 // Slugs may look numeric (`101`), so every slug-keyed table is a Map: a plain object would list
 // such keys first and change which cycle or level order is reported.
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { DEAD, FINISHED, SATISFIED, TERMINAL_STATUSES, WAITING } from '../shared/status.ts'
 import { BRANCH_RE, INTEGRATE_MODES, NAME_RE, SLUG_RE, fullmatch, laneBranch, normalizeGates } from '../shared/names.ts'
 import type { Args } from './args.ts'
 import type { Config } from './config.ts'
 import { CliError } from './errors.ts'
-import { out } from './io.ts'
+import { exists, listSorted, readJson } from './fsx.ts'
+import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
+import { asObj, setKeys, statusLine, updateState } from './mailbox.ts'
+import { LockBudget, nowRounded, nowSecs, poll, waitSecs } from './wait.ts'
 import { cmpCodePoints, pyEq, pyGet, pyIn, pyRepr, pyStr, pyStrip, pyTruthy } from './pycompat.ts'
 
 type Obj = Record<string, unknown>
@@ -307,4 +313,217 @@ export async function cmdGraph(a: Args, ctx: Ctx): Promise<number> {
   for (const [x, y, why] of conflicts) lines.push(`  ${mermaidId(x)} -.-|${why}| ${mermaidId(y)}`)
   out(ctx, { ok: true, levels: graphLevels(lanes), conflicts, mermaid: lines.join('\n') })
   return 0
+}
+
+// ---- claims (dependency-graph runs) ---------------------------------------
+// A worker claims the next ready lane under the run's `.claim` lock; claims and statuses are
+// written to lane states (`.state`, nested inside `.claim`). The `.claim` acquisitions of one call
+// are sequential: record the done lanes once, then one per pass of the wait loop, released before
+// each sleep.
+
+/** The run's plan.json, or {} (lw.py run_plan). */
+export function runPlan(ctx: Ctx, run: unknown): Obj {
+  return pyTruthy(run) ? asObj(readJson(join(runDir(ctx, run), 'plan.json'), {})) : {}
+}
+
+/** Every lane directory's state ({} when it has none), in slug order. */
+function laneStates(ctx: Ctx, run: unknown): Map<string, Obj> {
+  const lanes = join(runDir(ctx, run), 'lanes')
+  const res = new Map<string, Obj>()
+  for (const name of listSorted(lanes)) {
+    let dir = false
+    try {
+      dir = statSync(join(lanes, name)).isDirectory()
+    } catch {
+      dir = false
+    }
+    if (dir) res.set(name, asObj(readJson(join(lanes, name, 'state.json'), {})))
+  }
+  return res
+}
+
+/** A worker (re)starts: the lanes its earlier instance claimed in this epoch become claimable. */
+export async function cmdReleaseWorker(a: Args, ctx: Ctx): Promise<void> {
+  check(a.worker, NAME_RE, 'worker')
+  const budget = new LockBudget()
+  const freed: string[] = []
+  await budget.with(join(runDir(ctx, a.run), '.claim.lock'), async () => {
+    for (const [slug, st] of laneStates(ctx, a.run)) {
+      const c = asObj(st.claim)
+      if (pyEq(c.worker, a.worker) && pyEq(c.epoch, a.epoch) && !pyTruthy(c.done)) {
+        await updateState(ctx, a.run, slug, { claim: null }, budget)
+        freed.push(slug)
+      }
+    }
+  })
+  out(ctx, { released: freed })
+}
+
+const RECORDABLE: ReadonlySet<string> = new Set([...TERMINAL_STATUSES, ...WAITING])
+
+/**
+ * Record the lanes a worker finished (--done slug=status,...). Its claim stays, marked done: a
+ * lane is worked at most once per epoch.
+ */
+async function recordDone(a: Args, ctx: Ctx, budget: LockBudget): Promise<void> {
+  for (const item of String(a.done ?? '').split(',').filter((x) => x)) {
+    const i = item.indexOf('=')
+    const [slug, status] = i < 0 ? [item, ''] : [item.slice(0, i), item.slice(i + 1)]
+    check(slug, SLUG_RE, 'lane slug')
+    if (!RECORDABLE.has(status)) continue
+    const st = asObj(readJson(join(laneDir(ctx, a.run, slug), 'state.json'), {}))
+    const claim = pyTruthy(st.claim) ? { ...asObj(st.claim) } : { worker: a.worker, epoch: a.epoch }
+    const changes: Obj = { claim: setKeys(claim, { done: true }) }
+    if (!FINISHED.has(st.status as string)) changes.status = status
+    await updateState(ctx, a.run, slug, changes, budget)
+  }
+}
+
+function claimAnswer(s: string, prev: Obj, retried: boolean, extra: Obj): Obj {
+  // A retried (or recovered) lane resumes as active, whatever status it ended with before.
+  const shown = retried && pyTruthy(prev) ? { ...prev, status: 'active' } : prev
+  return { lane: s, prev, prev_line: pyTruthy(shown) ? statusLine(s, shown) : '', retried, skipped: [], ...extra }
+}
+
+/**
+ * One pass over the graph under the claim lock: skip lanes whose deps can never land, and claim
+ * the first lane that is ready. Returns the answer, or null to wait.
+ */
+async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string>, holding: ReadonlySet<string>,
+  budget: LockBudget): Promise<Obj | null> {
+  const lanes = planLanes(plan).map(asObj)
+  const by = new Map<string, Obj>()
+  for (const l of lanes) by.set(l.slug as string, l)
+  const states = laneStates(ctx, a.run)
+  const state = (s: string) => states.get(s) ?? {}
+  const status = (s: string): string => (pyTruthy(state(s).status) ? state(s).status as string : '')
+  const claim = (s: string) => asObj(state(s).claim)
+  const worked = (s: string) => pyEq(claim(s).epoch, a.epoch) && pyTruthy(claim(s).done)
+  // A merged lane is never retried, even when a relaunch keeps it in the retry list.
+  const retryable = (s: string) => retry.has(s) && status(s) !== 'merged' && !worked(s)
+  const running = [...by.keys()].filter((s) => pyEq(claim(s).epoch, a.epoch) && !pyTruthy(claim(s).done) && !FINISHED.has(status(s)))
+  const depsOf = (s: string) => pyGet(by.get(s) ?? {}, 'deps', []) as string[]
+  const memoDead = new Map<string, boolean>()
+  const memoHeld = new Map<string, boolean>()
+
+  // d will end this epoch without landing: it did (and is not run again), or a dep of it is dead,
+  // so it will be skipped. Transitive, so a retried lane whose own dep is dead counts.
+  const dead = (d: string): boolean => {
+    let v = memoDead.get(d)
+    if (v === undefined) {
+      const st = status(d)
+      if (SATISFIED.has(st) || running.includes(d)) v = false
+      else if (worked(d) || (DEAD.has(st) && st !== 'skipped' && !retryable(d))) v = DEAD.has(st)
+      else v = depsOf(d).some(dead)
+      memoDead.set(d, v)
+    }
+    return v
+  }
+  // d waits for its owner (or stays open, ready), or builds on a lane that does: nothing in this
+  // epoch lands it, so its dependents wait for a later relaunch.
+  const held = (d: string): boolean => {
+    let v = memoHeld.get(d)
+    if (v === undefined) {
+      const st = status(d)
+      if (SATISFIED.has(st) || running.includes(d)) v = false
+      else if (WAITING.has(st) && !retryable(d)) v = true
+      else v = depsOf(d).some(held)
+      memoHeld.set(d, v)
+    }
+    return v
+  }
+
+  // This worker claimed a lane in this epoch that it is not running (the answer was lost on the
+  // way to the workflow): offer it again before anything else.
+  for (const s of running) {
+    if (pyEq(claim(s).worker, a.worker) && !holding.has(s)) {
+      return claimAnswer(s, { ...state(s) }, pyTruthy(claim(s).retried), { reclaimed: true })
+    }
+  }
+  const draining = () => exists(join(runDir(ctx, a.run), 'DRAIN'))
+  const pending: string[] = []
+  const waitingOwner: string[] = []
+  const skipped: string[] = []
+  for (const l of lanes) {
+    const s = l.slug as string
+    const st = status(s)
+    const ds = pyGet(l, 'deps', []) as string[]
+    const retried = retryable(s) && !pyEq(claim(s).epoch, a.epoch)
+    if (running.includes(s) || worked(s)) continue
+    // A skipped lane runs after all once no dep of it is dead any more (retried, or landed by hand).
+    const recovered = st === 'skipped' && !retried && !ds.some(dead)
+    if (FINISHED.has(st) && !retried && !recovered) continue
+    const deads = ds.filter(dead)
+    if (deads.length) {
+      await updateState(ctx, a.run, s, { status: 'skipped', notes: `deps did not land: ${deads.join(', ')}` }, budget)
+      states.set(s, { ...state(s), status: 'skipped' })
+      skipped.push(s)
+      continue
+    }
+    if (ds.some(held)) {
+      waitingOwner.push(s)
+      continue
+    }
+    if (!ds.every((d) => SATISFIED.has(status(d)))) {
+      pending.push(s)
+      continue
+    }
+    if (running.some((r) => conflict(l, by.get(r)!))) {
+      pending.push(s)
+      continue
+    }
+    if (draining() && !pyTruthy(state(s).worktree)) {
+      pending.push(s)
+      continue
+    }
+    const prev = { ...state(s) }
+    await updateState(ctx, a.run, s, {
+      claim: { worker: a.worker, epoch: a.epoch, ts: nowRounded(), retried },
+      ...(retried || recovered ? { status: 'active' } : {}),
+    }, budget)
+    return claimAnswer(s, prev, retried, { skipped })
+  }
+  if (!running.length && !pending.length) return { done: true, skipped, waiting_owner: waitingOwner }
+  if (!running.length && draining()) return { done: true, drain: true, skipped, pending }
+  return null
+}
+
+/**
+ * Claim the next ready lane of a dependency-graph run for a worker, waiting up to --wait. Prints
+ * {lane, prev (its saved state), retried}, {done: true} when nothing is left to claim and nothing
+ * runs, {wait: true} at the deadline, or {stop: true}. --done records the lanes the worker
+ * finished (slug=status,...) in the same call.
+ */
+export async function cmdClaim(a: Args, ctx: Ctx): Promise<void> {
+  check(a.worker, NAME_RE, 'worker')
+  check(a.epoch, NAME_RE, 'epoch')
+  const budget = new LockBudget(a.wait as number)
+  const plan = runPlan(ctx, a.run)
+  if (!Object.hasOwn(plan, 'lanes')) throw new CliError(`${runDir(ctx, a.run)}/plan.json is not a dependency-graph plan (it needs lanes)`)
+  const retry = new Set(String(a.retry ?? '').split(',').filter((x) => x))
+  const holding = new Set(String(a.holding ?? '').split(',').filter((x) => x && x !== '-'))
+  const claimLock = join(runDir(ctx, a.run), '.claim.lock')
+  // Finished lanes are recorded first, whatever happens next (a STOP included).
+  await budget.with(claimLock, () => recordDone(a, ctx, budget))
+  if (a.record_only) {
+    out(ctx, { recorded: true })
+    return
+  }
+  const deadline = nowSecs() + waitSecs(a.wait)
+  for (;;) {
+    if (stopRequested(ctx, a.run)) {
+      out(ctx, { stop: true })
+      return
+    }
+    const res = await budget.with(claimLock, () => claimOnce(a, ctx, plan, retry, holding, budget))
+    if (res) {
+      out(ctx, res)
+      return
+    }
+    if (nowSecs() >= deadline) {
+      out(ctx, { wait: true })
+      return
+    }
+    await poll(ctx.env)
+  }
 }

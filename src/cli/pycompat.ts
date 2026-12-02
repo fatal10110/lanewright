@@ -195,6 +195,17 @@ export function pyJson(v: unknown, indent?: number): string {
 }
 
 /**
+ * json.dumps(..., sort_keys=True): every object, nested ones too, as a Map in code point order of
+ * its keys, for pyJson to print in that order (a plain object would list integer-like keys first).
+ */
+export function pySortKeys(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(pySortKeys)
+  if (v === null || typeof v !== 'object' || v instanceof Map) return v
+  const keys = Object.keys(v).sort(cmpCodePoints)
+  return new Map(keys.map((k) => [k, pySortKeys((v as Record<string, unknown>)[k])]))
+}
+
+/**
  * A --set value: JSON when it parses, else the raw string. `NaN`, `Infinity` and `-Infinity` are
  * not JSON here, so they stay strings (Python stored them as floats that read_json then dropped).
  */

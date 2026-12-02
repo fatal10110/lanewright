@@ -240,7 +240,8 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--broker', choices: BROKERS, default: 'helper' }, epoch,
     { name: '--requeue', type: 'flag', help: 'first call of a broker instance: re-serve unanswered requests an earlier instance took' },
     { name: '--ack', help: 'ids (comma-separated, or -) the workflow received from the last take that returned events; other delivered ids are re-served' },
-    { name: '--tracks', default: '' }, wait()] },
+    { name: '--tracks', default: '' }, wait(),
+    { name: '--requeue-ids', help: 'ids this workflow received but could not answer: put them back to be served again' }] },
   { name: 'request', help: 'one request of the queue', args: [{ name: '--id', required: true }] },
   { name: 'lock', help: 'acquire or release a run lock', args: [{ name: 'action', choices: ['acquire', 'release'] },
     { name: '--name', default: 'merge' }, { name: '--owner', required: true }, wait(),
@@ -280,6 +281,10 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--record-only', type: 'flag', help: 'only record --done; claim nothing' },
     { name: '--holding', help: 'lanes this worker is running (comma-separated, or -); its other open claims are offered again' }, wait()] },
   { name: 'release-worker', help: "release a worker's claims", args: [{ name: '--worker', required: true }, epoch] },
+  { name: 'agents', run: false, help: 'list the slim agent types, or install them into a project', args: [
+    { name: '--install', type: 'flag', help: 'copy the agent types into the project (default <root>/.claude/agents)' },
+    { name: '--dir', help: 'install into this directory instead' },
+    { name: '--force', type: 'flag', help: 'replace installed copies that differ from the shipped ones' }] },
   { name: 'profile', run: false, help: "resolve the project's profile", args: [
     { name: '--file', default: '.lanewright/profile.json', help: "the project's profile (default .lanewright/profile.json)" },
     { name: '--write', type: 'flag', help: 'also write the resolved profile to <state>/profile.json' },

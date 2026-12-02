@@ -3,8 +3,6 @@
 # adds the tests its commands make pass (docs/refactor-plan.md, Phase 1).
 #
 # Phase 1a (#9): profile, validate, graph, and the --state check.
-# test_lw.LwTest.test_names_reaching_paths_are_validated also passes, but only because its commands
-# are not ported yet (exit 1): it joins with them in 1b.
 tests.test_lw.LwTest.test_validate_plan
 tests.test_lw.LwTest.test_validate_applies_the_profile_branch_pattern
 tests.test_lw.LwTest.test_state_dir_is_required
@@ -20,3 +18,50 @@ tests.test_graph.GraphTest.test_graph_levels_conflicts_and_mermaid
 tests.test_graph.GraphTest.test_validate_and_graph_report_malformed_plans_instead_of_crashing
 tests.test_graph.GraphTest.test_example_graph_plan
 tests.test_graph.GraphTest.test_lanes_must_be_objects_and_touches_plain_paths
+
+# Phase 1b (#10): run state (send, recv, drain, state, status), the broker queues (ask, answer,
+# answer-wait, take, request), run coordination (lock, barrier, finish-track, pause, stop, resume),
+# claims (claim, release-worker), agents, and the profile's helper-role and agentTypes checks.
+tests.test_lw.LwTest.test_box_cursor_consumes_in_order
+tests.test_lw.LwTest.test_recv_wakes_on_send
+tests.test_lw.LwTest.test_peek_does_not_consume
+tests.test_lw.LwTest.test_drain_skips_stale_messages
+tests.test_lw.LwTest.test_stop_releases_waiters
+tests.test_lw.LwTest.test_ask_needs_live_broker_then_round_trips
+tests.test_lw.LwTest.test_helper_types_come_from_the_profile
+tests.test_lw.LwTest.test_brokers_take_only_their_types
+tests.test_lw.LwTest.test_taken_request_counts_as_live_broker
+tests.test_lw.LwTest.test_relaunched_broker_requeues_unanswered_requests
+tests.test_lw.LwTest.test_unacked_delivery_is_served_again
+tests.test_lw.LwTest.test_requeue_ids_serves_an_unanswered_request_again
+tests.test_lw.LwTest.test_requeue_skips_ended_lanes_and_old_requests
+tests.test_lw.LwTest.test_dropped_merge_orphan_answers_retry
+tests.test_lw.LwTest.test_answer_wait_reports_stop
+tests.test_lw.LwTest.test_markers_are_per_epoch
+tests.test_lw.LwTest.test_take_stops_when_all_tracks_finished
+tests.test_lw.LwTest.test_lock_is_exclusive_and_reentrant
+tests.test_lw.LwTest.test_stale_lock_is_stolen
+tests.test_lw.LwTest.test_barrier_passes_when_every_track_arrives
+tests.test_lw.LwTest.test_names_reaching_paths_are_validated
+tests.test_lw.LwTest.test_send_once_skips_a_duplicate
+tests.test_lw.LwTest.test_history_drain_lets_a_retried_lane_receive_its_final
+tests.test_lw.LwTest.test_resume_clears_stop_and_drain
+tests.test_lw.LwTest.test_agents_lists_slim_types_and_installs_them
+tests.test_lw.LwTest.test_profile_checks_helper_roles_and_agent_types
+tests.test_graph.GraphTest.test_claims_follow_deps_and_conflicts
+tests.test_graph.GraphTest.test_dead_deps_skip_and_owner_waits
+tests.test_graph.GraphTest.test_lanes_further_behind_a_waiting_lane_do_not_hold_the_run_open
+tests.test_graph.GraphTest.test_retrying_a_lane_whose_dep_is_still_dead_ends_the_run
+tests.test_graph.GraphTest.test_a_merged_lane_is_never_retried
+tests.test_graph.GraphTest.test_resume_and_retry
+tests.test_graph.GraphTest.test_stopped_lanes_resume_on_relaunch
+tests.test_graph.GraphTest.test_worker_restart_releases_its_claims
+tests.test_graph.GraphTest.test_claim_waits_for_a_lane_to_finish
+tests.test_graph.GraphTest.test_stop_and_drain
+tests.test_graph.GraphTest.test_record_only_claims_nothing
+tests.test_graph.GraphTest.test_a_retried_dep_that_fails_again_ends_the_run
+tests.test_graph.GraphTest.test_done_is_recorded_even_when_stopping
+tests.test_graph.GraphTest.test_a_lost_claim_is_offered_again
+tests.test_graph.GraphTest.test_release_worker_keeps_done_claims
+tests.test_graph.GraphTest.test_a_skipped_lane_recovers_when_its_dep_lands
+tests.test_graph.GraphTest.test_claim_needs_a_graph_plan

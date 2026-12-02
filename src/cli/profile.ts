@@ -2,7 +2,7 @@
 // check it; `--write` stores the result as <state>/profile.json for every later command.
 import { mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
-import { DEFAULT_BRANCH, GATE_KINDS, INTEGRATE_MODES, NAME_RE, REPO_RE, fullmatch, normalizeGates } from '../shared/names.ts'
+import { AGENT_ROLES, DEFAULT_BRANCH, GATE_KINDS, HELPER_ROLES, INTEGRATE_MODES, NAME_RE, REPO_RE, fullmatch, normalizeGates } from '../shared/names.ts'
 import type { GateSpec } from '../shared/names.ts'
 import type { Args } from './args.ts'
 import { branchPatternError } from './config.ts'
@@ -94,6 +94,17 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
   for (const [name, h] of Object.entries(helpers)) {
     if (!fullmatch(NAME_RE, name) || name === 'merge') errs.push(`bad helper name ${pyRepr(name)}`)
     if (!isObj(h) || typeof h.describe !== 'string') errs.push(`helper ${name}: needs a describe line`)
+    else if (h.role !== null && h.role !== undefined && !pyIn(h.role, HELPER_ROLES)) {
+      errs.push(`helper ${name}: role must be one of ${HELPER_ROLES.join(', ')} (or name a project agentType)`)
+    }
+  }
+  // A role's agent type: a name, a list of names, or [] (the default subagent, every tool); an
+  // empty name is not a silent opt-in to every tool.
+  const typeName = (t: unknown) => typeof t === 'string' && pyStrip(t) !== ''
+  const at = pyTruthy(prof.agentTypes) ? prof.agentTypes : {}
+  if (!isObj(at) || Object.entries(at).some(([r, t]) => !pyIn(r, AGENT_ROLES)
+    || !(t === null || typeName(t) || (Array.isArray(t) && t.every(typeName))))) {
+    errs.push(`agentTypes maps a role (${AGENT_ROLES.join(', ')}) to a type name, a list of them, or [] (the default subagent, every tool)`)
   }
   const integrate = setdefault('integrate', 'squash')
   if (!pyIn(integrate, INTEGRATE_MODES)) errs.push(`integrate must be one of ${INTEGRATE_MODES.join(', ')}`)
