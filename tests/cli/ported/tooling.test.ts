@@ -1,6 +1,5 @@
-// Port of tests/test_tooling.py: the Node toolchain (scripts/check-engine.mjs, scripts/build.mjs,
-// the engine and CLI tsconfigs). Same scenarios, assertions and skip: they need `npm ci`
-// (typescript, esbuild).
+// The Node toolchain (scripts/check-engine.mjs, scripts/build.mjs, the engine and CLI
+// tsconfigs). The tests skip without `npm ci` (typescript, esbuild).
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'

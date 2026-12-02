@@ -1,7 +1,7 @@
-// Port of tests/test_forwarder.py: cli/lw.py is a forwarder to the Node CLI (cli/lw.mjs): same
+// cli/lw.py is a forwarder to the Node CLI (cli/lw.mjs): same
 // output, exit code and working directory, through a symlink too, and a plain stderr message (no
 // traceback) when node is missing. It runs cli/lw.py directly, whatever LW_CLI names.
-// Same scenarios, assertions and skips (plus: python3 must be on PATH to run the forwarder).
+// python3 must be on PATH to run the forwarder; the test skips otherwise. Both go in the release after 0.2.0.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { closeSync, existsSync, openSync, symlinkSync, writeFileSync } from 'node:fs'

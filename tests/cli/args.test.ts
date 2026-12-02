@@ -79,7 +79,7 @@ test('-h and --help return the help text', () => {
 
 test('usage lists the positionals after the options, as argparse does', () => {
   const spec = (name: string) => COMMANDS.find((c) => c.name === name)!
-  // python3 cli/lw.py lock -h, with the line wrapping joined
+  // argparse's `lw lock -h`, with the line wrapping joined
   assert.equal(usage(spec('lock')), 'usage: lw lock [-h] --run RUN [--name NAME] --owner OWNER [--wait WAIT] [--stale-min STALE_MIN] [--force] {acquire,release}')
   assert.equal(usage(spec('validate')), 'usage: lw validate [-h] plan')
 })

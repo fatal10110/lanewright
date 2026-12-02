@@ -26,8 +26,6 @@ jobs:
           v=$(git --version | awk '{print $3}')
           printf '%s\n%s\n' 2.38 "$v" | sort -V -C || { echo "git $v is older than 2.38"; exit 1; }
       - run: npm ci
-      # npm run check runs the Python suite twice: against tests/reference/lw_py.py and, with
-      # LW_CLI="node cli/lw.mjs", against the Node CLI.
       - run: npm run check
       - name: No tracked file changed
         run: |
