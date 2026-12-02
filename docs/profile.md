@@ -123,7 +123,9 @@ boundary.
 
 Workflow agents cannot spawn subagents, so lanes ask the helper broker (`lw ask --type <name>`).
 The merger starts the helper broker, beside its merge loop, on the run's first helper request
-(its takes watch for one with `lw take --helpers`), and accepts helper requests while it is alive;
+(its takes watch for one with `lw take --helpers`), and accepts helper requests while it is alive.
+The merger looks for helper requests only between merges, so a first request that arrives during a
+merge (its gates, a CI wait) waits until that merge finishes. Once started, the broker serves on its own;
 a run whose lanes ask for no helper runs no helper agent and no helper poll. Each helper:
 
 ```json
