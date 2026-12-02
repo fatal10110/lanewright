@@ -54,6 +54,8 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `commitTrailer` | none | the line implementation agents end commit messages with |
 | `commitTrailers` | `{}` | trailer per model alias, for lanes that run on another model (the lane's `implModel`, a `laneModels` rule's, or `models.impl`) |
 | `prFooter` | none | the line PR bodies end with |
+| `checkpointCalls` | 60 | a whole number of at least 1: an implementation agent hands over to a fresh agent (writes its worklog, returns `checkpoint`, and the next agent starts from the `RESUME:` prompt) after about this many tool calls. The engine cannot see an agent's token count, so tool calls stand in for its context size: a lower value means shorter contexts and more handovers. The `checkpointCalls` run arg wins |
+| `maxCheckpoints` | 6 | a whole number of at least 0: handovers per lane; once they are spent the next agent is told none are left and finishes the lane. `0` never hands over. The `maxCheckpoints` run arg wins |
 | `text` | `{}` | prompt fragments (below) |
 
 ## Lane models

@@ -85,6 +85,12 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
   if (w !== null && w !== undefined && !(typeof w === 'number' && w >= 1 && w <= 540)) {
     errs.push("worktreeSetupWait must be a number of seconds from 1 to 540 (agents' Bash calls end at 600)")
   }
+  for (const [k, min] of [['checkpointCalls', 1], ['maxCheckpoints', 0]] as const) {
+    const v = prof[k]
+    if (v !== null && v !== undefined && !(typeof v === 'number' && Number.isInteger(v) && v >= min)) {
+      errs.push(`${k} must be a whole number of at least ${min}`)
+    }
+  }
   if (pyTruthy(prof.branchPattern)) {
     const e = branchPatternError(prof.branchPattern)
     if (e) errs.push(`branchPattern: ${e}`)

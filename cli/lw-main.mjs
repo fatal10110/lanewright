@@ -3143,6 +3143,12 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
   if (w !== null && w !== void 0 && !(typeof w === "number" && w >= 1 && w <= 540)) {
     errs.push("worktreeSetupWait must be a number of seconds from 1 to 540 (agents' Bash calls end at 600)");
   }
+  for (const [k, min] of [["checkpointCalls", 1], ["maxCheckpoints", 0]]) {
+    const v = prof[k];
+    if (v !== null && v !== void 0 && !(typeof v === "number" && Number.isInteger(v) && v >= min)) {
+      errs.push(`${k} must be a whole number of at least ${min}`);
+    }
+  }
   if (pyTruthy(prof.branchPattern)) {
     const e = branchPatternError(prof.branchPattern);
     if (e) errs.push(`branchPattern: ${e}`);

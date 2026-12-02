@@ -50,6 +50,10 @@ export interface Profile {
   toolsDir?: string
   worktreeSetup?: string
   worktreeSetupWait?: number
+  /** Tool calls after which an implementation agent hands over to a fresh one (default 60). */
+  checkpointCalls?: number
+  /** Handovers per lane (default 6); the run arg wins. */
+  maxCheckpoints?: number
   cli: string
   profileFile: string
   [key: string]: unknown
