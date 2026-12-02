@@ -24,7 +24,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `repo` | required | GitHub `owner/name` the PRs go to |
 | `root` | `.` | the git checkout lane worktrees are cut from (the primary checkout; agents never write in it) |
 | `worktrees` | `<root>-worktrees` | where lane (`wf-<slug>`) and review (`review-<slug>`) worktrees live |
-| `state` | `<worktrees>/.lanewright` | run state: `<state>/<run>/` per run, `<state>/profile.json` |
+| `state` | `<worktrees>/.lanewright` | run state: `<state>/<run>/` per run, `<state>/profile.json`; must be on a local filesystem (the CLI's locks are POSIX `fcntl` locks) |
 | `base` | `main` | the branch lanes start from and merge into |
 | `branch` | `wf/{slug}` | a lane's branch; a lane's own `branch` wins |
 | `branchPattern` | none | a regex every lane branch must match (`lw validate`) |
