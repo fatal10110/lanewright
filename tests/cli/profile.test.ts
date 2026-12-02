@@ -54,3 +54,13 @@ test('errors in Python order with Python reprs', () => {
     "bad helper name 'merge'", "bad helper name 'a b'", 'helper a b: needs a describe line',
     'gates must be a list of gate names or {kind, ...} objects'])
 })
+
+test('checkpointCalls and maxCheckpoints must be whole numbers in range', () => {
+  const ok = project('ckpt-ok', { repo: 'acme/app', checkpointCalls: 25, maxCheckpoints: 0 })
+  assert.deepEqual(resolveProfile('.lanewright/profile.json', '/cli', ok)[1], [])
+  const bad = project('ckpt-bad', { repo: 'acme/app', checkpointCalls: 0, maxCheckpoints: 1.5 })
+  assert.deepEqual(resolveProfile('.lanewright/profile.json', '/cli', bad)[1], [
+    'checkpointCalls must be a whole number of at least 1', 'maxCheckpoints must be a whole number of at least 0'])
+  const str = project('ckpt-str', { repo: 'acme/app', checkpointCalls: '25' })
+  assert.deepEqual(resolveProfile('.lanewright/profile.json', '/cli', str)[1], ['checkpointCalls must be a whole number of at least 1'])
+})

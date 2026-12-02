@@ -7,12 +7,12 @@ import { lw } from '../lw.ts'
 import { ENV, HELPERS, IMPL_OVERRIDES, REVIEW_OVERRIDES, STOP_TOOLS, TESTRULE } from './common.ts'
 
 export function implPrompt(c: RunConfig, L: any, resume: any, brief: any, canCheckpoint: any) {
-  const { BASE, BASE_REF, GH_REPO, GRAPH, LOCAL, MAX_IDLE_MIN, MB, T, TRACK } = c
+  const { BASE, BASE_REF, CHECKPOINT_CALLS, GH_REPO, GRAPH, LOCAL, MAX_IDLE_MIN, MB, T, TRACK } = c
   const D = LANE_DIR(c, L.slug)
   const checkpointRules = canCheckpoint
     ? `${CHECKPOINTS}your cost is turns x context, so hand over instead of growing):
 - Right after you send the first ready (reason initial): bring ${D}/worklog.md fully up to date (state, PR number, decisions and why, files changed, the exact test commands, open questions) and return status checkpoint. A fresh agent handles the review, CI and conflict rounds from the worklog.
-- Any other time your conversation has grown long (about 60 tool calls since you started, or a context warning) and you are at a clean point (edits saved, worklog listing the exact remaining steps), or you are about to wait on recv after a long round: update the worklog and return status checkpoint. Never checkpoint in the middle of an edit, with uncommitted work the worklog does not describe, or with a message read but not handled.`
+- Any other time your conversation has grown long (about ${CHECKPOINT_CALLS} tool calls since you started, or a context warning) and you are at a clean point (edits saved, worklog listing the exact remaining steps), or you are about to wait on recv after a long round: update the worklog and return status checkpoint. Never checkpoint in the middle of an edit, with uncommitted work the worklog does not describe, or with a message read but not handled.`
     : `CHECKPOINTS: none are left for this lane. Never return status checkpoint; keep working until the final message or another return the protocol names.`
   const impl = skill(c, 'implement')
   const fixer = skill(c, 'fixComments')

@@ -231,6 +231,9 @@ var __lw = (() => {
 
   // src/engine/context.ts
   var ROLES = AGENT_ROLES;
+  function wholeNumber(v, min) {
+    return typeof v === "number" && Number.isInteger(v) && v >= min ? v : void 0;
+  }
   function buildConfig(args, log) {
     const A = args || {};
     const P = A.profile || {};
@@ -275,7 +278,11 @@ var __lw = (() => {
       BRIEF: A.brief !== false,
       // An implementation agent returns "checkpoint" to hand over to a fresh agent with an empty context;
       // checkpoints are not failures and do not use the restart budget.
-      MAX_CHECKPOINTS: A.maxCheckpoints === void 0 ? 6 : A.maxCheckpoints,
+      // The arg wins over the profile; a value that is not a whole number in range falls back.
+      MAX_CHECKPOINTS: wholeNumber(A.maxCheckpoints, 0) ?? wholeNumber(P.maxCheckpoints, 0) ?? 6,
+      // The engine cannot see an agent's tokens: an implementation agent hands over after about this
+      // many tool calls (the proxy for a context threshold, docs/profile.md).
+      CHECKPOINT_CALLS: wholeNumber(A.checkpointCalls, 1) ?? wholeNumber(P.checkpointCalls, 1) ?? 60,
       EPOCH: String(A.epoch || "1"),
       RETRY: A.retry || [],
       HELPERS_DEF: P.helpers || {},
@@ -772,11 +779,11 @@ ${NO_USER(c)}${c.T.implOverrides ? "\n" + fill(c, c.T.implOverrides, L) : ""}`;
 
   // src/engine/prompts/lane.ts
   function implPrompt(c, L, resume, brief, canCheckpoint) {
-    const { BASE, BASE_REF, GH_REPO, GRAPH, LOCAL, MAX_IDLE_MIN, MB, T, TRACK } = c;
+    const { BASE, BASE_REF, CHECKPOINT_CALLS, GH_REPO, GRAPH, LOCAL, MAX_IDLE_MIN, MB, T, TRACK } = c;
     const D = LANE_DIR(c, L.slug);
     const checkpointRules = canCheckpoint ? `${CHECKPOINTS}your cost is turns x context, so hand over instead of growing):
 - Right after you send the first ready (reason initial): bring ${D}/worklog.md fully up to date (state, PR number, decisions and why, files changed, the exact test commands, open questions) and return status checkpoint. A fresh agent handles the review, CI and conflict rounds from the worklog.
-- Any other time your conversation has grown long (about 60 tool calls since you started, or a context warning) and you are at a clean point (edits saved, worklog listing the exact remaining steps), or you are about to wait on recv after a long round: update the worklog and return status checkpoint. Never checkpoint in the middle of an edit, with uncommitted work the worklog does not describe, or with a message read but not handled.` : `CHECKPOINTS: none are left for this lane. Never return status checkpoint; keep working until the final message or another return the protocol names.`;
+- Any other time your conversation has grown long (about ${CHECKPOINT_CALLS} tool calls since you started, or a context warning) and you are at a clean point (edits saved, worklog listing the exact remaining steps), or you are about to wait on recv after a long round: update the worklog and return status checkpoint. Never checkpoint in the middle of an edit, with uncommitted work the worklog does not describe, or with a message read but not handled.` : `CHECKPOINTS: none are left for this lane. Never return status checkpoint; keep working until the final message or another return the protocol names.`;
     const impl = skill(c, "implement");
     const fixer = skill(c, "fixComments");
     return `${TESTRULE(c, L)}
