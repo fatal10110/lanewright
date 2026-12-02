@@ -65,8 +65,11 @@ function argUsage(a: ArgSpec): string {
   return a.required ? body : `[${body}]`
 }
 
+/** argparse's usage line: `[-h]`, the options in table order, then the positionals. */
 export function usage(spec: CommandSpec): string {
-  return `usage: ${PROG} ${spec.name} ${['[-h]', ...actions(spec).map(argUsage)].join(' ')}`
+  const acts = actions(spec)
+  const ordered = [...acts.filter(isOpt), ...acts.filter((a) => !isOpt(a))]
+  return `usage: ${PROG} ${spec.name} ${['[-h]', ...ordered.map(argUsage)].join(' ')}`
 }
 
 export function topUsage(commands: readonly CommandSpec[]): string {

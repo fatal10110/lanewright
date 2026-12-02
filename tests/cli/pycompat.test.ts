@@ -50,6 +50,11 @@ test('parse_value stores NaN, Infinity and -Infinity as strings', () => {
   assert.equal(parseValue('true'), true)
   assert.equal(parseValue('review'), 'review')
   assert.deepEqual(parseSets(['stage=review', 'pr=7', 'x=a=b', 'n=NaN']), { stage: 'review', pr: 7, x: 'a=b', n: 'NaN' })
+  const proto = parseSets(['__proto__={"polluted": true}'])
+  assert.equal(Object.getPrototypeOf(proto), Object.prototype, '__proto__ is a plain key, not the prototype')
+  assert.deepEqual(Object.keys(proto), ['__proto__'])
+  assert.deepEqual(Object.getOwnPropertyDescriptor(proto, '__proto__')?.value, { polluted: true })
+  assert.equal(pyJson(proto), '{"__proto__": {"polluted": true}}')
   assert.throws(() => parseSets(['nokey']), (e: unknown) => e instanceof CliError && e.message === "--set wants key=value, got 'nokey'")
 })
 

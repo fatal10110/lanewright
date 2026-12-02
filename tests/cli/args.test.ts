@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { COMMANDS, parseCli } from '../../src/cli/args.ts'
+import { COMMANDS, parseCli, usage } from '../../src/cli/args.ts'
 import type { Args } from '../../src/cli/args.ts'
 import { UsageError } from '../../src/cli/errors.ts'
 
@@ -75,4 +75,11 @@ test('-h and --help return the help text', () => {
     const r = parseCli(argv, COMMANDS, null)
     assert.ok('help' in r && r.help.startsWith('usage: lw'), argv.join(' '))
   }
+})
+
+test('usage lists the positionals after the options, as argparse does', () => {
+  const spec = (name: string) => COMMANDS.find((c) => c.name === name)!
+  // python3 cli/lw.py lock -h, with the line wrapping joined
+  assert.equal(usage(spec('lock')), 'usage: lw lock [-h] --run RUN [--name NAME] --owner OWNER [--wait WAIT] [--stale-min STALE_MIN] [--force] {acquire,release}')
+  assert.equal(usage(spec('validate')), 'usage: lw validate [-h] plan')
 })

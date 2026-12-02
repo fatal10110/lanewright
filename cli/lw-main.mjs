@@ -223,7 +223,9 @@ function argUsage(a) {
   return a.required ? body : `[${body}]`;
 }
 function usage(spec) {
-  return `usage: ${PROG} ${spec.name} ${["[-h]", ...actions(spec).map(argUsage)].join(" ")}`;
+  const acts = actions(spec);
+  const ordered = [...acts.filter(isOpt), ...acts.filter((a) => !isOpt(a))];
+  return `usage: ${PROG} ${spec.name} ${["[-h]", ...ordered.map(argUsage)].join(" ")}`;
 }
 function topUsage(commands) {
   return `usage: ${PROG} [-h] [--state STATE] {${commands.map((c) => c.name).join(",")}} ...`;
@@ -607,7 +609,7 @@ function branchPatternError(src) {
       i = j;
     } else if (c === "(" && src[i + 1] === "?") {
       const rest = src.slice(i + 2);
-      if (rest.startsWith("P")) return "(?P...) is Python-only; write a named group as (?<name>...)";
+      if (rest.startsWith("P")) return "(?P...) is Python-only; write a plain group (...) instead";
       if (rest.startsWith("#")) return "(?#...) comments are Python-only";
       if (/^(?:[aiLmsux]+(?:-[imsx]*)?|-[imsx]+)[:)]/.test(rest)) return "inline flags such as (?i) are Python-only";
     } else if (c === "{" && /^\{,\d+\}/.test(src.slice(i))) {

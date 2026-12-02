@@ -206,13 +206,17 @@ export function parseValue(v: string): unknown {
   }
 }
 
-/** --set key=value pairs into an object, in order (a later key wins). */
+/**
+ * --set key=value pairs into an object, in order (a later key wins). Keys are defined as own data
+ * properties, so `__proto__=...` stores a key named `__proto__` (as Python's dict does) instead of
+ * setting the object's prototype.
+ */
 export function parseSets(pairs: readonly string[] | null | undefined): Record<string, unknown> {
   const res: Record<string, unknown> = {}
   for (const p of pairs ?? []) {
     const i = p.indexOf('=')
     if (i < 0) throw new CliError(`--set wants key=value, got ${pyRepr(p)}`)
-    res[p.slice(0, i)] = parseValue(p.slice(i + 1))
+    Object.defineProperty(res, p.slice(0, i), { value: parseValue(p.slice(i + 1)), enumerable: true, writable: true, configurable: true })
   }
   return res
 }

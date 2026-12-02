@@ -36,7 +36,7 @@ export function branchPatternError(src: unknown): string | null {
       i = j
     } else if (c === '(' && src[i + 1] === '?') {
       const rest = src.slice(i + 2)
-      if (rest.startsWith('P')) return '(?P...) is Python-only; write a named group as (?<name>...)'
+      if (rest.startsWith('P')) return '(?P...) is Python-only; write a plain group (...) instead'
       if (rest.startsWith('#')) return '(?#...) comments are Python-only'
       if (/^(?:[aiLmsux]+(?:-[imsx]*)?|-[imsx]+)[:)]/.test(rest)) return 'inline flags such as (?i) are Python-only'
     } else if (c === '{' && /^\{,\d+\}/.test(src.slice(i))) {
