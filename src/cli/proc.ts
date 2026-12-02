@@ -1,4 +1,4 @@
-// Processes the CLI starts and watches (lw.py proc_started, pid_alive, session_pids, kill_session):
+// Processes the CLI starts and watches (the old Python CLI: proc_started, pid_alive, session_pids, kill_session):
 // the detached worktree setup and local gate checks, each the leader of a session of its own, and
 // the shell quoting of the commands they run. /proc is read where it exists; ps, pgrep and pkill
 // are the fallbacks (each with a 30 s timeout), so a system without procps still works on Linux.

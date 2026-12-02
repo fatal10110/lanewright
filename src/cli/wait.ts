@@ -1,4 +1,4 @@
-// Clocks and waits of the run-state commands (lw.py now, wait_secs, POLL): every wait is capped
+// Clocks and waits of the run-state commands (the old Python CLI: now, wait_secs, POLL): every wait is capped
 // at MAX_WAIT so one call fits in a 10-minute Bash tool timeout, polls sleep LW_POLL seconds, and
 // the locks a call takes wait out of one budget of its own.
 import { setTimeout as sleep } from 'node:timers/promises'

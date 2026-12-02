@@ -1,4 +1,4 @@
-// The merge agent's gates (lw.py gate_* , stop_gate, cmd_gate, cmd_owner_approve): CI and review
+// The merge agent's gates (the old Python CLI: gate_* , stop_gate, cmd_gate, cmd_owner_approve): CI and review
 // threads on GitHub, local checks run detached in a gate worktree once per head, and the owner's
 // approval of a head (or a clean branch update of it).
 import { randomUUID } from 'node:crypto'

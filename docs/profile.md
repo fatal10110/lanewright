@@ -17,7 +17,7 @@ it) and prints it. The printed JSON is the `profile` argument of every Workflow 
 ### Breaking changes in 0.2.0 (the Node CLI)
 
 - The CLI is `cli/lw.mjs` and needs Node.js 22.13 or later; `lw profile` now writes a `cli` that ends
-  in `.mjs`. `cli/lw.py` stays for one release as a forwarder to it (it is removed in 0.3.0).
+  in `.mjs`.
 - The engine refuses a profile whose `cli` ends in `.py`: rerun `lw profile --write` with the updated
   plugin and pass the profile it prints.
 - `branchPattern` is a JavaScript `RegExp` (below); the Python-only forms are refused by name.
@@ -172,7 +172,7 @@ lane prompts `{{slug}}`, `{{branch}}`, `{{worktree}}`, `{{review_worktree}}`, `{
 | `merge` | extra lines for the merge agent's CI step (flake policy, required labels) |
 | `pr` | PR title and body rules |
 | `implOverrides`, `reviewOverrides` | where the project's skills say something a lane must not do (ask the user, branch by hand) |
-| `stopTools` | project tools that also print STOP for a stopping run: they call `node <cli> --state <state> stopcheck <path>`, with `cli` and `state` from the resolved profile (`cli` ends in `.mjs`; a tool that still runs `python3 <old>/cli/lw.py` reaches Node through the forwarder, for one release) |
+| `stopTools` | project tools that also print STOP for a stopping run: they call `node <cli> --state <state> stopcheck <path>`, with `cli` and `state` from the resolved profile (`cli` ends in `.mjs`; a tool that still runs the removed Python CLI fails: update it) |
 | `preflight` | what the run skill checks before launching (databases, builds) |
 | `lanes` | `[{"when": {"milestone": "^M9\\b"}, "text": "…"}]`: text for the lanes whose fields match every regex |
 

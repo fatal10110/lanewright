@@ -1,4 +1,4 @@
-// Lane mailboxes and lane state (lw.py send, recv, drain, state, status): an implementation agent
+// Lane mailboxes and lane state (the old Python CLI: send, recv, drain, state, status): an implementation agent
 // and a review agent hand off through numbered message files in <run>/lanes/<lane>/box/<box>/.
 //
 // `.seq` is the authority for sequence numbers, read and written under the box's `.seq` lock:
