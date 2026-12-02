@@ -1,0 +1,14 @@
+# Changelog
+
+## 0.2.0
+
+- The CLI is Node: `cli/lw.mjs` (Node >= 22.13, see `engines` in `package.json`), built from
+  `src/cli/`. Its locks live in SQLite databases (`node:sqlite`) instead of `fcntl` lock files.
+- The engine (`engine/lanes.js`) and the simulation (`sim/`) are TypeScript, built from `src/engine/`
+  and `sim/`; the engine is split into modules and passes one run context down.
+- The Python tests are gone; the CLI is covered by the TypeScript tests under `tests/cli/`.
+- `cli/lw.py` only forwards its arguments to `node cli/lw.mjs`, so sessions, profiles and
+  `stopTools` from before 0.2.0 keep working. It is removed in 0.3.0.
+- A run the Python CLI started is adopted by `lw resume` (see `docs/history/refactor-plan.md`,
+  "Upgrade path").
+- Added the MIT `LICENSE`; the plugin manifest names the license, author and homepage.

@@ -6,7 +6,7 @@ description: >
   implementation agent that implements and fixes every review round, CI failure and merge
   conflict (handing over to a fresh agent at context checkpoints), and one long-lived review agent
   that reviews the first push in full, re-reviews only each new delta, and requests the merge. A
-  merger workflow merges serially; a helper workflow runs the project's helper agents. Use when
+  merger workflow merges serially and, once a lane asks for one, runs the project's helper agents. Use when
   the user says "run the lanes", "run the waves", "fan out these issues", "ship these issues in
   parallel", or asks to execute a lanes plan. Starting a run authorizes merging the PRs that pass
   its review loop. Not for a single issue or for reviewing one PR.
@@ -41,8 +41,9 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
   runs the lane's gates (`lw gate`: CI, review threads, local checks, owner approval), and lands
   the lane the way the run integrates: squash-merge (`squash`), leave the PR open (`pr-only`), or
   squash the local branch (`local`). A failed gate or a conflict goes back to the lane.
-- **helper** (one Workflow) serves the profile's helper requests (`lw ask`); workflow agents
-  cannot spawn subagents themselves.
+- **helper broker** serves the profile's helper requests (`lw ask`); workflow agents cannot spawn
+  subagents themselves. The merger starts it inside its own Workflow on the run's first helper
+  request, so a run whose lanes ask for no helper runs no helper agent. Do not launch it yourself.
 
 Per lane: one implementation agent and one review agent (session model unless the profile or the
 lane names another), plus cheap merge, watcher, barrier and deliver agents and any helpers. Tell
@@ -130,15 +131,14 @@ launching unless they approved it already.
 
 The Workflow tool caps concurrent agents per workflow at `min(16, CPUs - 2)`; a lane needs 2 slots
 (implementation + review, or + watcher), so one worker or track runs `floor(slots / 2)` lanes at a
-time. Parallel PRs come from several worker (or track) workflows. Launch them, one merger and one
-helper, all in the same turn, with the same `run`, `epoch`, `plan` and `profile`.
+time. Parallel PRs come from several worker (or track) workflows. Launch them and one merger, all
+in the same turn, with the same `run`, `epoch`, `plan` and `profile`.
 
 A dependency graph: pick the number of workers from the widest level of `lw graph` and the
 machine, name them, and pass the same `workers` list to every Workflow:
 
 ```text
 Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "merger", workers: ["w1", "w2"], plan, profile}})
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "helper", workers: ["w1", "w2"], plan, profile}})
 Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w1", workers: ["w1", "w2"], plan, profile}})
 Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w2", workers: ["w1", "w2"], plan, profile}})
 ```
@@ -147,7 +147,6 @@ Waves and tracks:
 
 ```text
 Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "merger", plan, profile}})
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "helper", plan, profile}})
 Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "track", track: "A", plan, profile}})
 Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "track", track: "B", plan, profile}})
 ```
@@ -170,8 +169,20 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   (clean; waits for the owner, below), `no_change`, `blocked`, `unresolved` (findings after `maxRounds`;
   PR stays open; `retry` resumes it at its last review with a fresh round budget), `stalled` (idle
   `maxIdleMin`, or no first push within `maxImplMin`), `merge_blocked` (the permission system denied the
-  merge: merge by hand, then `lw state --run R --lane S --set status=merged`), `failed`, `skipped`
-  (a dep did not merge), `stopped`.
+  merge: see "Merges the permission system refuses" below), `failed`, `skipped` (a dep did not
+  merge), `stopped`. A status change clears the lane's old `notes` unless the same update sets new
+  ones.
+- **Merges the permission system refuses.** The merge agent merges with
+  `gh api -X PUT repos/<repo>/pulls/<n>/merge -f merge_method=squash -f sha=<head>`. To let it,
+  allow that call in the project's `.claude/settings.json` before the launch:
+  `"permissions": {"allow": ["Bash(gh api -X PUT repos/<repo>/pulls/*/merge *)"]}`. A lane whose
+  merge was refused anyway ends `merge_blocked`: merge its PR by hand, then run
+  `lw landed --run R --lane S` (`--pr N` when the lane state has no PR). It reads the PR through the
+  REST API and refuses (exit 1, nothing recorded) unless it is merged; then it records
+  `status=merged`, `merge_sha`, `pr` and a note, and closes the lane's plan issues that are still
+  open when the PR merged into a branch other than the repository's default one (an integration
+  base: GitHub closes linked issues only for merges into the default branch). Its dependents run at
+  the next claim (relaunch with a new `epoch` if the run has ended).
 - Drain: `lw stop --run <run> --drain` (lanes under way finish, no lane starts). Stop:
   `lw stop --run <run>` (every agent wraps up at its next lw call).
 - **Resume** after a restart, stop, drain or usage limit: `lw resume --run <run>` (clears STOP and
@@ -188,17 +199,19 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   one (Claude Code removes the old one about 14 days later), and a plugin loaded in place
   (`--plugin-dir`, a local-path marketplace) changes under the running agents, whose
   `python3 .../cli/lw.py` calls then reach the Node CLI through the forwarder.
-- A dead merger or helper is relaunched alone with the same `epoch`; its first take re-serves
-  what the dead one took. A crashed worker or track is relaunched alone with the same `epoch`: a
+- A dead merger is relaunched alone with the same `epoch`; its first take re-serves what the dead
+  one took. It starts a new helper broker once the dead one's has not polled for 10 minutes and a
+  helper request waits or was taken and never answered; that broker's first take re-serves them. (A `role: "helper"` Workflow still runs a standalone helper broker, for a run launched
+  that way.) A crashed worker or track is relaunched alone with the same `epoch`: a
   worker first releases the lanes its dead instance claimed and resumes them.
 - Graph runs: a lane anywhere behind an `awaiting_owner` (or `ready`) dep stays pending, not
   skipped, and the run ends listing it under `waiting_owner`; once the owner's lane has merged,
   relaunch with a new epoch and the workers pick it up. `retry` reruns the listed lanes once per
   epoch, resumed from their saved state (never a merged one); a lane skipped because of a dep runs
-  again by itself once that dep is retried or lands (also a dep you merged by hand and marked
-  `merged`), and is skipped again if the retried dep fails again. Retrying a lane whose own dep is
+  again by itself once that dep is retried or lands (also a dep you merged by hand and recorded
+  with `lw landed`), and is skipped again if the retried dep fails again. Retrying a lane whose own dep is
   still dead skips it again: retry the dead dep too. Pass the same `workers` list to
-  the merger and the helper: they end when every listed worker has finished.
+  the merger: it ends when every listed worker has finished.
 
 ## Owner approval
 

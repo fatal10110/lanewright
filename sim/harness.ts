@@ -182,7 +182,8 @@ export function world(cap: number, scen: any) {
     if (kind === 'take') {
       takes.push(prompt)
       if (label === 'take' && scen.$takeFails > 0) { scen.$takeFails--; throw new Error('take crashed') }
-      const evs = scen.$take.shift()
+      // $helperTake (optional): the helper broker's takes, when the merger runs one beside its own.
+      const evs = (scen.$helperTake && /--broker helper/.test(prompt) ? scen.$helperTake : scen.$take).shift()
       if (evs && evs.$reply) return evs.$reply
       return evs ? { events: evs, stop: false } : { events: [], stop: true }
     }
@@ -199,7 +200,8 @@ export function world(cap: number, scen: any) {
   const nullOpts: string[] = [] // labels of calls that passed an option as null (e.g. a model the profile left unset)
   const takes: string[] = []
   // A stand-in for lw claim over the world's lane state: deps merged, no hot conflict with a
-  // running lane, dead deps skip, nothing left -> done.
+  // running lane, dead deps skip, a skipped lane runs once no dep of it is dead (a dep retried or
+  // landed by hand), nothing left -> done.
   const claimed: Record<string, string> = {}
   let claims = 0
   // Posts every final a coordinator prompt sends (lw send --lane <slug> ... final --once): the count.
@@ -226,10 +228,12 @@ export function world(cap: number, scen: any) {
     const st = (s: string) => (state[s] || {}).status || ''
     const running = lanes.filter(l => claimed[l.slug] === 'run' && !['merged', 'no_change', 'unresolved', 'failed', 'stopped', 'awaiting_owner'].includes(st(l.slug)))
     const skipped: string[] = []
+    const dead = (d: string) => ['unresolved', 'failed', 'skipped'].includes(st(d))
     for (const l of lanes) {
-      if (claimed[l.slug] || ['merged', 'no_change', 'skipped', 'unresolved', 'failed', 'awaiting_owner'].includes(st(l.slug)) && !(scen.$retry || []).includes(l.slug)) continue
       const deps: string[] = l.deps || []
-      if (deps.some(d => ['unresolved', 'failed', 'skipped'].includes(st(d)))) { set(l.slug, { status: 'skipped' }); skipped.push(l.slug); continue }
+      const recovered = st(l.slug) === 'skipped' && !deps.some(dead)
+      if (claimed[l.slug] || ['merged', 'no_change', 'skipped', 'unresolved', 'failed', 'awaiting_owner'].includes(st(l.slug)) && !(scen.$retry || []).includes(l.slug) && !recovered) continue
+      if (deps.some(dead)) { set(l.slug, { status: 'skipped' }); skipped.push(l.slug); continue }
       if (!deps.every(d => ['merged', 'no_change'].includes(st(d)))) continue
       if (running.some(r => (r.hot || []).some((h: string) => (l.hot || []).includes(h)))) continue
       claimed[l.slug] = 'run'

@@ -141,7 +141,8 @@ var __lw = (() => {
     properties: {
       events: { type: "array", items: { type: "object", properties: { id: { type: "string" }, type: { type: "string" }, from: { type: "string" } }, required: ["id", "type", "from"] } },
       timeout: { type: "boolean" },
-      stop: { type: "boolean" }
+      stop: { type: "boolean" },
+      helpers: { type: "boolean" }
     },
     required: ["events", "stop"]
   };
@@ -361,7 +362,7 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
     ask: (c, o) => line(c, "ask", { from: o.from, type: o.type, worktree: o.worktree, question: o.question, wait: o.wait }),
     answerWait: (c, o) => line(c, "answer-wait", { id: o.id, wait: o.wait }),
     answer: (c, o) => line(c, "answer", { id: o.id, text: o.text }),
-    take: (c, o) => line(c, "take", { broker: o.broker, epoch: o.epoch, tracks: o.tracks, ack: o.ack, requeueIds: o.requeueIds, wait: o.wait }),
+    take: (c, o) => line(c, "take", { broker: o.broker, epoch: o.epoch, tracks: o.tracks, ack: o.ack, requeueIds: o.requeueIds, helpers: o.helpers, wait: o.wait }),
     barrier: (c, o) => line(c, "barrier", { epoch: o.epoch, wave: o.wave, track: o.track, tracks: o.tracks, wait: o.wait }),
     finishTrack: (c, o) => line(c, "finish-track", { epoch: o.epoch, track: o.track }),
     claim: (c, o) => line(c, "claim", { worker: o.worker, epoch: o.epoch, retry: o.retry, holding: o.holding, done: o.done, recordOnly: o.recordOnly, wait: o.wait }),
@@ -376,7 +377,7 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
   };
 
   // src/engine/prompts/broker.ts
-  function takePrompt(c, broker, first, once, acked, retake) {
+  function takePrompt(c, broker, first, once, acked, retake, helpers = false) {
     const { TAKE_CALLS } = c;
     const cmd = lw.take(c, {
       broker,
@@ -384,6 +385,7 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
       tracks: c.TRACKS,
       ack: first ? void 0 : (acked || []).join(",") || "-",
       requeueIds: retake.length ? retake : void 0,
+      helpers: !once && helpers,
       wait: once ? 5 : 570
     });
     if (once) return `You are a request poller. Run only this Bash command (timeout 600000), copied exactly, exactly once:
@@ -393,7 +395,7 @@ Return the events (id, type, from only), timeout and stop fields it printed. Nev
 ${cmd}${first ? '\nOn the FIRST run only, append " --requeue" to it.' : ""}
 While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most ${TAKE_CALLS} runs in total. Do nothing else between runs.
 As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
-Return the events (id, type, from only), timeout and stop fields of the last run.`;
+Return the events (id, type, from only), timeout${helpers ? ", stop and helpers" : " and stop"} fields of the last run.`;
   }
   function helperPrompt(c, ev) {
     const { RUNDIR, HELPERS_DEF } = c;
@@ -526,14 +528,14 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
     log(`${broker} broker: a poller reported stop but the check did not confirm it; serving on`);
     return c || { events: [], timeout: true };
   }
-  async function serve(ctx, broker, phaseName, onEvents) {
+  async function serve(ctx, broker, phaseName, onEvents, helpers) {
     const { M, RETAKE, rt: { log } } = ctx;
     let requeued = false;
     let acked = [];
     let takeFails = 0;
     for (let polls = 0; polls < 900; ) {
       const retaking = [...RETAKE];
-      let t = await agentAs(ctx, "coord", takePrompt(ctx, broker, !requeued, false, acked, retaking), { label: "take", phase: phaseName, model: M.coord, effort: "low", schema: TAKE_SCHEMA }).catch((e) => {
+      let t = await agentAs(ctx, "coord", takePrompt(ctx, broker, !requeued, false, acked, retaking, !!helpers && helpers.want()), { label: "take", phase: phaseName, model: M.coord, effort: "low", schema: TAKE_SCHEMA }).catch((e) => {
         log(`${broker} broker: take failed: ${String(e).slice(0, 200)}`);
         return null;
       });
@@ -555,13 +557,29 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
       requeued = true;
       if (t.stop && !(t.events || []).length && !(t = await confirmStop(ctx, broker, phaseName, acked))) break;
       if ((t.events || []).length) acked = t.events.map((ev) => String(ev.id));
+      if (t.helpers && helpers && helpers.want()) helpers.start();
       await onEvents(t.events || []);
     }
   }
   async function mergerMain(ctx) {
-    const { LANE_BY, M, TRACKS, rt: { log, phase } } = ctx;
+    const { HELPER_NAMES, LANE_BY, M, TRACKS, rt: { log, phase } } = ctx;
     phase("Merge");
     const handled = [];
+    const helped = [];
+    let helperRun = null;
+    const helpers = {
+      want: () => HELPER_NAMES.length > 0 && !helperRun,
+      start: () => {
+        log("merger: a lane asked for a helper; starting the helper broker");
+        helperRun = helperMain({ ...ctx, RETAKE: /* @__PURE__ */ new Set() }, false).then((r) => {
+          helped.push(...r.served);
+        }, (e) => {
+          log(`merger: the helper broker failed: ${String(e).slice(0, 200)}`);
+        }).then(() => {
+          helperRun = null;
+        });
+      }
+    };
     log(`merger: serving merge requests for tracks ${TRACKS.join(",")}`);
     await serve(ctx, "merge", "Merge", async (events) => {
       for (const ev of events) {
@@ -577,12 +595,13 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
         handled.push(`${slug}: ${m ? m.status : "failed"}`);
         log(`merger: ${slug} ${m ? m.status : "failed"}${m && m.merge_sha ? " " + m.merge_sha : ""}`);
       }
-    });
-    return { handled };
+    }, helpers);
+    while (helperRun) await helperRun;
+    return { handled, served: helped };
   }
-  async function helperMain(ctx) {
+  async function helperMain(ctx, own = true) {
     const { HELPERS_DEF, HELPER_NAMES, M, TRACKS, rt: { agent, log, phase } } = ctx;
-    phase("Helpers");
+    if (own) phase("Helpers");
     const pending = [];
     const perLane = {};
     const counted = /* @__PURE__ */ new Set();

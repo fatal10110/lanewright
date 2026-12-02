@@ -88,6 +88,7 @@ export const TAKE_SCHEMA = {
     events: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, type: { type: 'string' }, from: { type: 'string' } }, required: ['id', 'type', 'from'] } },
     timeout: { type: 'boolean' },
     stop: { type: 'boolean' },
+    helpers: { type: 'boolean' },
   },
   required: ['events', 'stop'],
 }
