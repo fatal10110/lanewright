@@ -459,9 +459,10 @@ ${drain ? `1. ${lw.drain(c, { lane: L.slug, box: "review", kinds: ["no_change", 
 While its output has "timeout": true and no "stop", run it again: at most ${c.WAIT_CALLS} recv runs in total.
 Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.`;
   }
+  var finalLine = (c, f) => lw.send(c, { lane: f.slug, box: "impl", kind: "final", once: true, data: f.data, set: [`status=${f.data.reason}`] });
   function deliverFinalPrompt(c, L, data) {
     return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
-${lw.send(c, { lane: L.slug, box: "impl", kind: "final", once: true, data, set: [`status=${data.reason}`] })}`;
+${finalLine(c, { slug: L.slug, data })}`;
   }
   function retryDrainPrompt(c, L) {
     return `Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
@@ -477,11 +478,12 @@ ${lw.drain(c, { lane: L.slug, box: "impl", kinds: ["final"], history: true })} ;
 ${finish ? `2. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}
 ` : ""}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).`;
   }
-  function claimPrompt(c, done, calls, recordOnly, holding) {
+  function claimPrompt(c, done, calls, holding, finals = []) {
     const retry = c.RETRY.length ? c.RETRY : void 0;
-    if (recordOnly) return `Run only this Bash command (timeout 600000), copied exactly, once, and return its output fields:
-${lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry, done, recordOnly: true, wait: 0 })}`;
-    return `You are a lane claimer. Run only this Bash command (timeout 600000), copied exactly:
+    const first = finals.length ? `First run ${finals.length > 1 ? "each of these commands once, each" : "this command once"} in its own Bash call (timeout 600000), copied exactly: ${finals.length > 1 ? "each delivers" : "it delivers"} the final message of a lane this worker finished.
+${finals.map((f) => finalLine(c, f)).join("\n")}
+Then run` : "Run";
+    return `You are a lane claimer. ${first} only this Bash command (timeout 600000), copied exactly:
 ${lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry, holding: (holding || []).join(",") || "-", done: done.length ? done : void 0, wait: 570 })}
 ${done.length ? 'Drop the " --done ..." part on every later run.\n' : ""}While it prints "wait": true, run it again: at most ${calls} runs in total. Do nothing else.
 Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner), copied exactly.`;
@@ -489,8 +491,16 @@ Return the fields of the last output that are in your schema (lane, prev_line, r
   function workerStartPrompt(c) {
     return `Run only this Bash command (timeout 600000), copied exactly, and return its "lines" array verbatim (empty if absent): ${lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })}`;
   }
-  function workerFinishPrompt(c) {
-    return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}`;
+  function workerFinishPrompt(c, o = {}) {
+    const finish = lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK });
+    const steps = [
+      ...(o.finals || []).map((f) => finalLine(c, f)),
+      ...(o.done || []).length ? [lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry: c.RETRY.length ? c.RETRY : void 0, done: o.done, recordOnly: true, wait: 0 })] : [],
+      ...o.release ? [lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })] : []
+    ];
+    if (!steps.length) return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${finish}`;
+    return `Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
+${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
   }
   function stopPrompt(c, reportStop) {
     return `Run only this Bash command (timeout 600000), copied exactly, and return lines []${reportStop ? ' and stop true if it printed "stop": true' : ""}: ${lw.stop(c)}`;
@@ -886,7 +896,10 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       return {};
     }
   }
-  async function lifecycle(ctx, L, prev, retried) {
+  async function deliverFinal(ctx, slug, data) {
+    await agentAs(ctx, "coord", deliverFinalPrompt(ctx, { slug }, data), { label: `final:${slug}`, phase: "Coordinate", model: ctx.M.coord, effort: "low" });
+  }
+  async function lifecycle(ctx, L, prev, retried, deferFinal = false) {
     const { BRIEF, M, MAX_CHECKPOINTS, MAX_IMPL_MIN, MAX_ROUNDS, RESTARTS, WAIT_CALLS, rt: { log } } = ctx;
     const slug = L.slug;
     const history = [];
@@ -919,8 +932,11 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       });
     };
     const why = (role, r) => `The previous ${role === "impl" ? "implementation" : "review"} agent of this lane exited early (${r.status}: ${(r.summary || "").slice(0, 300)}).`;
-    const sendFinal = async (data) => {
-      await agentAs(ctx, "coord", deliverFinalPrompt(ctx, L, data), { label: `final:${slug}`, phase: "Coordinate", model: M.coord, effort: "low" });
+    const endWith = async (data, res) => {
+      if (deferFinal) return Object.assign(res(), { final: data, exit: live.impl });
+      await deliverFinal(ctx, slug, data);
+      await live.impl;
+      return res();
     };
     if (retried) await agentAs(ctx, "coord", retryDrainPrompt(ctx, L), { label: `drain:${slug}`, phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
     if (BRIEF && !resuming) {
@@ -991,20 +1007,12 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         continue;
       }
       if (!w) {
-        if (++watchFails > 3) {
-          await sendFinal({ reason: "failed" });
-          await live.impl;
-          return { slug, status: "failed", notes: "mailbox watcher failed repeatedly", history, impl: done.impl };
-        }
+        if (++watchFails > 3) return endWith({ reason: "failed" }, () => ({ slug, status: "failed", notes: "mailbox watcher failed repeatedly", history, impl: done.impl }));
         continue;
       }
       watchFails = 0;
       idleMin += WAIT_CALLS * 9.5;
-      if (idleMin > MAX_IMPL_MIN) {
-        await sendFinal({ reason: "stalled" });
-        await live.impl;
-        return { slug, status: "stalled", history, impl: done.impl };
-      }
+      if (idleMin > MAX_IMPL_MIN) return endWith({ reason: "stalled" }, () => ({ slug, status: "stalled", history, impl: done.impl }));
     }
     log(`${slug}: first push ready; review agent starting`);
     start("review", resuming && resuming.stage !== "impl" ? reviewerResume(ctx, L, "A previous review agent for this lane stopped (run restart).") : null);
@@ -1021,20 +1029,19 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       if (role === "review") {
         if (FINAL.includes(r.status)) {
           history.push(`review: ${r.status} — ${(r.summary || "").slice(0, 300)}`);
-          if (!done.impl) {
-            if (r.status !== "stopped") await sendFinal({ reason: r.status, merge_sha: r.merge_sha || "" });
-            await live.impl;
-          }
           log(`${slug}: ${r.status}${r.pr_number ? " (PR #" + r.pr_number + ")" : ""}${r.merge_sha ? " " + r.merge_sha : ""}`);
-          return { slug, status: r.status, pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r };
+          const res = () => ({ slug, status: r.status, pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r });
+          if (done.impl) return res();
+          if (r.status === "stopped") {
+            await live.impl;
+            return res();
+          }
+          return endWith({ reason: r.status, merge_sha: r.merge_sha || "" }, res);
         }
         const implGone = done.impl && seen.impl === runs.impl && (FINAL.includes(done.impl.status) || fails.impl > RESTARTS);
         if (++fails.review > RESTARTS || implGone) {
-          if (!done.impl) {
-            await sendFinal({ reason: "failed" });
-            await live.impl;
-          }
-          return { slug, status: "failed", notes: "review agent exited too often", history, impl: done.impl, review: r };
+          const res = () => ({ slug, status: "failed", notes: "review agent exited too often", history, impl: done.impl, review: r });
+          return done.impl ? res() : endWith({ reason: "failed" }, res);
         }
         history.push(`review#${runs.review} exited: ${r.status}`);
         log(`${slug}: review agent exited (${r.status}); starting a replacement`);
@@ -1144,6 +1151,8 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     const active = /* @__PURE__ */ new Map();
     const results = [];
     let done = [];
+    let finals = [];
+    const exits = [];
     let finished = false;
     let gaveUp = false;
     let fails = 0;
@@ -1151,11 +1160,14 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     for (; ; ) {
       if (!finished && !ctx.STOPPING && active.size < LANES) {
         const sent = done;
+        const sentFinals = finals;
         done = [];
-        const c = await agentAs(ctx, "coord", claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, false, [...active.keys()]), { label: "claim", phase: "Coordinate", model: M.coord, effort: "low", schema: CLAIM_SCHEMA });
+        finals = [];
+        const c = await agentAs(ctx, "coord", claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, [...active.keys()], sentFinals), { label: "claim", phase: "Coordinate", model: M.coord, effort: "low", schema: CLAIM_SCHEMA });
         const L0 = c && c.lane && LANE_BY[c.lane];
         if (!c || !(L0 || c.stop || c.done || c.wait)) {
           done = sent.concat(done);
+          finals = sentFinals.concat(finals);
           if (++fails > 3) {
             finished = gaveUp = true;
             log(`worker ${TRACK}: the claim step failed repeatedly; finishing the lanes under way`);
@@ -1168,10 +1180,14 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
             const prev = parseLines([c.prev_line || ""])[L.slug];
             if (prev && c.retried) prev.status = "active";
             const lane = Object.assign({ wave: "-" }, L);
-            active.set(L.slug, lifecycle(ctx, lane, prev, !!c.retried).catch((e) => ({ slug: L.slug, status: "failed", notes: String(e) })).then((r) => {
+            active.set(L.slug, lifecycle(ctx, lane, prev, !!c.retried, true).catch((e) => ({ slug: L.slug, status: "failed", notes: String(e) })).then((r) => {
               active.delete(L.slug);
               results.push(r);
               done.push(`${r.slug}=${r.status}`);
+              if (r.final) finals.push({ slug: r.slug, data: r.final });
+              if (r.exit) exits.push(r.exit.then((x) => {
+                r.impl = x && x.r;
+              }));
               if (r.status === "stopped") ctx.STOPPING = true;
               return r;
             }));
@@ -1188,11 +1204,13 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         if (finished || ctx.STOPPING) break;
         continue;
       }
+      for (const f of finals.splice(0)) await deliverFinal(ctx, f.slug, f.data);
       await Promise.race(active.values());
     }
-    if (done.length) await agentAs(ctx, "coord", claimPrompt(ctx, done, 1, true), { label: "claim:record", phase: "Coordinate", model: M.coord, effort: "low", schema: CLAIM_SCHEMA });
-    if (gaveUp) await agentAs(ctx, "coord", workerStartPrompt(ctx), { label: "release:end", phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
-    await agentAs(ctx, "coord", workerFinishPrompt(ctx), { label: "finish", phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
+    const end = await agentAs(ctx, "coord", workerFinishPrompt(ctx, { finals, done, release: gaveUp }), { label: "finish", phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA }).catch((e) => ({ error: e }));
+    if (!end || end.error) for (const f of finals) await deliverFinal(ctx, f.slug, f.data);
+    await Promise.all(exits);
+    if (end && end.error) throw end.error;
     return results.map((r) => ({
       slug: r.slug,
       status: r.status,
