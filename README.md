@@ -34,9 +34,9 @@ its saved state.
 | `skills/run/` | the skill that launches, monitors and resumes a run |
 | `docs/profile.md` | the project profile reference |
 | `examples/` | example plans (dependency graph, waves), the acis_golang profile, and a gated profile (local verify, threads, owner approval) |
-| `sim/lanes_sim.mjs` | offline simulation of the engine with fake agents |
+| `sim/` | offline simulation of the engine with fake agents: `harness.ts` (the world, the fake agents, the in-memory mailbox) and `scenarios/*.test.ts`, one `node:test` file per scenario; scenario 1 also runs the built `engine/lanes.js` |
 | `scripts/` | the build (`build.mjs`), the type-check, the Workflow sandbox check (`check-engine.mjs`), `npm run check` (`check.mjs`), and `capture-golden.mjs`, which writes every engine prompt function's output for fixed inputs into `tests/golden/` (`--check` compares) |
-| `tests/` | CLI tests: `cli/*.test.ts` unit-test the Node CLI, `cli/engine-golden.test.ts` checks the engine's prompts against `golden/`, `cli/engine-lw.test.ts` parses every command builder's output with the CLI's argument table, `cli/engine-protocol.test.ts` checks the sim's prompt markers, and `cli/engine-context.test.ts` the run context; `cli/ported/*.test.ts` run the CLI as a separate process: mailbox and brokers (`lw.test.ts`), gates and integration modes (`gates.test.ts`), graph plans and claims (`graph.test.ts`), run adoption (`adoption.test.ts`), a long GraphQL refusal (`threads-refusal.test.ts`), the forwarder (`forwarder.test.ts`), the Node toolchain: check-engine, build, tsconfigs (`tooling.test.ts`); `cli/ported/helpers.ts` runs the CLI under test (`LW_CLI`) and writes the fake `gh` |
+| `tests/` | CLI tests: `cli/*.test.ts` unit-test the Node CLI, `cli/engine-golden.test.ts` checks the engine's prompts against `golden/`, `cli/engine-lw.test.ts` parses every command builder's output with the CLI's argument table, `cli/engine-protocol.test.ts` checks the prompt markers the sim imports, and `cli/engine-context.test.ts` the run context; `cli/ported/*.test.ts` run the CLI as a separate process: mailbox and brokers (`lw.test.ts`), gates and integration modes (`gates.test.ts`), graph plans and claims (`graph.test.ts`), run adoption (`adoption.test.ts`), a long GraphQL refusal (`threads-refusal.test.ts`), the forwarder (`forwarder.test.ts`), the Node toolchain: check-engine, build, tsconfigs (`tooling.test.ts`); `cli/ported/helpers.ts` runs the CLI under test (`LW_CLI`) and writes the fake `gh` |
 
 ## Using it in a project
 
@@ -63,7 +63,8 @@ npm ci && npm run check
 `npm run check` type-checks the TypeScript sources, rebuilds the generated files from `src/`
 (`scripts/build.mjs`) and fails if they differ from what is committed, checks the engine against
 the Workflow sandbox (`scripts/check-engine.mjs`), then runs the simulation
-(`node sim/lanes_sim.mjs`) and the TypeScript tests under `tests/cli/`. CI runs the same on Node 22.13 and 24.
+(`npm run sim`: every `sim/scenarios/*.test.ts`; one alone with
+`node --import tsx --test sim/scenarios/<file>.test.ts`) and the TypeScript tests under `tests/cli/`. CI runs the same on Node 22.13 and 24.
 
 The tests under `tests/cli/ported/` run the command in `LW_CLI` (default `node cli/lw.mjs`; a
 relative path in it is taken from the repository root):

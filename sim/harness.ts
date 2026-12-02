@@ -1,0 +1,296 @@
+// The offline simulation's world: fake agents talking through an in-memory mailbox, under the
+// workflow concurrency cap. Each scenario under sim/scenarios/ builds a fresh world per run, so
+// nothing leaks between scenarios. The fakes recognize what an agent was asked by the markers of
+// src/shared/protocol.ts; the golden prompts (tests/golden/) guard the text around them.
+// Run one scenario: node --import tsx --test sim/scenarios/<file>.test.ts
+import { readFileSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { main } from '../src/engine/main.ts'
+import type { Agent, Runtime } from '../src/engine/runtime.ts'
+import { CHECKPOINTS, FINAL_ONCE, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
+
+export const tick = (ms = 2) => new Promise<void>(r => setTimeout(r, ms))
+const reEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const ROUND_LIMIT_RE = new RegExp(ROUND_LIMIT('(\\d+)'))
+const FINAL_DATA_RE = new RegExp(`${reEscape(FINAL_ONCE)} '(.*?)'`)
+
+type Msg = { kind: string, data: any }
+type Box = 'impl' | 'review'
+type Mailbox = { impl: Msg[], review: Msg[], wake: Partial<Record<Box, (() => void) | null>> }
+export type World = ReturnType<typeof world>
+
+// The scenario object `scen` holds the knobs ($take, $status, $stop, ...; per slug reviewRounds,
+// merges, implDies, ...) and collects what the fakes saw ($delivered, $coord, $watches, ...).
+export function world(cap: number, scen: any) {
+  const boxes: Record<string, Mailbox> = {}
+  const state: Record<string, any> = {}
+  const labels: string[] = []
+  const types: Array<[string, string | null]> = [] // [label, agentType] per call
+  const refused: string[] = [] // the calls refused for a missing type
+  const rev: Record<string, any> = {} // per-lane review memory that survives a reviewer restart (the review files)
+  let active = 0
+  let peak = 0
+  const q: Array<() => void> = []
+  const lane = (slug: string) => (boxes[slug] ||= { impl: [], review: [], wake: {} })
+  const post = (slug: string, b: Box, kind: string, data: any) => {
+    lane(slug)[b].push({ kind, data })
+    const w = lane(slug).wake[b]
+    if (w) { lane(slug).wake[b] = null; w() }
+  }
+  const recv = async (slug: string, b: Box): Promise<Msg> => {
+    while (!lane(slug)[b].length) await new Promise<void>(r => { lane(slug).wake[b] = r })
+    return lane(slug)[b].shift()!
+  }
+  const set = (slug: string, kv: any) => Object.assign((state[slug] ||= {}), kv)
+
+  async function fakeImpl(slug: string, prompt: string) {
+    const sc = scen[slug] || {}
+    if (scen.$stop) return { status: 'stopped', summary: 'saw STOP before pushing' }
+    if (sc.implDies && !sc.implDied) { sc.implDied = true; return null }
+    if (sc.implExitsAfterPush && !sc.implExited) {
+      sc.implExited = true
+      post(slug, 'review', 'ready', { reason: 'initial', pr: 100, head: 'h1' })
+      return { status: 'idle_exit', summary: 'exited right after the push' }
+    }
+    if (sc.implNoChange) { post(slug, 'review', 'no_change', { summary: 'already fixed' }); return { status: 'no_change', summary: 'x' } }
+    const resume = prompt.includes(RESUME.trim())
+    sc.prompts = (sc.prompts || []).concat(prompt)
+    // Implements for a long time: the first push comes only after this many watcher timeouts.
+    while (sc.slowWatches && (scen.$watches || 0) < sc.slowWatches) {
+      const fin = lane(slug).impl.find(m => m.kind === 'final')
+      if (fin) return { status: fin.data.reason, summary: 'told to stop' }
+      await tick(1)
+    }
+    if (sc.checkpoints) {
+      // Checkpoint once before the first push, once right after it, then serve the rounds.
+      sc.n = (sc.n || 0) + 1
+      if (sc.n === 1) return { status: 'checkpoint', summary: 'long context before the push' }
+      if (sc.n === 2) { post(slug, 'review', 'ready', { reason: 'initial', pr: 100, head: 'h1' }); return { status: 'checkpoint', pr_number: 100, summary: 'pushed' } }
+    }
+    // An agent that checkpoints even after its prompt says none are left.
+    if (sc.ckptAlways) return { status: 'checkpoint', summary: 'checkpoint regardless' }
+    // Checkpoint whenever the prompt still allows it (the first agent pushes first).
+    if (sc.ckptWhenAllowed && prompt.includes('\n' + CHECKPOINTS)) {
+      if (!resume) post(slug, 'review', 'ready', { reason: 'initial', pr: 100, head: 'h1' })
+      return { status: 'checkpoint', summary: 'checkpoint while allowed' }
+    }
+    // A fresh agent pushes its first head; a resumed one finishes the saved stage and pushes again;
+    // an agent taking over after a checkpoint past the push only serves rounds.
+    if (!resume) post(slug, 'review', 'ready', { reason: 'initial', pr: sc.pr || 100, head: 'h1' })
+    else if (!sc.checkpoints && !sc.ckptWhenAllowed) post(slug, 'review', 'ready', { reason: 'review-fix', head: 'hr' })
+    let head = 1
+    for (;;) {
+      const m = await recv(slug, 'impl')
+      head++
+      if (m.kind === 'review') post(slug, 'review', 'ready', { reason: 'review-fix', head: 'h' + head })
+      if (m.kind === 'ci') post(slug, 'review', 'ready', { reason: 'ci-fix', head: 'h' + head })
+      if (m.kind === 'conflict') post(slug, 'review', 'ready', { reason: 'conflict', head: 'h' + head, semantic: false })
+      if (m.kind === 'final') return { status: m.data.reason, summary: 'done ' + slug }
+    }
+  }
+
+  async function fakeReviewer(slug: string, prompt: string) {
+    const sc = scen[slug] || {}
+    const r = (rev[slug] ||= { round: 0, merges: 0, starts: 0 })
+    r.starts++
+    const maxRounds = Number((prompt.match(ROUND_LIMIT_RE) || [])[1])
+    r.prompts = (r.prompts || []).concat(prompt)
+    const merge = () => {
+      const seq = sc.merges || ['merged']
+      return seq[Math.min(++r.merges, seq.length) - 1]
+    }
+    for (;;) {
+      if (sc.reviewerDiesAfter && r.round === sc.reviewerDiesAfter && r.starts === 1) return null
+      const m = await recv(slug, 'review')
+      if (m.kind !== 'ready') continue
+      if (m.data.reason !== 'conflict') {
+        r.round++
+        set(slug, { round: r.round })
+        if (r.round <= (sc.reviewRounds || 0)) {
+          if (r.round >= maxRounds) { post(slug, 'impl', 'final', { reason: 'unresolved' }); set(slug, { status: 'unresolved' }); return { status: 'unresolved', rounds: r.round, summary: '' } }
+          post(slug, 'impl', 'review', { round: r.round }); set(slug, { stage: 'fix' })
+          continue
+        }
+      }
+      const out = merge()
+      if (out === 'merged') { post(slug, 'impl', 'final', { reason: 'merged' }); set(slug, { status: 'merged' }); return { status: 'merged', pr_number: sc.pr || 100, rounds: r.round, merge_sha: 'sha-' + slug, summary: '' } }
+      if (out === 'awaiting_owner' || out === 'ready') {
+        // An owner lane's clean gate check (ready) becomes a request to the owner.
+        const st = out === 'ready' && /lands only on the owner's explicit approval/.test(prompt) ? 'awaiting_owner' : out
+        post(slug, 'impl', 'final', { reason: st }); set(slug, { status: st }); return { status: st, pr_number: sc.pr || 100, rounds: r.round, summary: '' }
+      }
+      if (out === 'ci_failed') post(slug, 'impl', 'ci', { file: 'c1' })
+      if (out === 'conflict') post(slug, 'impl', 'conflict', { notes: 'x' })
+    }
+  }
+
+  async function body(prompt: string, opts: any): Promise<any> {
+    const label: string = opts.label || ''
+    labels.push(label)
+    const [kind, rest] = label.split(':')
+    const slug = (rest || '').split('#')[0]
+    if (kind === 'status') return { lines: scen.$status || [] }
+    if (kind === 'probe') return 'OK'
+    if (kind === 'stop') {
+      if (scen.$stopFails > 0) { scen.$stopFails--; throw new Error('stop crashed') }
+      scen.$runStopped = true; return { lines: [], stop: true }
+    }
+    if (kind === 'release' || kind === 'finish') { (scen.$coord ||= []).push(kind + ' ' + (prompt.match(/--worker (\S+)|--track (\S+)/) || []).slice(1).join('')); return { lines: [] } }
+    if (kind === 'claim') return fakeClaim(prompt)
+    if (kind === 'drain') {
+      scen.$drainPrompts = (scen.$drainPrompts || []).concat(prompt)
+      lane(slug).impl = lane(slug).impl.filter(m => m.kind !== 'final')
+      lane(slug).review = lane(slug).review.filter(m => m.kind !== 'no_change' && m.kind !== 'blocked')
+      return { lines: [] }
+    }
+    if (kind === 'brief' && scen.$stopBrief) return 'STOP'
+    if (kind === 'impl') return fakeImpl(slug, prompt)
+    if (kind === 'review') return fakeReviewer(slug, prompt)
+    if (kind === 'watch') {
+      scen.$watches = (scen.$watches || 0) + 1
+      scen.$watchPrompts = (scen.$watchPrompts || []).concat(prompt)
+      if (scen.$stop) return { messages: [], timeout: false, stop: true }
+      if (/ drain /.test(prompt)) lane(slug).review = lane(slug).review.filter(m => m.kind !== 'no_change' && m.kind !== 'blocked')
+      for (let i = 0; i < 20 && !lane(slug).review.length; i++) await tick()
+      const msgs = lane(slug).review.map((m, i) => ({ seq: i + 1, kind: m.kind, data: JSON.stringify(m.data) }))
+      return { messages: msgs, timeout: msgs.length === 0 }
+    }
+    if (kind === 'final') {
+      assert.ok(prompt.includes(FINAL_ONCE), 'the engine never sends a second final behind the reviewer')
+      const m = prompt.match(FINAL_DATA_RE)
+      assert.ok(m, 'the engine\'s final carries its data')
+      post(slug, 'impl', 'final', JSON.parse(m[1]))
+      return 'ok'
+    }
+    if (kind === 'barrier') return { passed: !scen.$stop, stop: !!scen.$stop, lines: Object.entries(state).map(([k, v]) => `${k}|${v.status || 'active'}|${v.stage || ''}|${v.pr || ''}|${v.round || ''}`) }
+    if (kind === 'take') {
+      takes.push(prompt)
+      if (label === 'take' && scen.$takeFails > 0) { scen.$takeFails--; throw new Error('take crashed') }
+      const evs = scen.$take.shift()
+      if (evs && evs.$reply) return evs.$reply
+      return evs ? { events: evs, stop: false } : { events: [], stop: true }
+    }
+    if (kind === 'merge') { (scen.$mergePrompts ||= []).push(prompt); return { status: 'merged', answered: !/lane "nope"/.test(prompt), notes: '' } }
+    if (kind === 'deliver') {
+      if (scen.$deliverUnwritten > 0) { scen.$deliverUnwritten--; return { written: false } }
+      const ui = (scen.$unwrittenFor || []).indexOf(label)
+      if (ui >= 0) { scen.$unwrittenFor.splice(ui, 1); return { written: false } }
+      ;(scen.$delivered ||= []).push(prompt); return { written: true }
+    }
+    return 'answer for ' + label
+  }
+  const models: Array<[string, string | null, string | null]> = []
+  const nullOpts: string[] = [] // labels of calls that passed an option as null (e.g. a model the profile left unset)
+  const takes: string[] = []
+  // A stand-in for lw claim over the world's lane state: deps merged, no hot conflict with a
+  // running lane, dead deps skip, nothing left -> done.
+  const claimed: Record<string, string> = {}
+  async function fakeClaim(prompt: string) {
+    if (scen.$claimDown && !/--record-only/.test(prompt)) return null
+    const done = prompt.match(/--done (\S+)/)
+    if (done) for (const it of done[1].split(',')) {
+      const [sl, st] = it.split('=')
+      if (!['merged', 'no_change'].includes((state[sl] || {}).status)) set(sl, { status: st })
+      claimed[sl] = 'done'
+    }
+    if (/--record-only/.test(prompt)) return { recorded: true }
+    if (scen.$stop) return { stop: true }
+    const lanes: any[] = scen.$plan.lanes
+    const st = (s: string) => (state[s] || {}).status || ''
+    const running = lanes.filter(l => claimed[l.slug] === 'run' && !['merged', 'no_change', 'unresolved', 'failed', 'stopped', 'awaiting_owner'].includes(st(l.slug)))
+    const skipped: string[] = []
+    for (const l of lanes) {
+      if (claimed[l.slug] || ['merged', 'no_change', 'skipped', 'unresolved', 'failed', 'awaiting_owner'].includes(st(l.slug)) && !(scen.$retry || []).includes(l.slug)) continue
+      const deps: string[] = l.deps || []
+      if (deps.some(d => ['unresolved', 'failed', 'skipped'].includes(st(d)))) { set(l.slug, { status: 'skipped' }); skipped.push(l.slug); continue }
+      if (!deps.every(d => ['merged', 'no_change'].includes(st(d)))) continue
+      if (running.some(r => (r.hot || []).some((h: string) => (l.hot || []).includes(h)))) continue
+      claimed[l.slug] = 'run'
+      const prev = state[l.slug]
+      return { lane: l.slug, prev_line: prev ? `${l.slug}|${prev.status || 'active'}|${prev.stage || ''}|${prev.pr || ''}|${prev.round || ''}` : '', retried: (scen.$retry || []).includes(l.slug), skipped }
+    }
+    if (!running.length && !lanes.some(l => !claimed[l.slug] && !st(l.slug))) return { done: true, skipped }
+    await tick(3)
+    return { wait: true, skipped }
+  }
+  const agent: Agent = async (prompt, opts: any = {}) => {
+    models.push([opts.label || '', opts.model || null, opts.effort || null])
+    if (Object.entries(opts).some(([, v]) => v === null || v === undefined)) nullOpts.push(opts.label || '')
+    if ((scen.$throwOnce || []).includes(opts.label)) {
+      scen.$throwOnce.splice(scen.$throwOnce.indexOf(opts.label), 1)
+      throw new Error('agent crashed: ' + opts.label)
+    }
+    if (opts.agentType && ((scen.$missingTypes && /^(lanewright:)?lw-/.test(opts.agentType)) || (scen.$missing || []).includes(opts.agentType))) {
+      refused.push(opts.agentType)
+      throw new Error(`agent({agentType}): agent type '${opts.agentType}' not found. Available agents: claude`)
+    }
+    types.push([opts.label || '', opts.agentType || null])
+    if (active >= cap) await new Promise<void>(r => q.push(r))
+    else active++
+    peak = Math.max(peak, active)
+    try { await tick(1); return await body(prompt, opts) } finally {
+      const nx = q.shift()
+      if (nx) nx(); else active--
+    }
+  }
+  const parallel: Runtime['parallel'] = thunks => Promise.all(thunks.map(t => t().catch(() => null)))
+  return { agent, parallel, labels, types, refused, state, rev, models, nullOpts, takes, peak: () => peak, preload: (slug: string, b: Box, kind: string) => post(slug, b, kind, {}) }
+}
+
+// The engine as the Workflow tool calls it: (args, agent, parallel, log, phase). By default the
+// modules of src/engine; with built, the generated engine/lanes.js run the way the Workflow tool
+// runs it (its source as an async function body).
+export type Engine = (args: any, agent: Agent, parallel: Runtime['parallel'], log: Runtime['log'], phase: Runtime['phase']) => Promise<any>
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+export function engine(opts: { built?: boolean } = {}): Engine {
+  if (!opts.built) return (args, agent, parallel, log, phase) => main({ agent, parallel, log, phase }, args)
+  const src = readFileSync(new URL('../engine/lanes.js', import.meta.url), 'utf8').replace('export const meta =', 'const meta =')
+  return new AsyncFunction('args', 'agent', 'parallel', 'log', 'phase', src)
+}
+
+// Fails with the message instead of waiting forever when the engine deadlocks or hangs.
+export async function within<T>(p: Promise<T>, message: () => string, ms = 5000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([p, new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(message())), ms) })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export const PROFILE = {
+  repo: 'acme/widgets', root: '/repo', worktrees: '/repo-worktrees', state: '/repo-worktrees/.lanewright', cli: '/plugin/cli/lw.mjs', base: 'main', branch: 'wf/{slug}',
+  helpers: {
+    lookup: { describe: 'one exact fact.' },
+    researcher: { describe: 'one batched investigation.', perLane: 1 },
+    scout: { describe: 'locate code (read-only).', role: 'scout' },
+    runner: { describe: 'run scoped commands.', role: 'runner' },
+  },
+}
+
+// One run of the engine on a fresh world: args get PROFILE under their own profile fields.
+export async function run(args: any, scen: any, cap = 2, opts: { built?: boolean } = {}): Promise<{ res: any, w: World }> {
+  const w = world(cap, scen)
+  for (const [slug, kind] of scen.$preload || []) w.preload(slug, 'review', kind)
+  const fn = engine(opts)
+  const res = await within(
+    fn(Object.assign({}, args, { profile: Object.assign({}, PROFILE, args.profile || {}) }), w.agent, w.parallel, () => {}, () => {}),
+    () => 'deadlock or hang: ' + w.labels.slice(-6).join(' > '),
+  )
+  return { res, w }
+}
+
+// A plan file under examples/.
+export const example = (name: string) => JSON.parse(readFileSync(new URL(`../examples/${name}`, import.meta.url), 'utf8'))
+
+export const lane = (slug: string, track: string, extra?: any) => Object.assign({ slug, track, issues: [1], milestone: 'M14 - x' }, extra)
+// Waves 1 and 2 on track A: a, b (after a), n; then c (after a), d (after n).
+export const plan = {
+  tracks: ['A'],
+  waves: [
+    { name: '1', lanes: [lane('a', 'A'), lane('b', 'A', { deps: ['a'] }), lane('n', 'A')] },
+    { name: '2', lanes: [lane('c', 'A', { deps: ['a'] }), lane('d', 'A', { deps: ['n'] })] },
+  ],
+}
+export const by = (res: any[]): Record<string, any> => Object.fromEntries(res.map(r => [r.slug, r]))
+export const count = (w: World, prefix: string) => w.labels.filter(l => l === prefix || l.startsWith(prefix + '#')).length
