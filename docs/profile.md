@@ -32,7 +32,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `integrate` | `squash` | how a clean lane lands: `squash` (merge its PR), `pr-only` (leave the PR open, reviewed and gated), `local` (no remote: squash the lane branch into a local branch); a plan's `integrate` wins for its run |
 | `gates` | unset: `["ci"]`, or `[]` for a local run | what must pass on a lane's head before it lands (below); unset, each run gets its own mode's default |
 | `worktreeSetup` | none | shell command run in a newly created lane worktree and review worktree (install dependencies, seed builds). It runs detached, so an interrupted agent call does not cut it off; a setup that failed or never finished runs again on the next `lw worktree` call |
-| `worktreeSetupWait` | 480 | seconds (1 to 540) one `lw worktree` call waits for the setup; a longer setup reports `pending` and the next call waits for it again |
+| `worktreeSetupWait` | 480 | seconds (1 to 540) one `lw worktree` call waits for the setup (`LW_SETUP_TIMEOUT` overrides it); a longer setup reports `pending` and the next call waits for it again |
 | `paths` | `{}` | named paths, made absolute, usable as `{{name}}` in every text |
 | `toolsDir` | none | the project's own agent tools, `{{tools}}` in texts |
 | `skills` | `{}` | `dir` (the skills directory), `implement`, `review`, `fixComments`: skill names the agents Read and follow; leave one out and the agent gets generic steps |
@@ -61,7 +61,7 @@ back to the lane. A gate is a name (`"ci"`) or an object:
 | Kind | Passes when | On failure |
 | --- | --- | --- |
 | `ci` | every check run on the head finished green and `requiredChecks` are present | flake rerun, else a `ci/c<N>.md` file to the implementation agent |
-| `threads` | the PR has no unresolved review thread (GraphQL, or the REST route where GraphQL is refused) | `threads_open`: the reviewer triages them as its next round |
+| `threads` | the PR has no unresolved review thread (GraphQL, or the REST route where GraphQL is refused: any gh error whose whole message names GraphQL) | `threads_open`: the reviewer triages them as its next round |
 | `local` | `run` exits 0 in a detached `gate-<lane>` worktree at the head, after `setup` (default `worktreeSetup`), within `timeoutMin` (default 30); runs in the background, once per head, and a lane's local gates run one at a time since they share the worktree (a newer head stops everything still running for an older one; `--rerun` forgets a finished result) | the log tail as a `ci/` file to the implementation agent |
 | `owner-approval` | the owner approved this PR head (`lw owner-approve`), or the head is a clean branch update of it (`lw head-check`) | `awaiting_owner` |
 

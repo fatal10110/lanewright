@@ -1,0 +1,251 @@
+// The merge agent's gates (lw.py gate_* , stop_gate, cmd_gate, cmd_owner_approve): CI and review
+// threads on GitHub, local checks run detached in a gate worktree once per head, and the owner's
+// approval of a head (or a clean branch update of it).
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { NAME_RE, SLUG_RE } from '../shared/names.ts'
+import type { GateSpec } from '../shared/names.ts'
+import type { Args } from './args.ts'
+import { brokerAlive, reqDir } from './brokers.ts'
+import { ciPollSecs, pollSecs } from './config.ts'
+import { CliError } from './errors.ts'
+import { exists, globSorted, readJson, writeAtomic } from './fsx.ts'
+import { branchOf, cleanUpdate, fetchOrigin, git, isLocal, runGates, worktreesRoot } from './git.ts'
+import { checkSummary, isGhFailure, keepBrokerAlive, unresolvedThreads } from './github.ts'
+import { check, laneDir, out, stopRequested } from './io.ts'
+import type { Ctx } from './io.ts'
+import { asObj, isObj, updateState } from './mailbox.ts'
+import type { Obj } from './mailbox.ts'
+import { killSession, pidAlive, procStarted, shellQuote, signalable, spawnDetached } from './proc.ts'
+import { pyJson, pyRepr, pySplitlines, pyStr, pyTruthy } from './pycompat.ts'
+import { LockBudget, nowRounded, nowSecs, waitSecs } from './wait.ts'
+
+type GateResult = Obj & { state: string }
+type GateFn = (a: Args, ctx: Ctx, g: GateSpec, start: boolean) => Promise<GateResult>
+
+const FULL_SHA_RE = /^[0-9a-f]{40}$/
+const SHA_RE = /^[0-9a-f]{7,40}$/
+
+export function gateSpec(ctx: Ctx, run: unknown, name: string): GateSpec {
+  const gates = runGates(ctx, run)
+  const g = gates.find((x) => x.name === name)
+  if (g) return g
+  throw new CliError(`unknown gate ${pyRepr(name)}; this run's gates: ${gates.map((x) => pyStr(x.name)).join(', ') || 'none'}`)
+}
+
+async function gateCi(a: Args, ctx: Ctx): Promise<GateResult> {
+  const { pending, failed, passed, missing } = checkSummary(ctx, a.head)
+  if (failed.length && !pending.length) return { state: 'fail', failed }
+  if (!pending.length && !missing.length) return { state: 'pass', passed: passed.length }
+  return { state: 'pending', pending, missing }
+}
+
+async function gateThreads(a: Args, ctx: Ctx): Promise<GateResult> {
+  const open = unresolvedThreads(ctx, a.pr as number)
+  return open.length ? { state: 'fail', threads: open } : { state: 'pass' }
+}
+
+/**
+ * Stop what is left of the check a gate .pid file names, and forget the file.
+ *
+ * The session is the check's as long as its leader's pid was not taken by another process: the
+ * leader is gone (no one else can lead that session id), a zombie, or still the same process.
+ */
+export async function stopGate(pidFile: string): Promise<void> {
+  const info = asObj(readJson(pidFile, {}))
+  const pid = info.pid
+  if (typeof pid === 'number' && Number.isInteger(pid) && pid > 1) {
+    // Gone: what is left in its session is the check's; null from procStarted: a zombie, still the check's.
+    const now = signalable(pid) ? procStarted(pid) : null
+    if (!(now && pyTruthy(info.started) && now !== info.started)) await killSession(pid)
+  }
+  rmSync(pidFile, { force: true })
+}
+
+function readLines(p: string): string[] {
+  try {
+    return pySplitlines(readFileSync(p, 'utf8'))
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Run a local command on the head, once per head, in the background; poll its result.
+ *
+ * With start false a gate that is neither finished nor running is reported queued: cmdGate runs
+ * a lane's local gates one at a time, since they share one worktree.
+ *
+ * The command runs in a detached gate worktree (gate-<lane>) checked out at the head, after the
+ * gate's setup (default: the profile's worktreeSetup), under `timeout <timeoutMin>m`. Its result
+ * is kept per head, so asking again never reruns a finished check.
+ */
+async function gateLocal(a: Args, ctx: Ctx, g: GateSpec, start: boolean): Promise<GateResult> {
+  const lane = a.lane as string
+  const head = a.head as string
+  const d = join(laneDir(ctx, a.run, lane), 'gates')
+  mkdirSync(d, { recursive: true })
+  const key = `${check(g.name, NAME_RE, 'gate name')}-${head.slice(0, 12)}`
+  const resF = join(d, `${key}.json`)
+  const logF = join(d, `${key}.log`)
+  const pidF = join(d, `${key}.pid`)
+  const res = readJson(resF, null)
+  if (res !== null) {
+    const r = asObj(res)
+    if (r.rc === 0) return { state: 'pass' }
+    const tail = readLines(logF).slice(-80)
+    const ci = join(laneDir(ctx, a.run, lane), 'ci')
+    mkdirSync(ci, { recursive: true })
+    const f = join(ci, `gate-${key}.md`)
+    const rc = Object.hasOwn(r, 'rc') ? pyStr(r.rc) : 'None'
+    writeAtomic(f, `# Gate ${pyStr(g.name)} failed at ${head}\n\nCommand: \`${pyStr(g.run)}\` (exit ${rc})\n\n\`\`\`\n${tail.join('\n')}\n\`\`\`\n`)
+    return { state: 'fail', rc: r.rc ?? null, file: f }
+  }
+  const info = asObj(readJson(pidF, {}))
+  if (pidAlive(info.pid, info.started)) return { state: 'pending', running: g.name }
+  if (!start) return { state: 'pending', queued: g.name }
+  // Every local gate of the lane shares the gate worktree, and cmdGate starts them one at a time:
+  // whatever still runs there belongs to an older head. Stop all of it first (its whole session:
+  // `timeout` moves the command into a process group of its own), so two checks never share files.
+  for (const old of globSorted(d, '*.pid')) {
+    // Its own pid file too: a check whose leader died without a result (killed alone) may have
+    // left its command running there.
+    await stopGate(old)
+  }
+  const go = ctx.config.needRepo()
+  const path = join(worktreesRoot(ctx), `gate-${lane}`)
+  if (!isLocal(ctx, a.run)) {
+    const branch = branchOf(ctx, a.run, lane)
+    git(['-C', go, 'fetch', '-q', 'origin', `${branch}:refs/remotes/origin/${branch}`], { check: false })
+  }
+  if (exists(join(path, '.git'))) {
+    git(['-C', path, 'reset', '-q', '--hard'])
+    git(['-C', path, 'clean', '-fdq'])
+    git(['-C', path, 'checkout', '-q', '--detach', head])
+  } else {
+    git(['-C', go, 'worktree', 'add', '-q', '--detach', path, head])
+  }
+  // The setup is deliberately not quoted: it is a shell command line of the profile's.
+  const rawSetup = Object.hasOwn(g, 'setup') ? g.setup : ctx.config.worktreeSetup
+  const setup = pyTruthy(rawSetup) ? String(rawSetup) : 'true'
+  const timeoutMin = Object.hasOwn(g, 'timeoutMin') ? Math.trunc(Number(g.timeoutMin)) : 30
+  const q = shellQuote(resF)
+  const script = `( ${setup} ) && timeout ${timeoutMin}m bash -c ${shellQuote(String(g.run))}; rc=$?; `
+    + `printf '{"rc": %d}' $rc > ${q}.tmp && mv ${q}.tmp ${q}`
+  const proc = spawnDetached(script, { cwd: path, logFile: logF, env: ctx.env })
+  writeAtomic(pidF, pyJson({ pid: proc.pid, started: procStarted(proc.pid), head, ts: nowSecs() }))
+  return { state: 'pending', started: g.name }
+}
+
+async function gateOwner(a: Args, ctx: Ctx): Promise<GateResult> {
+  const raw = readJson(join(laneDir(ctx, a.run, a.lane), 'owner-approval.json'), null)
+  const ap = asObj(raw)
+  if (!pyTruthy(raw) || !isObj(raw) || (pyTruthy(a.pr) && pyTruthy(ap.pr) && Number(ap.pr) !== Number(a.pr))) {
+    return { state: 'awaiting_owner', notes: 'no owner approval for this PR' }
+  }
+  if (ap.head === a.head) return { state: 'pass', approved: a.head }
+  fetchOrigin(ctx, a.run)
+  const [ok, reason] = cleanUpdate(ctx, a.run, String(ap.head), a.head as string)
+  if (ok) return { state: 'pass', approved: ap.head, branch_update: true }
+  return { state: 'awaiting_owner', notes: `the owner approved ${pyStr(ap.head)}; ${String(a.head)} is not that head or a clean branch update of it: ${reason}` }
+}
+
+export const GATE_FNS: Readonly<Record<string, GateFn>> = {
+  ci: (a, ctx) => gateCi(a, ctx),
+  threads: (a, ctx) => gateThreads(a, ctx),
+  local: gateLocal,
+  'owner-approval': (a, ctx) => gateOwner(a, ctx),
+}
+
+const onGitHub = (g: GateSpec) => g.kind === 'ci' || g.kind === 'threads'
+
+/**
+ * Run the named gates on a head until they all pass, one fails, or --wait runs out.
+ *
+ * state: pass (all passed) | fail (the first failing gate, in order) | awaiting_owner | pending
+ * (still running at the deadline: run it again) | error.
+ */
+export async function cmdGate(a: Args, ctx: Ctx): Promise<void> {
+  check(a.lane, SLUG_RE, 'lane slug')
+  const names = String(a.gates ?? '').split(',').filter((n) => n)
+  if (!SHA_RE.test(typeof a.head === 'string' ? a.head : '')) throw new CliError('--head must be a commit sha (hex)')
+  const specs = names.map((n) => gateSpec(ctx, a.run, n))
+  if (isLocal(ctx, a.run) && specs.some(onGitHub)) throw new CliError('ci and threads gates need GitHub PRs; this run is local')
+  if (a.rerun) {
+    for (const g of specs) {
+      if (g.kind === 'local') {
+        // Stop the check if it still runs, so a rerun never starts a second copy beside it.
+        const key = join(laneDir(ctx, a.run, a.lane), 'gates', `${pyStr(g.name)}-${(a.head as string).slice(0, 12)}`)
+        await stopGate(`${key}.pid`)
+        rmSync(`${key}.json`, { force: true })
+      }
+    }
+  }
+  if (specs.some(onGitHub) && !pyTruthy(a.pr) && !isLocal(ctx, a.run)) throw new CliError('--pr is required for ci and threads gates')
+  const deadline = nowSecs() + waitSecs(a.wait)
+  const slow = specs.some(onGitHub)
+  const pollS = slow ? ciPollSecs(ctx.env) : pollSecs(ctx.env)
+  let errors = 0
+  for (;;) {
+    keepBrokerAlive(ctx, a)
+    const results: Obj[] = []
+    let pending = false
+    let localBusy = false
+    try {
+      for (const g of specs) {
+        const fn = GATE_FNS[g.kind as string]
+        if (!fn) throw new CliError(`gate ${pyRepr(g.name)}: unknown kind ${pyRepr(g.kind)}`)
+        const r0 = await fn(a, ctx, g, !localBusy)
+        localBusy = localBusy || (g.kind === 'local' && r0.state === 'pending')
+        const r: GateResult = { ...r0, gate: g.name, kind: g.kind }
+        results.push(r)
+        if (r.state === 'fail' || r.state === 'awaiting_owner') {
+          out(ctx, { state: r.state, gate: g.name, kind: g.kind, head: a.head, result: r, gates: results })
+          return
+        }
+        pending = pending || r.state === 'pending'
+      }
+      errors = 0
+    } catch (e) {
+      if (!isGhFailure(e)) throw e
+      errors++
+      if (errors >= 3) {
+        out(ctx, { state: 'error', head: a.head, error: e.message })
+        return
+      }
+      pending = true
+    }
+    if (!pending) {
+      out(ctx, { state: 'pass', head: a.head, gates: results })
+      return
+    }
+    if (stopRequested(ctx, a.run)) {
+      out(ctx, { state: 'pending', head: a.head, stop: true })
+      return
+    }
+    if (nowSecs() >= deadline) {
+      out(ctx, { state: 'pending', head: a.head, gates: results })
+      return
+    }
+    await sleep(Math.min(pollS, Math.max(deadline - nowSecs(), 0.05)) * 1000)
+  }
+}
+
+/**
+ * Record the owner's approval of one PR head and queue a merge request from <lane>/owner.
+ *
+ * Run only by the session the owner talks to, on the owner's explicit words; no agent runs it.
+ */
+export async function cmdOwnerApprove(a: Args, ctx: Ctx): Promise<void> {
+  const slug = check(a.lane, SLUG_RE, 'lane slug')
+  if (!FULL_SHA_RE.test(typeof a.head === 'string' ? a.head : '')) throw new CliError('--head must be the full 40-character head sha the owner approved')
+  if (!pyTruthy(a.pr) && !isLocal(ctx, a.run)) throw new CliError('--pr is required: the PR the owner approved')
+  writeAtomic(join(laneDir(ctx, a.run, slug), 'owner-approval.json'), pyJson({ pr: a.pr, head: a.head, ts: nowRounded() }))
+  const rid = `${slug}-owner-${randomUUID().replaceAll('-', '').slice(0, 8)}`
+  const req = { id: rid, type: 'merge', from: `${slug}/owner`, question: pyJson({ pr: a.pr, head: a.head }), worktree: '', ts: nowRounded() }
+  writeAtomic(join(reqDir(ctx, a.run, 'new'), `${rid}.json`), pyJson(req))
+  await updateState(ctx, a.run, slug, { status: 'active', stage: 'merge', owner_approved: a.head }, new LockBudget())
+  out(ctx, { approved: true, id: rid, merger_alive: brokerAlive(ctx, a.run, 'merge') })
+}

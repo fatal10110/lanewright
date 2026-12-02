@@ -7,6 +7,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEAD, FINISHED, SATISFIED, TERMINAL_STATUSES, WAITING } from '../shared/status.ts'
 import { BRANCH_RE, INTEGRATE_MODES, NAME_RE, SLUG_RE, fullmatch, laneBranch, normalizeGates } from '../shared/names.ts'
+import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
 import type { Config } from './config.ts'
 import { CliError } from './errors.ts'
@@ -345,6 +346,7 @@ function laneStates(ctx: Ctx, run: unknown): Map<string, Obj> {
 /** A worker (re)starts: the lanes its earlier instance claimed in this epoch become claimable. */
 export async function cmdReleaseWorker(a: Args, ctx: Ctx): Promise<void> {
   check(a.worker, NAME_RE, 'worker')
+  refuseNewWork(ctx, a.run)
   const budget = new LockBudget()
   const freed: string[] = []
   await budget.with(join(runDir(ctx, a.run), '.claim.lock'), async () => {
@@ -509,6 +511,8 @@ export async function cmdClaim(a: Args, ctx: Ctx): Promise<void> {
     out(ctx, { recorded: true })
     return
   }
+  // A run the Python CLI started records the lanes its workers finish, but starts none (adopt.ts).
+  refuseNewWork(ctx, a.run)
   const deadline = nowSecs() + waitSecs(a.wait)
   for (;;) {
     if (stopRequested(ctx, a.run)) {

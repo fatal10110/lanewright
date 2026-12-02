@@ -11,10 +11,14 @@ import { COMMANDS, parseCli } from './args.ts'
 import type { Args } from './args.ts'
 import { Config, NO_STATE_COMMANDS, STATE_REQUIRED, stateFromEnv } from './config.ts'
 import type { Env } from './config.ts'
+import { adoptSilently } from './adopt.ts'
 import { cmdAgents } from './agents.ts'
 import { cmdAnswer, cmdAnswerWait, cmdAsk, cmdRequest, cmdTake } from './brokers.ts'
 import { cmdBarrier, cmdFinishTrack, cmdLock, cmdPause, cmdResume, cmdStop, cmdStopcheck } from './coord.ts'
 import { CliError, UsageError } from './errors.ts'
+import { cmdGate, cmdOwnerApprove } from './gates.ts'
+import { cmdEnsureBase, cmdHeadCheck, cmdLocalMerge, cmdWorktree } from './git.ts'
+import { cmdCiWait, cmdPrState } from './github.ts'
 import type { Ctx, Streams } from './io.ts'
 import { LockError } from './lock.ts'
 import { cmdDrain, cmdRecv, cmdSend, cmdState, cmdStatus } from './mailbox.ts'
@@ -50,6 +54,14 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   'release-worker': cmdReleaseWorker,
   agents: cmdAgents,
   profile: cmdProfile,
+  worktree: cmdWorktree,
+  'pr-state': cmdPrState,
+  'ci-wait': cmdCiWait,
+  gate: cmdGate,
+  'head-check': cmdHeadCheck,
+  'owner-approve': cmdOwnerApprove,
+  'ensure-base': cmdEnsureBase,
+  'local-merge': cmdLocalMerge,
 }
 
 /** `lw agents` needs the state dir only to install into the project's own .claude/agents. */
@@ -80,6 +92,8 @@ export async function main(argv: readonly string[], opts: MainOptions): Promise<
     if (!handler) throw new CliError(`lw ${a.cmd}: not available in this version of the Node CLI yet`)
     const stopRun = typeof a.run === 'string' && a.run ? a.run : null
     const ctx: Ctx = { config, stopRun, io, env: opts.env, cwd: opts.cwd, cliPath: opts.cliPath }
+    // A run this CLI works on is adopted silently, unless the Python CLI started it (adopt.ts).
+    if (stopRun) adoptSilently(ctx, stopRun)
     return (await handler(a, ctx)) ?? 0
   } catch (e) {
     if (e instanceof UsageError) {

@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { basename, join } from 'node:path'
 import { TERMINAL_STATUSES } from '../shared/status.ts'
 import { ID_RE, NAME_RE, SLUG_RE, fullmatch } from '../shared/names.ts'
+import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
 import { CliError } from './errors.ts'
 import { exists, listSorted, readJson, readStdin, touch, writeAtomic } from './fsx.ts'
@@ -190,6 +191,7 @@ export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
   const ledger = deliveryLedger(ctx, a.run, a.broker)
   let requeued = 0
   if (a.requeue) {
+    refuseNewWork(ctx, a.run)
     // A new broker instance re-serves every unanswered request, so earlier deliveries are moot.
     requeued = requeueOrphans(ctx, a.run, types)
     writeAtomic(ledger, '[]')

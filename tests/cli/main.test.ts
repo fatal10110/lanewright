@@ -47,7 +47,7 @@ test('errors: plain text on stderr, exit 1', async () => {
   const missing = await run(['validate', join(tmp, 'missing.json')])
   assert.equal(missing.code, 1)
   assert.match(missing.stderr, /cannot read the plan/)
-  const later = await run(['ensure-base', '--run', 'r'], { LW_STATE: tmp })
+  const later = await run(['ensure-base', '--run', 'r'], { LW_STATE: tmp }, {})
   assert.deepEqual([later.code, later.stderr], [1, 'lw ensure-base: not available in this version of the Node CLI yet\n'])
 })
 
