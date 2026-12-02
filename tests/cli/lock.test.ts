@@ -8,7 +8,7 @@ import { join, relative } from 'node:path'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-const { acquire, withLock, LockError, LockTimeoutError } = await import('../../src/cli/lock.ts')
+const { acquire, withLock, waitBudget, LockError, LockTimeoutError, DEFAULT_WAIT_MS, MAX_WAIT_MS } = await import('../../src/cli/lock.ts')
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const WORKER = fileURLToPath(new URL('./lock-worker.ts', import.meta.url))
@@ -51,7 +51,7 @@ async function tryInChild(lock: string, waitMs: number): Promise<{ ok: boolean; 
 test('concurrent processes: no lost update', { timeout: 300_000 }, async (t) => {
   const procs = 20
   const incs = 50
-  const lock = join(dir, 'count', '.state.lock.db')
+  const lock = join(dir, 'count', '.state.lock')
   const counter = join(dir, 'count.txt')
   writeFileSync(counter, '0')
   const t0 = performance.now()
@@ -62,7 +62,7 @@ test('concurrent processes: no lost update', { timeout: 300_000 }, async (t) => 
 })
 
 test('a SIGKILLed holder releases the lock', { timeout: 60_000 }, async (t) => {
-  const lock = join(dir, '.kill.lock.db')
+  const lock = join(dir, '.kill.lock')
   const holder = worker('hold', lock)
   await line(holder, 'held')
   await assert.rejects(acquire(lock, { waitMs: 200 }), (e: Error) => {
@@ -81,8 +81,8 @@ test('a SIGKILLed holder releases the lock', { timeout: 60_000 }, async (t) => {
 })
 
 test('nesting in the CLI orders: .seq -> .state and .claim -> .state', { timeout: 60_000 }, async () => {
-  const state = join(dir, 'nest', '.state.lock.db')
-  for (const outer of ['.seq.lock.db', '.claim.lock.db']) {
+  const state = join(dir, 'nest', '.state.lock')
+  for (const outer of ['.seq.lock', '.claim.lock']) {
     const outerPath = join(dir, 'nest', outer)
     await withLock(outerPath, () =>
       withLock(state, async () => {
@@ -98,7 +98,7 @@ test('nesting in the CLI orders: .seq -> .state and .claim -> .state', { timeout
 })
 
 test('re-entry throws instead of waiting forever', async () => {
-  const lock = join(dir, '.reentry.lock.db')
+  const lock = join(dir, '.reentry.lock')
   const l = await acquire(lock)
   await assert.rejects(acquire(lock, { waitMs: 100 }), (e: Error) => e instanceof LockError && /re-entry/.test(e.message))
   l.release()
@@ -106,31 +106,44 @@ test('re-entry throws instead of waiting forever', async () => {
 })
 
 test('a non-BUSY SQLite error is fatal, not retried', async () => {
-  const lock = join(dir, '.garbage.lock.db')
-  writeFileSync(lock, 'not a sqlite database '.repeat(20))
+  const lock = join(dir, '.garbage.lock')
+  writeFileSync(lock + '.db', 'not a sqlite database '.repeat(20))
   const t0 = performance.now()
   await assert.rejects(acquire(lock, { waitMs: 5_000 }), (e: Error) =>
     e instanceof LockError && !(e instanceof LockTimeoutError) && e.message.startsWith(`lock ${lock}: `),
   )
   assert.ok(performance.now() - t0 < 2_000, 'fatal errors must not wait out the budget')
-  await assert.rejects(acquire(join(dir, '.state.lock')), LockError)
+  await assert.rejects(acquire(lock, { waitMs: 100 }), (e: Error) => !/local filesystem/.test(e.message), 'not-a-database is not a filesystem error')
+  for (const bad of ['.state.lock.db', '.state', 'state.json']) {
+    await assert.rejects(acquire(join(dir, bad)), (e: Error) => e instanceof LockError && /name must end in \.lock/.test(e.message), bad)
+  }
+})
+
+test('the wait budget: missing or NaN means the default, clamped to 0..570 s', async () => {
+  assert.equal(waitBudget(), DEFAULT_WAIT_MS)
+  assert.equal(waitBudget(NaN), DEFAULT_WAIT_MS)
+  assert.equal(waitBudget(Infinity), MAX_WAIT_MS)
+  assert.equal(waitBudget(-Infinity), 0)
+  assert.equal(waitBudget(-5), 0)
+  assert.equal(waitBudget(1_000_000), MAX_WAIT_MS)
+  assert.equal(waitBudget(1234), 1234)
 })
 
 test('leftover Python 0-byte .lock files are unaffected', { timeout: 60_000 }, async () => {
   const d = join(dir, 'python')
   const pyLock = join(d, '.state.lock')
-  await withLock(join(d, '.seq.lock.db'), () => {})
+  await withLock(join(d, '.seq.lock'), () => {})
   for (const n of ['.state.lock', '.seq.lock', '.claim.lock']) writeFileSync(join(d, n), '')
   // A Python process holding flock on its own .state.lock does not block the new .state.lock.db.
   const py = spawn('python3', ['-c', `import fcntl,sys\nf=open(sys.argv[1],'a+')\nfcntl.flock(f,fcntl.LOCK_EX)\nprint('held',flush=True)\nsys.stdin.read()`, pyLock], { stdio: ['pipe', 'pipe', 'inherit'] })
   try {
     await line(py, 'held')
-    await withLock(join(d, '.state.lock.db'), () => {}, { waitMs: 2_000 })
+    await withLock(join(d, '.state.lock'), () => {}, { waitMs: 2_000 })
   } finally {
     py.kill('SIGKILL')
   }
   for (const n of ['.state.lock', '.seq.lock', '.claim.lock']) assert.equal(statSync(join(d, n)).size, 0, n)
-  assert.deepEqual(readdirSync(d).filter((n) => !n.includes('.lock.db')).sort(), ['.claim.lock', '.seq.lock', '.state.lock'])
+  assert.deepEqual(readdirSync(d).filter((n) => !n.endsWith('.lock.db')).sort(), ['.claim.lock', '.seq.lock', '.state.lock'])
 })
 
 test('nothing in src/ outside src/cli/lock.ts opens a *.lock.db file', () => {
