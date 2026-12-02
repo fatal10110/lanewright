@@ -1,0 +1,40 @@
+name: check
+
+on:
+  # Pull requests run on pull_request; push covers only the long-lived branches, so a same-repo PR
+  # branch is not checked twice.
+  push:
+    branches: [main, refactor/node-ts]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.13.0', '24']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - name: git 2.38 or later
+        run: |
+          git --version
+          v=$(git --version | awk '{print $3}')
+          printf '%s\n%s\n' 2.38 "$v" | sort -V -C || { echo "git $v is older than 2.38"; exit 1; }
+      - run: npm ci
+      - run: npm run check
+      - name: Python tests against the Node CLI (tests/node_subset.txt)
+        if: hashFiles('tests/node_subset.txt') != ''
+        env:
+          LW_CLI: node cli/lw.mjs
+        run: |
+          ids=$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' tests/node_subset.txt)
+          python3 -m unittest $ids
+      - name: No tracked file changed
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"

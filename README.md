@@ -52,12 +52,17 @@ its saved state.
 
 ## Development
 
-After any change to the engine or the CLI:
+After any change to the engine or the CLI (Node 22.13 or later, Python 3):
 
 ```bash
-node sim/lanes_sim.mjs
-python3 -m unittest discover -s tests
+npm ci && npm run check
 ```
+
+`npm run check` type-checks the TypeScript sources, rebuilds the generated files from `src/`
+(`scripts/build.mjs`) and fails if they differ from what is committed, checks the engine against
+the Workflow sandbox (`scripts/check-engine.mjs`), then runs the simulation
+(`node sim/lanes_sim.mjs`), the Python tests (`python3 -m unittest discover -s tests`) and the
+TypeScript tests under `tests/cli/`. CI runs the same on Node 22.13 and 24.
 
 The CLI tests run the command in `LW_CLI` (default `python3 cli/lw.py`; a relative path in it
 is taken from the repository root), so they can check another implementation of the CLI:
