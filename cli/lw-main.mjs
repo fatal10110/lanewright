@@ -33,6 +33,9 @@ function laneWorktreeName(slug) {
 function reviewWorktreeName(slug) {
   return `review-${slug}`;
 }
+function gateWorktreeName(lane2) {
+  return `gate-${lane2}`;
+}
 function normalizeGates(gates, integrate = "squash") {
   if (gates === null || gates === void 0) return integrate === "local" ? [] : [{ name: "ci", kind: "ci" }];
   const items = typeof gates === "string" ? [...gates] : Array.isArray(gates) ? gates : typeof gates === "object" ? Object.keys(gates) : null;
@@ -45,9 +48,6 @@ function normalizeGates(gates, integrate = "squash") {
     if (!Object.hasOwn(r, "name")) r.name = Object.hasOwn(r, "kind") ? r.kind : null;
     return r;
   });
-}
-function gateWorktreeName(lane2) {
-  return `gate-${lane2}`;
 }
 
 // src/cli/errors.ts
@@ -2317,10 +2317,12 @@ async function cmdWorktree(a, ctx) {
   const budget = new LockBudget();
   if (a.remove) {
     const removed = [];
+    const kept = [];
     const drop = (p, strict) => {
       if (!exists(p)) return;
-      git(["-C", go, "worktree", "remove", "--force", p], { check: strict });
-      removed.push(p);
+      const r = git(["-C", go, "worktree", "remove", "--force", p], { check: strict });
+      if (r.code === 0 || !exists(p)) removed.push(p);
+      else kept.push(p);
     };
     drop(path, true);
     if (!a.review) {
@@ -2330,7 +2332,7 @@ async function cmdWorktree(a, ctx) {
       git(["-C", go, "branch", "-D", br], { check: false });
     }
     git(["-C", go, "worktree", "prune"], { check: false });
-    out(ctx, { removed: path, worktrees: removed });
+    out(ctx, { removed: path, worktrees: removed, ...kept.length ? { kept } : {} });
     return;
   }
   let remote = false;

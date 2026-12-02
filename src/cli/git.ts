@@ -177,10 +177,13 @@ export async function cmdWorktree(a: Args, ctx: Ctx): Promise<number | void> {
   const budget = new LockBudget()
   if (a.remove) {
     const removed: string[] = []
+    const kept: string[] = []
     const drop = (p: string, strict: boolean) => {
       if (!exists(p)) return
-      git(['-C', go, 'worktree', 'remove', '--force', p], { check: strict })
-      removed.push(p)
+      const r = git(['-C', go, 'worktree', 'remove', '--force', p], { check: strict })
+      // A best-effort removal that failed leaves the path: report it as kept, not removed.
+      if (r.code === 0 || !exists(p)) removed.push(p)
+      else kept.push(p)
     }
     drop(path, true)
     if (!a.review) {
@@ -192,7 +195,7 @@ export async function cmdWorktree(a: Args, ctx: Ctx): Promise<number | void> {
       git(['-C', go, 'branch', '-D', br], { check: false })
     }
     git(['-C', go, 'worktree', 'prune'], { check: false })
-    out(ctx, { removed: path, worktrees: removed })
+    out(ctx, { removed: path, worktrees: removed, ...(kept.length ? { kept } : {}) })
     return
   }
   let remote = false

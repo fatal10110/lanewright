@@ -47,6 +47,9 @@ export function laneWorktreeName(slug: string): string {
 export function reviewWorktreeName(slug: string): string {
   return `review-${slug}`
 }
+export function gateWorktreeName(lane: string): string {
+  return `gate-${lane}`
+}
 
 export type GateSpec = { kind?: unknown, name?: unknown, [k: string]: unknown }
 
@@ -69,7 +72,4 @@ export function normalizeGates(gates: unknown, integrate: unknown = 'squash'): G
     if (!Object.hasOwn(r, 'name')) r.name = Object.hasOwn(r, 'kind') ? r.kind : null
     return r
   })
-}
-export function gateWorktreeName(lane: string): string {
-  return `gate-${lane}`
 }
