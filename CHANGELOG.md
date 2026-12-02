@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.0
+
+- New `waitSecs` setting (profile field or run arg, default 270, at most 570): the wait every prompt
+  asks for. Workflow subagents' prompt cache lives 5 minutes, so the old fixed 570 s waits made
+  most waiting turns rewrite the agent's whole context. The default `waitCalls`/`takeCalls` and the
+  merge gate's run count scale with it, so an agent still covers about the same time (#64).
+- When the profile names project skills, the prompts that hand them to an agent say that it has no
+  MCP tools and does a step naming one with the matching CLI (`gh api` for GitHub), so a profile
+  need not translate skills written for an ordinary session (#65).
+- New `checkpointCalls` setting (profile field or run arg, default 60): the tool calls after which
+  an implementation agent hands over to a fresh one. The profile can also set `maxCheckpoints`
+  (#38, part).
+- The CLI runs on macOS: a local gate's `timeoutMin` deadline no longer needs GNU `timeout` (on a
+  deadline the check's process group is stopped and the gate fails with exit 124, as before;
+  `timeoutMin` takes fractions), and a session is stopped and probed without `/proc` or `ps`
+  (#63). CI runs `npm run check` on macOS too (#34).
+- A local gate check that ends while `lw gate` looks at it is no longer started a second time, and
+  a review worktree setup that ends between two calls is recorded instead of run again (#63).
+
 ## 0.4.0
 
 - A lane that ended without merging but has a PR or a pushed head (`merge_blocked`, `ready`,
