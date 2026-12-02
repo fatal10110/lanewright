@@ -1,0 +1,10 @@
+{
+  // The engine runs inside the Workflow tool: no Node globals or modules. `types: []` keeps
+  // @types/node out, so `import 'node:fs'`, `process` and `setTimeout` do not type-check.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["es2022"],
+    "types": []
+  },
+  "include": ["./**/*.ts", "../shared/**/*.ts"]
+}

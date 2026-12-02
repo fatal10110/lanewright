@@ -17,7 +17,11 @@ lanewright is a Claude Code plugin: a Workflow script (`engine/lanes.js`), its f
   or update the simulation in the same change.
 - Verify every change:
   ```bash
-  node sim/lanes_sim.mjs
-  python3 -m unittest discover -s tests
+  npm ci && npm run check
   ```
+  `npm run check` runs, in order: the type-check of every `tsconfig.json`, the build
+  (`scripts/build.mjs`), a check that the generated files (`engine/lanes.js`, `cli/lw.mjs`,
+  `cli/lw-main.mjs`, each once its `src/` source exists) match what is committed,
+  `scripts/check-engine.mjs` (the Workflow sandbox rules above), `node sim/lanes_sim.mjs`,
+  `python3 -m unittest discover -s tests`, and the TypeScript tests under `tests/cli/`.
   A new behavior gets a simulation scenario (engine) or a test (CLI).
