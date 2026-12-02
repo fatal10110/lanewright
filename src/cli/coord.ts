@@ -12,7 +12,7 @@ import { check, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { CliError } from './errors.ts'
 import { STATE_REQUIRED } from './config.ts'
-import { allStates, isObj, statusLine } from './mailbox.ts'
+import { allStates, isObj, statusLines } from './mailbox.ts'
 import { pyEq, pyJson, pyTruthy } from './pycompat.ts'
 import { LockBudget, nowSecs, poll, waitSecs } from './wait.ts'
 
@@ -85,7 +85,7 @@ export async function cmdBarrier(a: Args, ctx: Ctx): Promise<void> {
   const deadline = nowSecs() + waitSecs(a.wait)
   for (;;) {
     if (tracks.every((t) => exists(done(t)))) {
-      out(ctx, { passed: true, lines: allStates(ctx, a.run).map(([k, v]) => statusLine(k, v)) })
+      out(ctx, { passed: true, lines: statusLines(allStates(ctx, a.run)) })
       return
     }
     if (stopRequested(ctx, a.run)) {

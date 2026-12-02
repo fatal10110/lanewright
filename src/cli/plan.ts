@@ -15,7 +15,7 @@ import { CliError } from './errors.ts'
 import { exists, listSorted, readJson } from './fsx.ts'
 import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
-import { asObj, setKeys, statusLine, updateState } from './mailbox.ts'
+import { asObj, setKeys, statusLine, unclaimed, updateState } from './mailbox.ts'
 import { LockBudget, nowRounded, nowSecs, poll, waitSecs } from './wait.ts'
 import { cmpCodePoints, pyEq, pyGet, pyIn, pyRepr, pyStr, pyStrip, pyTruthy } from './pycompat.ts'
 
@@ -244,6 +244,27 @@ export function conflict(l1: Obj, l2: Obj): string | null {
   return t ? `touches ${t}` : null
 }
 
+/**
+ * A plan lane as the claim sees it: its declared touches joined with the paths its state recorded
+ * as changed (`touched`, from lw touched), so a lane that strayed outside its touches still holds
+ * what it changed.
+ */
+export function withTouched(l: Obj, st: Obj): Obj {
+  const touched = Array.isArray(st.touched) ? (st.touched as string[]) : []
+  return touched.length ? { ...l, touches: [...(pyGet(l, 'touches', []) as string[]), ...touched] } : l
+}
+
+/** The paths of a lane's recorded `touched` that lie outside its declared touches (none when it declares none). */
+export function outsideTouches(l: Obj, st: Obj): string[] {
+  const declared = (pyGet(l, 'touches', []) as string[]).map(normPath)
+  if (!declared.length) return [] // a lane without declared touches has no outside
+  const touched = Array.isArray(st.touched) ? (st.touched as string[]) : []
+  return touched.filter((p) => {
+    const x = normPath(p)
+    return !declared.some((y) => !y || x === y || x.startsWith(`${y}/`))
+  })
+}
+
 /** Longest-path layers: level 0 has no deps; a lane sits one level after its deepest dep. */
 export function graphLevels(lanes: readonly Obj[]): string[][] {
   const by = new Map<string, Obj>(lanes.map((l) => [l.slug as string, l]))
@@ -388,9 +409,9 @@ async function recordDone(a: Args, ctx: Ctx, budget: LockBudget): Promise<void> 
 }
 
 function claimAnswer(s: string, prev: Obj, retried: boolean, extra: Obj): Obj {
-  // A retried (or recovered) lane resumes as active, whatever status it ended with before.
-  const shown = retried && pyTruthy(prev) ? { ...prev, status: 'active' } : prev
-  return { lane: s, prev, prev_line: pyTruthy(shown) ? statusLine(s, shown) : '', retried, skipped: [], ...extra }
+  // prev_line keeps the saved status, also of a retried lane: the engine resumes a retried lane as
+  // active itself, and a laneModels rule with escalate reads the status it was retried from.
+  return { lane: s, prev, prev_line: pyTruthy(prev) ? statusLine(s, prev) : '', retried, skipped: [], ...extra }
 }
 
 /**
@@ -411,6 +432,11 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
   const retryable = (s: string) => retry.has(s) && status(s) !== 'merged' && !worked(s)
   const running = [...by.keys()].filter((s) => pyEq(claim(s).epoch, a.epoch) && !pyTruthy(claim(s).done) && !FINISHED.has(status(s)))
   const depsOf = (s: string) => pyGet(by.get(s) ?? {}, 'deps', []) as string[]
+  const order = new Map<string, number>([...by.keys()].map((s, i) => [s, i]))
+  const span = (s: string) => withTouched(by.get(s)!, state(s))
+  // A lane holds its touches and hot group while it has a PR (or a pushed head) that has not landed,
+  // whether it runs or not: an overlapping lane claimed now would start from a base without it.
+  const holds = (s: string) => !SATISFIED.has(status(s)) && !running.includes(s) && (pyTruthy(state(s).pr) || pyTruthy(state(s).head))
   const memoDead = new Map<string, boolean>()
   const memoHeld = new Map<string, boolean>()
 
@@ -445,13 +471,27 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
   // way to the workflow): offer it again before anything else.
   for (const s of running) {
     if (pyEq(claim(s).worker, a.worker) && !holding.has(s)) {
-      return claimAnswer(s, { ...state(s) }, pyTruthy(claim(s).retried), { reclaimed: true })
+      // The claim set a retried lane active: show the status it was retried from, as the first answer did.
+      const from = claim(s).retried_from
+      return claimAnswer(s, { ...state(s), ...(pyTruthy(from) ? { status: from } : {}) }, pyTruthy(claim(s).retried), { reclaimed: true })
     }
   }
   const draining = () => exists(join(runDir(ctx, a.run), 'DRAIN'))
   const pending: string[] = []
   const waitingOwner: string[] = []
   const skipped: string[] = []
+  // Lanes pending only on an overlap: slug -> the lane they wait on and why (shown by lw status).
+  const waits = new Map<string, Obj>()
+  // Lanes pending on deps: slug -> the deps that have not landed yet.
+  const depWaits = new Map<string, string[]>()
+  const noteWaits = async (s: string, w: Obj | null) => {
+    const prev = asObj(state(s).waits_on)
+    if (w) waits.set(s, w)
+    if (pyEq(prev.lane ?? null, w ? w.lane : null) && pyEq(prev.why ?? null, w ? w.why : null)) return
+    if (!w && !pyTruthy(state(s).waits_on)) return
+    await updateState(ctx, a.run, s, { waits_on: w }, budget)
+    states.set(s, { ...state(s), waits_on: w })
+  }
   for (const l of lanes) {
     const s = l.slug as string
     const st = status(s)
@@ -473,10 +513,24 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
       continue
     }
     if (!ds.every((d) => SATISFIED.has(status(d)))) {
+      await noteWaits(s, null)
+      depWaits.set(s, ds.filter((d) => !SATISFIED.has(status(d))))
       pending.push(s)
       continue
     }
-    if (running.some((r) => conflict(l, by.get(r)!))) {
+    // Overlap: with a running lane, or with a lane that holds an open PR. Two holders do not wait on
+    // each other: the one earlier in the plan goes first.
+    const blockers = [...running, ...[...by.keys()].filter((h) => h !== s && holds(h) && !(holds(s) && order.get(s)! < order.get(h)!))]
+    let wait: Obj | null = null
+    for (const b of blockers) {
+      const why = conflict(span(s), span(b))
+      if (why) {
+        wait = { lane: b, why }
+        break
+      }
+    }
+    await noteWaits(s, wait)
+    if (wait) {
       pending.push(s)
       continue
     }
@@ -484,14 +538,35 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
       pending.push(s)
       continue
     }
-    const prev = { ...state(s) }
+    // A lane that only waited on an overlap before has no previous state: it starts fresh.
+    const prev = unclaimed(state(s)) ? {} : { ...state(s) }
     await updateState(ctx, a.run, s, {
-      claim: { worker: a.worker, epoch: a.epoch, ts: nowRounded(), retried },
+      claim: { worker: a.worker, epoch: a.epoch, ts: nowRounded(), retried, ...(retried && st ? { retried_from: st } : {}) },
       ...(retried || recovered ? { status: 'active' } : {}),
+      ...(pyTruthy(state(s).waits_on) ? { waits_on: null } : {}),
     }, budget)
     return claimAnswer(s, prev, retried, { skipped })
   }
-  if (!running.length && !pending.length) return { done: true, skipped, waiting_owner: waitingOwner }
+  // Nothing runs and nothing was claimed: a lane that waits only on an open PR's overlap waits for a
+  // later epoch (the holder retried and landed), so this epoch ends. It stays pending, never skipped.
+  // A lane pending on deps that (transitively) wait on an overlap waits with them.
+  const memoWaiting = new Map<string, boolean>()
+  const waiting = (s: string): boolean => {
+    let v = memoWaiting.get(s)
+    if (v === undefined) {
+      memoWaiting.set(s, false) // a dep cycle never counts as waiting
+      const ds = depWaits.get(s)
+      v = waits.has(s) || (ds !== undefined && pending.includes(s) && ds.every((d) => pending.includes(d) && waiting(d)))
+      memoWaiting.set(s, v)
+    }
+    return v
+  }
+  if (!running.length && pending.every(waiting)) {
+    const waitingOn = pending.map((s) => waits.has(s)
+      ? `${s} waits on ${waits.get(s)!.lane}: ${waits.get(s)!.why}`
+      : `${s} waits on ${depWaits.get(s)!.join(', ')} (dep)`)
+    return { done: true, skipped, waiting_owner: waitingOwner, ...(waitingOn.length ? { waiting_on: waitingOn } : {}) }
+  }
   if (!running.length && draining()) return { done: true, drain: true, skipped, pending }
   return null
 }

@@ -72,6 +72,7 @@ const CASES: Case[] = [
   ['worktree', lw.worktree(C, { lane: 'alpha', remove: true }), { remove: true }],
   ['gate', lw.gate(C, { lane: 'alpha', pr: 7, head: 'abc', gates: ['ci', 'unit'], broker: 'merge', wait: 570 }), { cmd: 'gate', pr: 7, head: 'abc', gates: 'ci,unit', broker: 'merge' }],
   ['gate', lw.gate(C, { lane: 'alpha', head: 'abc', gates: ['unit'], broker: 'merge', wait: 570 }), { pr: null }],
+  ['touched', lw.touched(C, { lane: 'alpha', head: '<sha>' }), { cmd: 'touched', lane: 'alpha', head: '<sha>' }],
   ['headCheck', lw.headCheck(C, { lane: 'alpha', approved: 'abc', head: 'def' }), { cmd: 'head-check', approved: 'abc', head: 'def' }],
   ['localMerge', lw.localMerge(C, { lane: 'alpha', head: 'abc', message: `'Add the parser (lane alpha)'` }), { cmd: 'local-merge', message: 'Add the parser (lane alpha)' }],
   ['prState', lw.prState(C, { pr: 7 }), { cmd: 'pr-state', pr: 7 }],

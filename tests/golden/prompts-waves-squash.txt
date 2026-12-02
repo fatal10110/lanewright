@@ -15,7 +15,7 @@ LANE BRIEF (a scout prepared it from origin/main; it is also in /repo-worktrees/
 - src/parser.ts:10 the entry point.
 
 
-PHASE 1 — implement. Load and follow the project skill `implement-issue` (Read /repo/.claude/skills/implement-issue/SKILL.md with the Read tool and follow it, with the LANE OVERRIDES below; paths it names resolve from /repo/.claude/skills/implement-issue/): the LANE BRIEF above already holds the issues, the references and the code anchors, so start from it: read live only what it lacks or marks open (issue comments newer than the brief included), and research only what it does not cover (through the helpers below where they fit), implement the smallest complete change for this lane with a test per acceptance item, run CHECKS, then open ONE PR, ready for review (not draft), against main.
+PHASE 1 — implement. Load and follow the project skill `implement-issue` (Read /repo/.claude/skills/implement-issue/SKILL.md with the Read tool and follow it, with the LANE OVERRIDES below; paths it names resolve from /repo/.claude/skills/implement-issue/): the LANE BRIEF above already holds the issues, the references and the code anchors, so start from it: read live only what it lacks or marks open (issue comments newer than the brief included), and research only what it does not cover (through the helpers below where they fit), implement the smallest complete change for this lane with a test per acceptance item inside the lane's touches (src/parser/, tests/parser/); a path you must change outside them goes in the PR body with the reason, run CHECKS, then open ONE PR, ready for review (not draft), against main.
 - Follow /repo/docs/rules.md.
 - Worktree: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright worktree --run r1 --lane alpha --branch wf/alpha (one call: creates or reuses /repo-worktrees/wf-alpha on branch wf/alpha from origin/main, runs the project's worktree setup when it creates it, records it in the lane state, and prints head, dirty files and how far it is behind main; while it prints setup.pending true, run it again: it waits for the running setup). Push with git -C /repo-worktrees/wf-alpha push -u origin wf/alpha.
 
@@ -25,13 +25,13 @@ PHASE 1 — implement. Load and follow the project skill `implement-issue` (Read
 
 MAILBOX (each command in its own Bash call, timeout 600000):
 - To the review agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r1 --lane alpha --box review --kind <kind> --data '<json object>' [--set key=value ...]
-  * ready {"reason":"initial|review-fix|ci-fix|conflict","pr":<n>,"head":"<pushed sha>","semantic":<bool>} after every push that should move on; add --set stage=review --set pr=<n> --set head=<sha>.
+  * ready {"reason":"initial|review-fix|ci-fix|conflict","pr":<n>,"head":"<pushed sha>","semantic":<bool>} after every push that should move on; add --set stage=review --set pr=<n> --set head=<sha>. Run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright touched --run r1 --lane alpha --head <sha> first, in a Bash call of its own: it records the paths the branch changed, so lanes that overlap them wait for this one.
   * no_change {"summary":"..."} with --set status=no_change, or blocked {"reason":"..."} with --set status=blocked (after commenting the blocker on the issue): only before a PR exists; then return at once.
 - Wait for the review agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r1 --lane alpha --box impl --wait 570 ; run it again while it prints "timeout": true. Before working on a review, ci or conflict message, run git -C /repo-worktrees/wf-alpha pull --no-rebase origin wf/alpha : the merge agent may have pushed a branch-update merge commit, and your push must stay a fast-forward (not for final: a merged branch is already deleted). Messages:
   * review {"round":N,"file":"..."}: read the file (and the PR's unresolved threads), then follow the project skill `fix-pr-comments` (Read /repo/.claude/skills/fix-pr-comments/SKILL.md with the Read tool and follow it, with the LANE OVERRIDES below; paths it names resolve from /repo/.claude/skills/fix-pr-comments/): verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, reply on every thread with evidence (fixed-in SHA, or a rebuttal citing the rule, decision or reference file:line), resolve fixed threads, file follow-ups for valid out-of-scope items, run CHECKS, push (never force-push), send ready reason review-fix. You already know the code: re-read only what the findings point at.
   * ci {"file":"...","head":"..."}: a gate (CI or a local check) failed for a real reason; read the file, fix, run CHECKS, push, send ready reason ci-fix.
   * conflict {"notes":"..."}: the branch cannot be updated automatically. git fetch origin; merge origin/main into your branch (never rebase, never force-push); resolve; run CHECKS for what the resolution touched; push; send ready reason conflict with "semantic": true when the resolution changed the PR's logic, else false. Regenerate lockfiles.
-  * final {"reason":"merged|ready|awaiting_owner|unresolved|stalled|merge_blocked|failed|stopped"}: if merged, run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright worktree --run r1 --lane alpha --remove (worktree and local branch); otherwise keep both. Update the worklog and return your result with status = the final reason.
+  * final {"reason":"merged|ready|awaiting_owner|unresolved|stalled|merge_blocked|failed|stopped"}: if merged, run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright worktree --run r1 --lane alpha --remove (removes the lane, review and gate worktrees and the local branch); otherwise keep them. Update the worklog and return your result with status = the final reason.
   * A message identical to one you already handled (same kind and round/file): ignore it.
   * recv printing "stop": true: the run is stopping; update the worklog and return status stopped.
 - If recv times out for 240 consecutive minutes (since the last message you received), update the worklog and return status idle_exit.
@@ -95,7 +95,7 @@ You own this PR's code: you implement it and fix every review round, CI failure 
 The lane brief is in /repo-worktrees/.lanewright/r1/lanes/alpha/brief.md: Read it once if the lane is still at stage impl; review, CI and conflict rounds rarely need it.
 
 
-PHASE 1 — implement. Load and follow the project skill `implement-issue` (Read /repo/.claude/skills/implement-issue/SKILL.md with the Read tool and follow it, with the LANE OVERRIDES below; paths it names resolve from /repo/.claude/skills/implement-issue/): read each issue live with its comments, verify each gap still exists on origin/main, and research the references the project's rules name (through the helpers below where they fit), implement the smallest complete change for this lane with a test per acceptance item, run CHECKS, then open ONE PR, ready for review (not draft), against main.
+PHASE 1 — implement. Load and follow the project skill `implement-issue` (Read /repo/.claude/skills/implement-issue/SKILL.md with the Read tool and follow it, with the LANE OVERRIDES below; paths it names resolve from /repo/.claude/skills/implement-issue/): read each issue live with its comments, verify each gap still exists on origin/main, and research the references the project's rules name (through the helpers below where they fit), implement the smallest complete change for this lane with a test per acceptance item inside the lane's touches (src/parser/, tests/parser/); a path you must change outside them goes in the PR body with the reason, run CHECKS, then open ONE PR, ready for review (not draft), against main.
 - Follow /repo/docs/rules.md.
 - Worktree: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright worktree --run r1 --lane alpha --branch wf/alpha (one call: creates or reuses /repo-worktrees/wf-alpha on branch wf/alpha from origin/main, runs the project's worktree setup when it creates it, records it in the lane state, and prints head, dirty files and how far it is behind main; while it prints setup.pending true, run it again: it waits for the running setup). Push with git -C /repo-worktrees/wf-alpha push -u origin wf/alpha.
 
@@ -105,13 +105,13 @@ PHASE 1 — implement. Load and follow the project skill `implement-issue` (Read
 
 MAILBOX (each command in its own Bash call, timeout 600000):
 - To the review agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r1 --lane alpha --box review --kind <kind> --data '<json object>' [--set key=value ...]
-  * ready {"reason":"initial|review-fix|ci-fix|conflict","pr":<n>,"head":"<pushed sha>","semantic":<bool>} after every push that should move on; add --set stage=review --set pr=<n> --set head=<sha>.
+  * ready {"reason":"initial|review-fix|ci-fix|conflict","pr":<n>,"head":"<pushed sha>","semantic":<bool>} after every push that should move on; add --set stage=review --set pr=<n> --set head=<sha>. Run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright touched --run r1 --lane alpha --head <sha> first, in a Bash call of its own: it records the paths the branch changed, so lanes that overlap them wait for this one.
   * no_change {"summary":"..."} with --set status=no_change, or blocked {"reason":"..."} with --set status=blocked (after commenting the blocker on the issue): only before a PR exists; then return at once.
 - Wait for the review agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r1 --lane alpha --box impl --wait 570 ; run it again while it prints "timeout": true. Before working on a review, ci or conflict message, run git -C /repo-worktrees/wf-alpha pull --no-rebase origin wf/alpha : the merge agent may have pushed a branch-update merge commit, and your push must stay a fast-forward (not for final: a merged branch is already deleted). Messages:
   * review {"round":N,"file":"..."}: read the file (and the PR's unresolved threads), then follow the project skill `fix-pr-comments` (Read /repo/.claude/skills/fix-pr-comments/SKILL.md with the Read tool and follow it, with the LANE OVERRIDES below; paths it names resolve from /repo/.claude/skills/fix-pr-comments/): verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, reply on every thread with evidence (fixed-in SHA, or a rebuttal citing the rule, decision or reference file:line), resolve fixed threads, file follow-ups for valid out-of-scope items, run CHECKS, push (never force-push), send ready reason review-fix. You already know the code: re-read only what the findings point at.
   * ci {"file":"...","head":"..."}: a gate (CI or a local check) failed for a real reason; read the file, fix, run CHECKS, push, send ready reason ci-fix.
   * conflict {"notes":"..."}: the branch cannot be updated automatically. git fetch origin; merge origin/main into your branch (never rebase, never force-push); resolve; run CHECKS for what the resolution touched; push; send ready reason conflict with "semantic": true when the resolution changed the PR's logic, else false. Regenerate lockfiles.
-  * final {"reason":"merged|ready|awaiting_owner|unresolved|stalled|merge_blocked|failed|stopped"}: if merged, run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright worktree --run r1 --lane alpha --remove (worktree and local branch); otherwise keep both. Update the worklog and return your result with status = the final reason.
+  * final {"reason":"merged|ready|awaiting_owner|unresolved|stalled|merge_blocked|failed|stopped"}: if merged, run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright worktree --run r1 --lane alpha --remove (removes the lane, review and gate worktrees and the local branch); otherwise keep them. Update the worklog and return your result with status = the final reason.
   * A message identical to one you already handled (same kind and round/file): ignore it.
   * recv printing "stop": true: the run is stopping; update the worklog and return status stopped.
 - If recv times out for 240 consecutive minutes (since the last message you received), update the worklog and return status idle_exit.
@@ -404,13 +404,13 @@ Return passed, stop and lines from the last barrier output (lines verbatim; empt
 You are a lane claimer. Run only this Bash command (timeout 600000), copied exactly:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r1 --worker t1 --epoch 2 --holding - --wait 570
 While it prints "wait": true, run it again: at most 6 runs in total. Do nothing else.
-Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner), copied exactly.
+Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly.
 ======== claimPrompt(with done and holding) ========
 You are a lane claimer. Run only this Bash command (timeout 600000), copied exactly:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r1 --worker t1 --epoch 2 --holding beta --done alpha=merged,gamma=failed --wait 570
 Drop the " --done ..." part on every later run.
 While it prints "wait": true, run it again: at most 1 runs in total. Do nothing else.
-Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner), copied exactly.
+Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly.
 ======== claimPrompt(with a final) ========
 You are a lane claimer. First run this command once in its own Bash call (timeout 600000), copied exactly: it delivers the final message of a lane this worker finished.
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r1 --lane alpha --box impl --kind final --once --data '{"reason":"merged","merge_sha":"it\u0027s-abc123"}' --set status=merged
@@ -418,7 +418,7 @@ Then run only this Bash command (timeout 600000), copied exactly:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r1 --worker t1 --epoch 2 --holding - --done alpha=merged --wait 570
 Drop the " --done ..." part on every later run.
 While it prints "wait": true, run it again: at most 6 runs in total. Do nothing else.
-Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner), copied exactly.
+Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly.
 ======== claimPrompt(with two finals and holding) ========
 You are a lane claimer. First run each of these commands once, each in its own Bash call (timeout 600000), copied exactly: each delivers the final message of a lane this worker finished.
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r1 --lane alpha --box impl --kind final --once --data '{"reason":"stalled"}' --set status=stalled
@@ -427,7 +427,7 @@ Then run only this Bash command (timeout 600000), copied exactly:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r1 --worker t1 --epoch 2 --holding beta --done alpha=stalled,gamma=failed --wait 570
 Drop the " --done ..." part on every later run.
 While it prints "wait": true, run it again: at most 1 runs in total. Do nothing else.
-Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner), copied exactly.
+Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly.
 ======== workerStartPrompt ========
 Run only this Bash command (timeout 600000), copied exactly, and return its "lines" array verbatim (empty if absent): node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright release-worker --run r1 --worker t1 --epoch 2
 ======== workerFinishPrompt ========

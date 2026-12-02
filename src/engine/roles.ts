@@ -35,6 +35,7 @@ export async function trackMain(ctx: RunContext) {
         return { slug: L.slug, status: 'skipped', notes: 'deps not merged: ' + bad.join(', ') }
       }
       const retryPrev = prev && retrying ? Object.assign({}, prev, { status: 'active' }) : prev
+      if (prev && retrying) L.retriedFrom = prev.status // the saved status, for laneModels' escalate
       const notStarted = { slug: L.slug, status: 'stopped', notes: 'run stopping: lane not started' }
       if (ctx.STOPPING) return notStarted
       return withHot(ctx, L.hot || [], () => laneSem(() => ctx.STOPPING ? notStarted : lifecycle(ctx, L, retryPrev, retrying)))
@@ -103,8 +104,9 @@ export async function workerMain(ctx: RunContext) {
         const L = c.lane && LANE_BY[c.lane]
         if (L) {
           const prev = parseLines([c.prev_line || ''])[L.slug]
-          if (prev && c.retried) prev.status = 'active' // a retried lane resumes, whatever it ended with
-          const lane = Object.assign({ wave: '-' }, L)
+          const lane: any = Object.assign({ wave: '-' }, L)
+          // A retried lane resumes, whatever it ended with; the saved status picks laneModels' escalate.
+          if (prev && c.retried) { lane.retriedFrom = prev.status; prev.status = 'active' }
           active.set(L.slug, lifecycle(ctx, lane, prev, !!c.retried, true)
             .catch(e => ({ slug: L.slug, status: 'failed', notes: String(e) }))
             .then(r => {
@@ -122,6 +124,7 @@ export async function workerMain(ctx: RunContext) {
         if (c.stop || c.done) {
           finished = true
           if ((c.waiting_owner || []).length) log(`worker ${TRACK}: waiting for an owner-approved dep: ${c.waiting_owner.join(', ')}`)
+          if ((c.waiting_on || []).length) log(`worker ${TRACK}: waiting for an overlapping lane to land: ${c.waiting_on.join('; ')}`)
         } else if (c.wait) continue // claim again: lanes other workers finish free new ones (one call at a time)
       }
     }

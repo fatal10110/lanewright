@@ -215,7 +215,9 @@ export function fill(c: RunConfig, text: any, L?: any) {
 export const matches = whenMatches
 // A lane's implModel/implEffort/reviewModel/reviewEffort: the lane's own, else the first matching
 // `laneModels` rule's, else models.impl/models.review; null leaves it to the agent type (or the session).
-export const laneModels = (c: RunConfig, L: any) => resolveLaneModels(L, c.P.laneModels, c.M)
+// L.retriedFrom (set by the engine on its copy of a retried lane): the status the lane ended with
+// before, so a rule with `escalate: true` moves a lane retried after failed/stalled to the session model.
+export const laneModels = (c: RunConfig, L: any) => resolveLaneModels(L, c.P.laneModels, c.M, L.retriedFrom)
 // Lane-specific text: entries whose `when` matches the lane.
 export function laneText(c: RunConfig, L: any) {
   return (c.T.lanes || []).filter((e: any) => matches(e.when, L)).map((e: any) => fill(c, e.text, L)).join('\n')

@@ -25,6 +25,8 @@ export interface LaneModelRule {
   implEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   reviewModel?: string
   reviewEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  /** A lane retried after a failed or stalled run runs its implementation agent on the session model. */
+  escalate?: boolean
 }
 
 /** A resolved profile, as `lw profile --write` stores it in <state>/profile.json. */

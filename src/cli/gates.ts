@@ -5,20 +5,21 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { NAME_RE, SLUG_RE } from '../shared/names.ts'
+import { NAME_RE, SLUG_RE, gateWorktreeName } from '../shared/names.ts'
 import type { GateSpec } from '../shared/names.ts'
 import type { Args } from './args.ts'
 import { brokerAlive, reqDir } from './brokers.ts'
 import { ciPollSecs, pollSecs } from './config.ts'
 import { CliError } from './errors.ts'
-import { exists, globSorted, readJson, writeAtomic } from './fsx.ts'
+import { exists, readJson, writeAtomic } from './fsx.ts'
+import { stopGate, stopGates } from './gatestop.ts'
 import { branchOf, cleanUpdate, fetchOrigin, git, isLocal, runGates, worktreesRoot } from './git.ts'
 import { checkSummary, isGhFailure, keepBrokerAlive, unresolvedThreads } from './github.ts'
 import { check, laneDir, out, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { asObj, isObj, updateState } from './mailbox.ts'
 import type { Obj } from './mailbox.ts'
-import { killSession, pidAlive, procStarted, shellQuote, signalable, spawnDetached } from './proc.ts'
+import { pidAlive, procStarted, shellQuote, spawnDetached } from './proc.ts'
 import { pyJson, pyRepr, pySplitlines, pyStr, pyTruthy } from './pycompat.ts'
 import { LockBudget, nowRounded, nowSecs, waitSecs } from './wait.ts'
 
@@ -45,23 +46,6 @@ async function gateCi(a: Args, ctx: Ctx): Promise<GateResult> {
 async function gateThreads(a: Args, ctx: Ctx): Promise<GateResult> {
   const open = unresolvedThreads(ctx, a.pr as number)
   return open.length ? { state: 'fail', threads: open } : { state: 'pass' }
-}
-
-/**
- * Stop what is left of the check a gate .pid file names, and forget the file.
- *
- * The session is the check's as long as its leader's pid was not taken by another process: the
- * leader is gone (no one else can lead that session id), a zombie, or still the same process.
- */
-export async function stopGate(pidFile: string): Promise<void> {
-  const info = asObj(readJson(pidFile, {}))
-  const pid = info.pid
-  if (typeof pid === 'number' && Number.isInteger(pid) && pid > 1) {
-    // Gone: what is left in its session is the check's; null from procStarted: a zombie, still the check's.
-    const now = signalable(pid) ? procStarted(pid) : null
-    if (!(now && pyTruthy(info.started) && now !== info.started)) await killSession(pid)
-  }
-  rmSync(pidFile, { force: true })
 }
 
 function readLines(p: string): string[] {
@@ -109,13 +93,9 @@ async function gateLocal(a: Args, ctx: Ctx, g: GateSpec, start: boolean): Promis
   // Every local gate of the lane shares the gate worktree, and cmdGate starts them one at a time:
   // whatever still runs there belongs to an older head. Stop all of it first (its whole session:
   // `timeout` moves the command into a process group of its own), so two checks never share files.
-  for (const old of globSorted(d, '*.pid')) {
-    // Its own pid file too: a check whose leader died without a result (killed alone) may have
-    // left its command running there.
-    await stopGate(old)
-  }
+  await stopGates(d)
   const go = ctx.config.needRepo()
-  const path = join(worktreesRoot(ctx), `gate-${lane}`)
+  const path = join(worktreesRoot(ctx), gateWorktreeName(lane))
   if (!isLocal(ctx, a.run)) {
     const branch = branchOf(ctx, a.run, lane)
     git(['-C', go, 'fetch', '-q', 'origin', `${branch}:refs/remotes/origin/${branch}`], { check: false })

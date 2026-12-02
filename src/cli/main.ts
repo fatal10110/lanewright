@@ -17,7 +17,7 @@ import { cmdAnswer, cmdAnswerWait, cmdAsk, cmdRequest, cmdTake } from './brokers
 import { cmdBarrier, cmdFinishTrack, cmdLock, cmdPause, cmdResume, cmdStop, cmdStopcheck } from './coord.ts'
 import { CliError, UsageError } from './errors.ts'
 import { cmdGate, cmdOwnerApprove } from './gates.ts'
-import { cmdEnsureBase, cmdHeadCheck, cmdLocalMerge, cmdWorktree } from './git.ts'
+import { cmdEnsureBase, cmdHeadCheck, cmdLocalMerge, cmdTouched, cmdWorktree } from './git.ts'
 import { cmdCiWait, cmdPrState } from './github.ts'
 import { cmdLanded } from './landed.ts'
 import type { Ctx, Streams } from './io.ts'
@@ -26,6 +26,7 @@ import { cmdDrain, cmdRecv, cmdSend, cmdState, cmdStatus } from './mailbox.ts'
 import { cmdClaim, cmdGraph, cmdReleaseWorker, cmdValidate } from './plan.ts'
 import { cmdProfile } from './profile.ts'
 import { pyTruthy } from './pycompat.ts'
+import { cmdWatch } from './watch.ts'
 
 /** A command: its exit status (0 when it returns nothing). */
 export type Handler = (a: Args, ctx: Ctx) => Promise<number | void>
@@ -37,6 +38,7 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   drain: cmdDrain,
   state: cmdState,
   status: cmdStatus,
+  watch: cmdWatch,
   ask: cmdAsk,
   'answer-wait': cmdAnswerWait,
   answer: cmdAnswer,
@@ -60,6 +62,7 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   'ci-wait': cmdCiWait,
   gate: cmdGate,
   'head-check': cmdHeadCheck,
+  touched: cmdTouched,
   'owner-approve': cmdOwnerApprove,
   'ensure-base': cmdEnsureBase,
   'local-merge': cmdLocalMerge,

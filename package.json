@@ -6,11 +6,11 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "typecheck": "node scripts/typecheck.mjs",
-    "build": "node scripts/build.mjs",
-    "check:engine": "node scripts/check-engine.mjs",
+    "typecheck": "node --import tsx scripts/typecheck.ts",
+    "build": "node --import tsx scripts/build.ts",
+    "check:engine": "node --import tsx scripts/check-engine.ts",
     "sim": "node --import tsx --test --test-force-exit \"sim/scenarios/*.test.ts\"",
-    "check": "node scripts/check.mjs"
+    "check": "node --import tsx scripts/check.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
