@@ -1,5 +1,6 @@
 // `npm run check`: the whole verify, in order, stopping at the first failure.
-//   1 type-check  2 build  3 generated files fresh  4 check-engine  5 simulation
+//   1 type-check  2 build  3 generated files fresh  4 check-engine  5 simulation (sim/scenarios, after
+//   the build: one scenario runs the built engine/lanes.js)
 //   6 Python unittests against the reference CLI  7 the same against the Node CLI
 //   8 TypeScript tests under tests/cli (only when there are any)
 import { spawnSync } from 'node:child_process'
@@ -40,17 +41,20 @@ function fresh() {
   return true
 }
 
-function tsTests() {
-  const dir = join(ROOT, 'tests', 'cli')
-  const files = existsSync(dir)
-    ? readdirSync(dir, { recursive: true }).filter((f) => String(f).endsWith('.test.ts')).sort()
-      .map((f) => relative(ROOT, join(dir, String(f))))
+// Every *.test.ts under dir, through node:test (each file in its own process). The simulation adds
+// --test-force-exit: a failed scenario can leave the engine's fake agents waiting, and the other
+// files still report.
+function tsTests(dir, flags = []) {
+  const abs = join(ROOT, dir)
+  const files = existsSync(abs)
+    ? readdirSync(abs, { recursive: true }).filter((f) => String(f).endsWith('.test.ts')).sort()
+      .map((f) => relative(ROOT, join(abs, String(f))))
     : []
   if (!files.length) {
-    console.log('ts tests: none under tests/cli yet')
+    console.log(`ts tests: none under ${dir} yet`)
     return true
   }
-  return run(process.execPath, ['--import', 'tsx', '--test', ...files])
+  return run(process.execPath, ['--import', 'tsx', '--test', ...flags, ...files])
 }
 
 const steps = [
@@ -58,10 +62,10 @@ const steps = [
   ['build', () => run(process.execPath, ['scripts/build.mjs'])],
   ['fresh', fresh],
   ['check-engine', () => run(process.execPath, ['scripts/check-engine.mjs'])],
-  ['simulation', () => run(process.execPath, ['sim/lanes_sim.mjs'])],
+  ['simulation', () => tsTests('sim/scenarios', ['--test-force-exit'])],
   ['python tests', () => run('python3', ['-m', 'unittest', 'discover', '-s', 'tests'])],
   ['python tests (Node CLI)', () => run('python3', ['-m', 'unittest', 'discover', '-s', 'tests'], { env: { ...process.env, LW_CLI: 'node cli/lw.mjs' } })],
-  ['ts tests', tsTests],
+  ['ts tests', () => tsTests('tests/cli')],
 ]
 
 for (const [name, step] of steps) {

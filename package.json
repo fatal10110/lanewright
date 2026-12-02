@@ -9,6 +9,7 @@
     "typecheck": "node scripts/typecheck.mjs",
     "build": "node scripts/build.mjs",
     "check:engine": "node scripts/check-engine.mjs",
+    "sim": "node --import tsx --test --test-force-exit \"sim/scenarios/*.test.ts\"",
     "check": "node scripts/check.mjs"
   },
   "devDependencies": {

@@ -1,7 +1,7 @@
 // The markers of src/shared/protocol.ts: the engine's prompts carry them where the simulation looks
-// for them, and the simulation (sim/lanes_sim.mjs, which still spells them out) matches each one.
+// for them, and the simulation (sim/harness.ts) imports each one from protocol.ts and matches it.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { AUTHORITATIVE, CHECKPOINTS, FINAL_ONCE, LANE_BRIEF, RESUME, ROUND_LIMIT } from '../../src/shared/protocol.ts'
 import { buildConfig } from '../../src/engine/context.ts'
@@ -9,7 +9,7 @@ import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } f
 import { deliverFinalPrompt } from '../../src/engine/prompts/coord.ts'
 import { SHAPES } from './golden-prompts.ts'
 
-const SIM = readFileSync(new URL('../../sim/lanes_sim.mjs', import.meta.url), 'utf8')
+const SIM = readFileSync(new URL('../../sim/harness.ts', import.meta.url), 'utf8')
 const reEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 for (const shape of SHAPES) {
@@ -29,8 +29,23 @@ for (const shape of SHAPES) {
   })
 }
 
-test('the simulation matches every marker', () => {
-  for (const m of [RESUME.trim(), CHECKPOINTS, LANE_BRIEF, AUTHORITATIVE, ROUND_LIMIT('(\\d+)'), FINAL_ONCE]) {
-    assert.ok(SIM.includes(m) || SIM.includes(reEscape(m)), `sim/lanes_sim.mjs no longer matches ${JSON.stringify(m)}`)
+// The fakes match RESUME, CHECKPOINTS, ROUND_LIMIT and FINAL_ONCE; scenarios assert LANE_BRIEF and
+// AUTHORITATIVE in the prompts. Each must come from protocol.ts and be used, never spelled out.
+test('the simulation imports and uses every marker', () => {
+  const imp = SIM.match(/^import \{([^}]*)\} from '\.\.\/src\/shared\/protocol\.ts'$/m)
+  assert.ok(imp, 'sim/harness.ts imports its markers from src/shared/protocol.ts')
+  const rest = SIM.replace(imp[0], '')
+  for (const name of ['RESUME', 'CHECKPOINTS', 'ROUND_LIMIT', 'FINAL_ONCE']) {
+    assert.ok(imp[1].split(',').map((s) => s.trim()).includes(name), `sim/harness.ts does not import ${name}`)
+    assert.ok(new RegExp(`\\b${name}\\b`).test(rest), `sim/harness.ts imports ${name} but never matches it`)
+  }
+  for (const m of [RESUME.trim(), CHECKPOINTS, ROUND_LIMIT('(\\d+)'), FINAL_ONCE]) {
+    assert.ok(!rest.includes(m) && !rest.includes(reEscape(m)), `sim/harness.ts spells out ${JSON.stringify(m)} instead of importing it`)
+  }
+  const scenarios = readdirSync(new URL('../../sim/scenarios/', import.meta.url)).filter((f) => f.endsWith('.test.ts'))
+    .map((f) => readFileSync(new URL(`../../sim/scenarios/${f}`, import.meta.url), 'utf8')).join('\n')
+  for (const [name, m] of [['LANE_BRIEF', LANE_BRIEF], ['AUTHORITATIVE', AUTHORITATIVE]] as const) {
+    assert.ok(new RegExp(`\\b${name}\\b`).test(scenarios), `no scenario checks ${name}`)
+    assert.ok(!scenarios.includes(`'${m}'`), `a scenario spells out ${JSON.stringify(m)} instead of importing ${name}`)
   }
 })

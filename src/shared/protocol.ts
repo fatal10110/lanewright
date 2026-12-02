@@ -1,6 +1,7 @@
-// The prompt markers the simulation (sim/lanes_sim.mjs) matches to recognize what an agent was
-// asked. The engine's prompts write them from here; tests/cli/engine-protocol.test.ts checks that
-// the prompts carry them and that the simulation still matches each one. The golden prompts
+// The prompt markers the simulation (sim/harness.ts) matches to recognize what an agent was asked.
+// The engine's prompts write them from here and the simulation imports them from here;
+// tests/cli/engine-protocol.test.ts checks that the prompts carry them and that the simulation
+// still uses each one. The golden prompts
 // (tests/golden/) guard the full text the agents receive, so a shared constant cannot make the
 // simulation's check circular. No Node APIs here.
 
