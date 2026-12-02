@@ -52,6 +52,8 @@ export function world(cap: number, scen: any) {
       post(slug, 'review', 'ready', { reason: 'initial', pr: 100, head: 'h1' })
       return { status: 'idle_exit', summary: 'exited right after the push' }
     }
+    // The lanes' statuses when this lane's implementation started (who ran before it).
+    sc.saw ||= Object.fromEntries(Object.entries(state).map(([k, v]) => [k, v.status]))
     if (sc.implNoChange) { post(slug, 'review', 'no_change', { summary: 'already fixed' }); return { status: 'no_change', summary: 'x' } }
     const resume = prompt.includes(RESUME.trim())
     sc.prompts = (sc.prompts || []).concat(prompt)
@@ -115,10 +117,10 @@ export function world(cap: number, scen: any) {
       const out = merge()
       // reviewNoFinal: the review agent merges but its final never reaches the impl box; the engine's does.
       if (out === 'merged') { if (!sc.reviewNoFinal) post(slug, 'impl', 'final', { reason: 'merged' }); set(slug, { status: 'merged' }); return { status: 'merged', pr_number: sc.pr || 100, rounds: r.round, merge_sha: 'sha-' + slug, summary: '' } }
-      if (out === 'awaiting_owner' || out === 'ready') {
-        // An owner lane's clean gate check (ready) becomes a request to the owner.
+      if (out === 'awaiting_owner' || out === 'ready' || out === 'merge_blocked') {
+        // An owner lane's clean gate check (ready) becomes a request to the owner. The PR stays open.
         const st = out === 'ready' && /lands only on the owner's explicit approval/.test(prompt) ? 'awaiting_owner' : out
-        post(slug, 'impl', 'final', { reason: st }); set(slug, { status: st }); return { status: st, pr_number: sc.pr || 100, rounds: r.round, summary: '' }
+        post(slug, 'impl', 'final', { reason: st }); set(slug, { status: st, pr: sc.pr || 100 }); return { status: st, pr_number: sc.pr || 100, rounds: r.round, summary: '' }
       }
       if (out === 'ci_failed') post(slug, 'impl', 'ci', { file: 'c1' })
       if (out === 'conflict') post(slug, 'impl', 'conflict', { notes: 'x' })
@@ -199,8 +201,8 @@ export function world(cap: number, scen: any) {
   const models: Array<[string, string | null, string | null]> = []
   const nullOpts: string[] = [] // labels of calls that passed an option as null (e.g. a model the profile left unset)
   const takes: string[] = []
-  // A stand-in for lw claim over the world's lane state: deps merged, no hot conflict with a
-  // running lane, dead deps skip, a skipped lane runs once no dep of it is dead (a dep retried or
+  // A stand-in for lw claim over the world's lane state: deps merged, no hot or touches conflict
+  // with a running lane or an unmerged lane holding a PR, dead deps skip, a skipped lane runs once no dep of it is dead (a dep retried or
   // landed by hand), nothing left -> done.
   const claimed: Record<string, string> = {}
   let claims = 0
@@ -226,21 +228,30 @@ export function world(cap: number, scen: any) {
     if (scen.$stop) return { stop: true }
     const lanes: any[] = scen.$plan.lanes
     const st = (s: string) => (state[s] || {}).status || ''
-    const running = lanes.filter(l => claimed[l.slug] === 'run' && !['merged', 'no_change', 'unresolved', 'failed', 'stopped', 'awaiting_owner'].includes(st(l.slug)))
+    const running = lanes.filter(l => claimed[l.slug] === 'run' && !['merged', 'no_change', 'unresolved', 'failed', 'stopped', 'awaiting_owner', 'ready', 'merge_blocked'].includes(st(l.slug)))
     const skipped: string[] = []
     const dead = (d: string) => ['unresolved', 'failed', 'skipped'].includes(st(d))
+    // Touches are the declared ones plus the paths the lane's state recorded (lw touched).
+    const paths = (l: any): string[] => [...(l.touches || []), ...((state[l.slug] || {}).touched || [])]
+    const overlap = (a: any, b: any) => (a.hot || []).some((h: string) => (b.hot || []).includes(h))
+      || paths(a).some(x => paths(b).some(y => x === y || x.startsWith(y + '/') || y.startsWith(x + '/')))
+    // An unmerged lane with a PR holds its touches whether it runs or not (two holders: plan order).
+    const holds = (l: any) => !['merged', 'no_change'].includes(st(l.slug)) && !running.includes(l) && !!(state[l.slug] || {}).pr
+    const waits: string[] = []
     for (const l of lanes) {
       const deps: string[] = l.deps || []
       const recovered = st(l.slug) === 'skipped' && !deps.some(dead)
-      if (claimed[l.slug] || ['merged', 'no_change', 'skipped', 'unresolved', 'failed', 'awaiting_owner'].includes(st(l.slug)) && !(scen.$retry || []).includes(l.slug) && !recovered) continue
+      if (claimed[l.slug] || ['merged', 'no_change', 'skipped', 'unresolved', 'failed', 'awaiting_owner', 'ready', 'merge_blocked'].includes(st(l.slug)) && !(scen.$retry || []).includes(l.slug) && !recovered) continue
       if (deps.some(dead)) { set(l.slug, { status: 'skipped' }); skipped.push(l.slug); continue }
       if (!deps.every(d => ['merged', 'no_change'].includes(st(d)))) continue
-      if (running.some(r => (r.hot || []).some((h: string) => (l.hot || []).includes(h)))) continue
+      const blocker = [...running, ...lanes.filter(h => h !== l && holds(h) && !(holds(l) && lanes.indexOf(l) < lanes.indexOf(h)))].find(r => overlap(l, r))
+      if (blocker) { waits.push(`${l.slug} waits on ${blocker.slug}`); continue }
       claimed[l.slug] = 'run'
       const prev = state[l.slug]
       return { lane: l.slug, prev_line: prev ? `${l.slug}|${prev.status || 'active'}|${prev.stage || ''}|${prev.pr || ''}|${prev.round || ''}` : '', retried: (scen.$retry || []).includes(l.slug), skipped }
     }
-    if (!running.length && !lanes.some(l => !claimed[l.slug] && !st(l.slug))) return { done: true, skipped }
+    // Nothing runs: a lane that waits only on an open PR's overlap waits for a later epoch.
+    if (!running.length && lanes.filter(l => !claimed[l.slug] && !st(l.slug)).length <= waits.length) return { done: true, skipped, ...(waits.length ? { waiting_on: waits } : {}) }
     await tick(3)
     return { wait: true, skipped }
   }

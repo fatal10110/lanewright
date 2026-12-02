@@ -64,7 +64,10 @@ A lane is one PR, reviewed as one change.
   and wide: parallel lanes finish sooner than a chain.
 - `touches` and `hot`: two lanes whose touches overlap, or that share a `hot` group (a generated
   file, a registry, a golden every lane edits), never run at the same time; the scheduler runs
-  them one after the other. Prefer splitting work so lanes touch different places.
+  them one after the other, and a lane with an open, unmerged PR holds its touches until it lands.
+  The paths a lane changes outside its declared touches count as touched once recorded, so declare
+  every file a lane will edit (goldens, skills, docs included). Prefer splitting work so lanes touch
+  different places.
 - `labels`: what the profile's `when` rules match (a gate such as owner approval, extra prompt
   text, the model a lane runs on through `laneModels`). Mark sensitive lanes the way the profile
   expects, and label each lane the way its `laneModels` rules expect.

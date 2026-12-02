@@ -16,7 +16,7 @@ import { check, laneDir, out, runDir } from './io.ts'
 import type { Ctx } from './io.ts'
 import { asObj, isObj, updateState } from './mailbox.ts'
 import type { Obj } from './mailbox.ts'
-import { runPlan } from './plan.ts'
+import { outsideTouches, planLanes, runPlan } from './plan.ts'
 import { awaitExit, pidAlive, procStarted, spawnDetached } from './proc.ts'
 import { pyJson, pySplit, pyStrip, pyTruthy } from './pycompat.ts'
 import { LockBudget, nowSecs } from './wait.ts'
@@ -305,6 +305,25 @@ export async function cmdHeadCheck(a: Args, ctx: Ctx): Promise<void> {
   fetchOrigin(ctx, a.run)
   const [ok, reason] = cleanUpdate(ctx, a.run, a.approved as string, a.head as string)
   out(ctx, ok ? { ok: true, branch_update: true } : { ok, reason })
+}
+
+/**
+ * Record the paths a lane's head changed since it left the base (git diff --name-only
+ * <merge-base>..<head>) as its state's `touched`: lw claim treats them as touched like the declared
+ * touches, and lw status lists the ones outside them.
+ */
+export async function cmdTouched(a: Args, ctx: Ctx): Promise<void> {
+  const slug = check(a.lane, SLUG_RE, 'lane slug') as string
+  if (!fullmatch(SHA_RE, a.head ?? '')) throw new CliError('--head must be a commit sha (hex)')
+  const go = ctx.config.needRepo()
+  const base = String(runBase(ctx, a.run))
+  fetchOrigin(ctx, a.run)
+  const baseRef = isLocal(ctx, a.run) ? base : `origin/${base}`
+  const mb = pyStrip(git(['-C', go, 'merge-base', baseRef, a.head]).stdout)
+  const touched = git(['-C', go, 'diff', '--name-only', '--no-renames', mb, a.head]).stdout.split('\n').filter((x) => x)
+  await updateState(ctx, a.run, slug, { touched, touched_head: a.head }, new LockBudget())
+  const l = asObj(planLanes(runPlan(ctx, a.run)).map(asObj).find((x) => x.slug === slug) ?? {})
+  out(ctx, { lane: slug, head: a.head, touched, outside_touches: outsideTouches(l, { touched }) })
 }
 
 function checkedOutBranches(go: string): Set<string> {

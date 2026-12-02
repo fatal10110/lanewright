@@ -1,0 +1,127 @@
+// An unmerged lane with a PR keeps holding its touches (#51), and the paths a lane changed count as
+// touched (#53): lw claim, lw status and lw touched.
+import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import type { TestContext } from 'node:test'
+import { Case, readJson, writeJson } from './ported/helpers.ts'
+import type { Json } from './ported/helpers.ts'
+
+const lane = (slug: string, kw: Record<string, unknown> = {}) => ({ slug, issues: [1], ...kw })
+
+class HoldCase extends Case {
+  readonly state: string
+
+  constructor(t: TestContext) {
+    super(t)
+    this.state = join(this.tmp, 'state')
+    mkdirSync(join(this.state, 'r'), { recursive: true })
+    writeJson(join(this.state, 'profile.json'), { repo: 'acme/widgets', root: '/nonexistent' })
+    this.env.LW_STATE = this.state
+    this.env.LW_POLL = '0.05'
+  }
+
+  plan(lanes: unknown[]) {
+    writeJson(join(this.state, 'r', 'plan.json'), { lanes })
+  }
+
+  claim(worker = 'w1', ...extra: string[]): Json {
+    return this.cli(['claim', '--run', 'r', '--worker', worker, '--wait', '0', ...extra])
+  }
+
+  /** Write a lane's state as the other commands leave it. */
+  put(slug: string, st: Record<string, unknown>) {
+    mkdirSync(join(this.state, 'r', 'lanes', slug), { recursive: true })
+    writeJson(join(this.state, 'r', 'lanes', slug, 'state.json'), { lane: slug, ...st })
+  }
+
+  st(slug: string): Json {
+    return this.cli(['state', '--run', 'r', '--lane', slug])
+  }
+}
+
+test('a ready lane with an open PR holds its touches: the overlapping lane waits, then runs once it merged', (t) => {
+  const c = new HoldCase(t)
+  c.plan([lane('a', { touches: ['src/a'] }), lane('b', { touches: ['src/a/x.ts'] }), lane('d', { touches: ['docs'] })])
+  // a ran in an earlier epoch and ended ready (gate landing): its PR is open, not merged.
+  c.put('a', { status: 'ready', pr: 7, head: 'abc1234', claim: { worker: 'w9', epoch: '0', done: true } })
+  assert.equal(c.claim('w1').lane, 'd', 'd does not overlap a')
+  assert.deepEqual(c.claim('w2'), { wait: true }, 'b waits on a while d runs')
+  const r = c.claim('w1', '--done', 'd=merged')
+  assert.deepEqual(r, { done: true, skipped: [], waiting_owner: [], waiting_on: ['b waits on a: touches src/a/x.ts ~ src/a'] },
+    'nothing runs: the epoch ends with b reported as waiting on a')
+  assert.equal(c.st('b').status, undefined, 'b stays pending, never skipped')
+  assert.deepEqual(c.cli(['status', '--run', 'r']).waits_on, { b: 'a: touches src/a/x.ts ~ src/a' })
+  // The next epoch retries a: a goes first, b waits for it, then runs once it merged.
+  assert.equal(c.claim('w1', '--epoch', '1', '--retry', 'a').lane, 'a')
+  assert.deepEqual(c.claim('w2', '--epoch', '1', '--retry', 'a'), { wait: true })
+  c.cli(['state', '--run', 'r', '--lane', 'a', '--set', 'status=merged'])
+  assert.equal(c.claim('w1', '--epoch', '1', '--retry', 'a', '--done', 'a=merged').lane, 'b')
+  assert.equal(c.st('b').waits_on, null, 'a claimed lane no longer waits')
+  assert.equal(c.cli(['status', '--run', 'r']).waits_on, undefined)
+})
+
+test('a lane without a PR or head holds nothing once it ended', (t) => {
+  const c = new HoldCase(t)
+  c.plan([lane('a', { touches: ['src/a'] }), lane('b', { touches: ['src/a'] })])
+  c.put('a', { status: 'failed', claim: { worker: 'w9', epoch: '0', done: true } })
+  assert.equal(c.claim('w1').lane, 'b')
+})
+
+test('two lanes holding overlapping PRs, both retried: the earlier one in the plan goes first', (t) => {
+  const c = new HoldCase(t)
+  c.plan([lane('a', { hot: ['cfg'] }), lane('b', { hot: ['cfg'] })])
+  c.put('a', { status: 'merge_blocked', pr: 7 })
+  c.put('b', { status: 'merge_blocked', pr: 8 })
+  assert.equal(c.claim('w1', '--retry', 'a,b').lane, 'a')
+  assert.deepEqual(c.claim('w2', '--retry', 'a,b'), { wait: true }, 'b waits for the running a')
+})
+
+test('recorded touched paths count as touches: a running lane that strayed blocks a lane declaring them', (t) => {
+  const c = new HoldCase(t)
+  c.plan([lane('a', { touches: ['src/a'] }), lane('b', { touches: ['docs/guide.md'] })])
+  c.put('a', { touched: ['src/a/main.ts', 'docs/guide.md'] })
+  assert.equal(c.claim('w1').lane, 'a')
+  assert.deepEqual(c.claim('w2'), { wait: true }, 'b waits: a changed docs/guide.md')
+  const s = c.cli(['status', '--run', 'r'])
+  assert.deepEqual(s.outside_touches, { a: ['docs/guide.md'] })
+  assert.deepEqual(s.waits_on, { b: 'a: touches docs/guide.md ~ docs/guide.md' })
+})
+
+test('lw touched records the paths a head changed since it left the base', (t) => {
+  const c = new HoldCase(t)
+  const origin = join(c.tmp, 'origin.git')
+  c.git(['init', '-q', '--bare', '-b', 'main', origin])
+  const proj = join(c.tmp, 'proj')
+  c.git(['clone', '-q', origin, proj])
+  writeFileSync(join(proj, 'base.txt'), 'base\n')
+  c.git(['add', '.'], proj)
+  c.git(['commit', '-q', '-m', 'init'], proj)
+  c.git(['push', '-q', 'origin', 'HEAD:main'], proj)
+  writeJson(join(proj, '.lanewright', 'profile.json'), { repo: 'acme/widgets' })
+  const prof = c.cli(['profile', '--write'], { cwd: proj })
+  c.env.LW_STATE = prof.state
+  mkdirSync(join(prof.state, 'r'), { recursive: true })
+  writeJson(join(prof.state, 'r', 'plan.json'), { lanes: [lane('a', { touches: ['src'] })] })
+  // The lane branch changes a declared and an undeclared path; main moves on and is merged in.
+  c.git(['checkout', '-q', '-b', 'lanes/a'], proj)
+  mkdirSync(join(proj, 'src'))
+  writeFileSync(join(proj, 'src', 'x.ts'), 'x\n')
+  writeFileSync(join(proj, 'README.md'), 'readme\n')
+  c.git(['add', 'src', 'README.md'], proj)
+  c.git(['commit', '-q', '-m', 'lane'], proj)
+  c.git(['checkout', '-q', 'main'], proj)
+  writeFileSync(join(proj, 'main.txt'), 'main\n')
+  c.git(['add', 'main.txt'], proj)
+  c.git(['commit', '-q', '-m', 'main moves'], proj)
+  c.git(['push', '-q', 'origin', 'main'], proj)
+  c.git(['checkout', '-q', 'lanes/a'], proj)
+  c.git(['merge', '-q', '--no-edit', 'main'], proj)
+  const head = c.git(['rev-parse', 'HEAD'], proj)
+  const r = c.cli(['touched', '--run', 'r', '--lane', 'a', '--head', head])
+  assert.deepEqual(r, { lane: 'a', head, touched: ['README.md', 'src/x.ts'], outside_touches: ['README.md'] })
+  const st = readJson(join(prof.state, 'r', 'lanes', 'a', 'state.json'))
+  assert.deepEqual([st.touched, st.touched_head], [['README.md', 'src/x.ts'], head])
+  assert.equal(c.raw(['touched', '--run', 'r', '--lane', 'a', '--head', 'HEAD']).status, 1, '--head must be a sha')
+})

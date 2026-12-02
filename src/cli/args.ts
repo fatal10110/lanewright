@@ -263,6 +263,8 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--gates', required: true, help: 'comma-separated gate names from the profile, checked in order' },
     { name: '--rerun', type: 'flag', help: 'forget the finished result of local gates on this head and run them again' }, wait(),
     { name: '--broker', choices: BROKERS, help: "refresh that broker's alive marker while waiting" }] },
+  { name: 'touched', help: "record the paths a lane's head changed since the base", args: [lane,
+    { name: '--head', required: true, help: 'the pushed head' }] },
   { name: 'head-check', help: 'did the branch move since the approval', args: [lane,
     { name: '--approved', required: true, help: 'the head the reviewer (or the owner) approved' },
     { name: '--head', required: true, help: 'the head now on the branch' }] },

@@ -7,11 +7,13 @@
 import { mkdirSync, renameSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { NAME_RE } from '../shared/names.ts'
+import { FINISHED, SATISFIED } from '../shared/status.ts'
 import type { Args } from './args.ts'
 import { CliError } from './errors.ts'
 import { globSorted, listSorted, readJson, readStdin, writeAtomic } from './fsx.ts'
 import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
+import { outsideTouches, planLanes, runPlan } from './plan.ts'
 import { parseData, parseSets, pyGet, pyJson, pySortKeys, pyStr, pyTruthy } from './pycompat.ts'
 import { LockBudget, nowRounded, nowSecs, poll, waitSecs } from './wait.ts'
 
@@ -167,6 +169,29 @@ export function statusLine(slug: string, st: Obj): string {
     .join('|')
 }
 
+/**
+ * Every lane's status line; with a plan, also the lane each unfinished lane waits on (an overlap
+ * with a running lane or an open PR, recorded by lw claim) and the paths a lane changed outside its
+ * declared touches (recorded by lw touched).
+ */
 export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
-  out(ctx, { lines: allStates(ctx, a.run).map(([k, v]) => statusLine(k, v)) })
+  const states = allStates(ctx, a.run)
+  const res: Obj = { lines: states.map(([k, v]) => statusLine(k, v)) }
+  const by = new Map(planLanes(runPlan(ctx, a.run)).filter(isObj).map((l) => [l.slug, l]))
+  const stateOf = new Map(states)
+  const waitsOn: Obj = {}
+  const outside: Obj = {}
+  for (const [slug, st] of states) {
+    const w = asObj(st.waits_on)
+    const blocker = String(w.lane ?? '')
+    if (blocker && !FINISHED.has(st.status as string) && !SATISFIED.has(stateOf.get(blocker)?.status as string)) {
+      waitsOn[slug] = `${blocker}: ${pyStr(w.why ?? '')}`
+    }
+    const l = by.get(slug)
+    const paths = l ? outsideTouches(l, st) : []
+    if (paths.length) outside[slug] = paths
+  }
+  if (Object.keys(waitsOn).length) res.waits_on = waitsOn
+  if (Object.keys(outside).length) res.outside_touches = outside
+  out(ctx, res)
 }

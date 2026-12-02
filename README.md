@@ -3,7 +3,7 @@
 A Claude Code plugin that ships big changes task by task. The `plan` skill breaks a spec, an epic or
 an issue list into **lanes** (one PR each) wired into a dependency graph. The `run` skill runs them
 on the Workflow tool: worker workflows claim each lane as soon as its dependencies have merged and
-no running lane touches the same files, and drive its PR through implementation, delta review,
+no running lane, and no lane whose PR is still open, touches the same files, and drive its PR through implementation, delta review,
 gates and a serial merge, in parallel git worktrees.
 
 Each lane gets:
