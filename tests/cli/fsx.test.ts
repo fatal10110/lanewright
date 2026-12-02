@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -20,16 +20,31 @@ test('resolvePath follows symlinks along the longest existing prefix', () => {
   assert.equal(resolvePath('.', tmp), real)
 })
 
+/** True when the file system under dir folds case (APFS and HFS+ by default): 'B' and 'b' collide. */
+function foldsCase(dir: string): boolean {
+  const probe = join(dir, 'case-probe')
+  writeFileSync(probe, '')
+  try {
+    return existsSync(join(dir, 'CASE-PROBE'))
+  } finally {
+    rmSync(probe)
+  }
+}
+
 test('directory listings and globs come back sorted', () => {
   const d = join(tmp, 'runs')
-  for (const r of ['b', 'a', '10', '9', 'B']) {
+  mkdirSync(d)
+  // Code-point order puts 'B' before 'a'; where 'B' and 'b' would be one directory, 'b' is left out.
+  const names = foldsCase(d) ? ['a', '10', '9', 'B'] : ['b', 'a', '10', '9', 'B']
+  const sorted = ['10', '9', 'B', 'a', 'b'].filter((r) => names.includes(r))
+  for (const r of names) {
     mkdirSync(join(d, r, 'lanes', 'x'), { recursive: true })
     writeFileSync(join(d, r, 'STOP'), '')
     writeFileSync(join(d, r, 'lanes', 'x', 'state.json'), '{}')
   }
   mkdirSync(join(d, 'nostop'))
-  assert.deepEqual(listSorted(d), ['10', '9', 'B', 'a', 'b', 'nostop'])
-  assert.deepEqual(globSorted(d, '*/STOP'), ['10', '9', 'B', 'a', 'b'].map((r) => join(d, r, 'STOP')))
+  assert.deepEqual(listSorted(d), [...sorted, 'nostop'])
+  assert.deepEqual(globSorted(d, '*/STOP'), sorted.map((r) => join(d, r, 'STOP')))
   assert.deepEqual(globSorted(join(d, 'a'), 'lanes/*/state.json'), [join(d, 'a', 'lanes', 'x', 'state.json')])
   assert.deepEqual(listSorted(join(d, 'missing')), [])
 })

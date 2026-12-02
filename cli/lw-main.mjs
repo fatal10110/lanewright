@@ -2167,14 +2167,15 @@ function procStarted(pid) {
   const sp = line.search(/\s/);
   return sp < 0 ? "" : line.slice(sp).trim();
 }
-function getpgid(pid) {
+function readPgid(pid) {
   if (pid <= 0) return null;
   if (hasProc()) {
     const f = statFields(pid);
     return f === null ? null : Number(f[2]);
   }
   const r = procps("ps", ["-o", "pgid=", "-p", String(pid)]);
-  if (r === null || r.code !== 0 || !/^\s*\d+\s*$/.test(r.stdout)) return null;
+  if (r === null) return void 0;
+  if (r.code !== 0 || !/^\s*\d+\s*$/.test(r.stdout)) return null;
   return Number(r.stdout.trim());
 }
 function signalable(pid) {
@@ -2187,7 +2188,9 @@ function signalable(pid) {
 }
 function pidAlive(pid, started) {
   const p = toPid(pid);
-  if (p === null || p <= 0 || getpgid(p) !== p) return false;
+  if (p === null || p <= 0) return false;
+  const g = readPgid(p);
+  if (g === void 0 ? !(signalable(p) && signalable(-p)) : g !== p) return false;
   const now = procStarted(p);
   return now !== null && (!started || !now || now === started);
 }
@@ -2917,12 +2920,18 @@ ${tail.join("\n")}
   }
   const rawSetup = Object.hasOwn(g, "setup") ? g.setup : ctx.config.worktreeSetup;
   const setup = pyTruthy(rawSetup) ? String(rawSetup) : "true";
-  const timeoutMin = Object.hasOwn(g, "timeoutMin") ? Math.trunc(Number(g.timeoutMin)) : 30;
-  const q = shellQuote(resF);
-  const script = `( ${setup} ) && timeout ${timeoutMin}m bash -c ${shellQuote(String(g.run))}; rc=$?; printf '{"rc": %d}' $rc > ${q}.tmp && mv ${q}.tmp ${q}`;
-  const proc = spawnDetached(script, { cwd: path, logFile: logF, env: ctx.env });
+  const timeoutMin = Object.hasOwn(g, "timeoutMin") ? Number(g.timeoutMin) : 30;
+  const proc = spawnDetached(gateScript(setup, String(g.run), timeoutMin, resF), { cwd: path, logFile: logF, env: ctx.env });
   writeAtomic(pidF, pyJson({ pid: proc.pid, started: procStarted(proc.pid), head, ts: nowSecs() }));
   return { state: "pending", started: g.name };
+}
+function gateScript(setup, run, timeoutMin, resF) {
+  const q = shellQuote(resF);
+  const result = (rc) => `printf '{"rc": %d}' ${rc} > ${q}.tmp && mv ${q}.tmp ${q}`;
+  const cmd = `bash -c ${shellQuote(run)}`;
+  const secs = Number.isFinite(timeoutMin) ? Math.max(timeoutMin > 0 ? 1 : 0, Math.round(timeoutMin * 60)) : 30 * 60;
+  const timed = secs > 0 ? `( trap 'kill $s 2>/dev/null; exit 0' TERM; sleep ${secs} & s=$!; wait $s && { ${result("124")}; kill -TERM 0; } ) & w=$!; ${cmd}; rc=$?; kill $w 2>/dev/null` : `${cmd}; rc=$?`;
+  return `if ( ${setup} ); then ${timed}; else rc=$?; fi; ${result("$rc")}`;
 }
 async function gateOwner(a, ctx) {
   const raw = readJson(join13(laneDir(ctx, a.run, a.lane), "owner-approval.json"), null);

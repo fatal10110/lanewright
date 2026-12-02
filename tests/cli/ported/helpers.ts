@@ -1,5 +1,5 @@
 // Shared by the CLI scenario tests (Phase 2b, #13): running the CLI under test plus the setup
-// helpers the scenarios share (a temp dir, git, a fake gh, /proc scans). The scenarios spawn the CLI
+// helpers the scenarios share (a temp dir, git, a fake gh, process scans with ps and lsof). The scenarios spawn the CLI
 // as a separate process.
 //
 // `LW_CLI` names the command that runs the CLI (default `node cli/lw.mjs`). It is split like a
@@ -228,31 +228,47 @@ function isLink(p: string): boolean {
   }
 }
 
-/** True while a process exists and is not a zombie. */
+/** True while a process exists and is not a zombie (its state from `ps`, which macOS has too). */
 export function alive(pid: number): boolean {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
-    return stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/)[0] !== 'Z'
-  } catch {
-    return false
+    process.kill(pid, 0)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EPERM') return false
   }
+  const r = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' })
+  if (r.error) return true // no ps: it exists, zombie or not
+  const state = (r.stdout ?? '').trim()
+  return r.status === 0 && state !== '' && !state.startsWith('Z')
 }
 
-/** Pids of live processes whose /proc cmdline is exactly cmdline (NUL separated) and whose working
- * directory is under the given directory (this test's own, not another run's). */
-export function procsRunning(cmdline: string, under: string): number[] {
-  const found: number[] = []
+/** Pids of live processes whose argument list (`ps -o args=`, space separated) is exactly args
+ * and whose working directory (`lsof -d cwd`) is under the given directory (this test's own, not
+ * another run's). No /proc: the same scan works on macOS. */
+export function procsRunning(args: string, under: string): number[] {
   let root = resolve(under)
   try { root = realpathSync(under) } catch { /* removed: compare as given */ }
-  for (const name of readdirSync('/proc')) {
-    if (!/^[0-9]+$/.test(name)) continue
-    try {
-      if (readFileSync(`/proc/${name}/cmdline`, 'latin1') === cmdline && alive(Number(name)) && realpathSync(`/proc/${name}/cwd`).startsWith(root)) {
-        found.push(Number(name))
-      }
-    } catch { /* gone or not ours */ }
+  const ps = spawnSync('ps', ['-A', '-o', 'pid=', '-o', 'args='], { encoding: 'utf8' })
+  assert.equal(ps.status, 0, `ps -A failed: ${ps.stderr}`)
+  const candidates = ps.stdout.split('\n').flatMap((line) => {
+    const m = /^\s*(\d+)\s+(.*?)\s*$/.exec(line)
+    return m && m[2] === args && alive(Number(m[1])) ? [Number(m[1])] : []
+  })
+  if (candidates.length === 0) return []
+  // -Fn: a "p<pid>" line per process, then its cwd as "n<path>". lsof exits 1 when one of the
+  // pids is gone by now, so its status is not checked; a process without a cwd line is not ours.
+  const lsof = spawnSync('lsof', ['-a', '-d', 'cwd', '-p', candidates.join(','), '-Fn'], { encoding: 'utf8' })
+  assert.ok(!lsof.error, `lsof failed: ${lsof.error}`)
+  const found: number[] = []
+  let pid = 0
+  for (const line of lsof.stdout.split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1))
+    else if (line.startsWith('n') && candidates.includes(pid)) {
+      let cwd = line.slice(1)
+      try { cwd = realpathSync(cwd) } catch { /* gone: compare as given */ }
+      if (cwd === root || cwd.startsWith(root + '/')) found.push(pid)
+    }
   }
-  return found
+  return found.sort((x, y) => x - y)
 }
 
 export function killAll(pids: number[]) {

@@ -33,9 +33,9 @@ jobs:
           test -z "$(git status --porcelain)"
 
   # node:sqlite BEGIN EXCLUSIVE locks (src/cli/lock.ts) rest on POSIX fcntl locks, whose behavior
-  # differs by OS; this job runs the whole check, including tests/cli/lock.test.ts, on macOS. It is a
-  # separate job so the ubuntu check names above stay unchanged. The lock tests are blocking; the
-  # rest of the full check is non-blocking until #63 (macOS failures in non-lock tests) is fixed.
+  # differs by OS, and the CLI's process handling has no /proc there; this job runs the whole check,
+  # including tests/cli/lock.test.ts, on macOS. It is a separate job so the ubuntu check names above
+  # stay unchanged.
   check-macos:
     runs-on: macos-latest
     strategy:
@@ -54,15 +54,7 @@ jobs:
           git --version
           git --version | awk '{split($3, v, "."); if (v[1] > 2 || (v[1] == 2 && v[2] >= 38)) exit 0; print "git " $3 " is older than 2.38"; exit 1}'
       - run: npm ci
-      # The lock tests are blocking on macOS: they are what this job exists for.
-      - name: node:sqlite lock tests
-        run: node --import tsx --test tests/cli/lock.test.ts tests/cli/runstate.test.ts
-      # 13 other tests fail on macOS (GNU `timeout` in src/cli/gates.ts, /proc in a test helper, a
-      # case-sensitive filesystem in fsx.test.ts); #63 tracks them. Remove continue-on-error there.
-      # Step-level, so the job's check run stays green while the step shows its failure.
-      - name: npm run check (known macOS failures, #63)
-        run: npm run check
-        continue-on-error: true
+      - run: npm run check
       - name: No tracked file changed
         run: |
           git status --porcelain
