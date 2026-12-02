@@ -79,6 +79,7 @@ export const CLAIM_SCHEMA = {
     lane: { type: 'string' }, prev_line: { type: 'string' }, retried: { type: 'boolean' },
     done: { type: 'boolean' }, wait: { type: 'boolean' }, stop: { type: 'boolean' }, drain: { type: 'boolean' }, recorded: { type: 'boolean' },
     skipped: { type: 'array', items: { type: 'string' } }, waiting_owner: { type: 'array', items: { type: 'string' } },
+    waiting_on: { type: 'array', items: { type: 'string' } },
   },
 }
 export const WRITTEN_SCHEMA = { type: 'object', properties: { written: { type: 'boolean' } }, required: ['written'] }

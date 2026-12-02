@@ -22,7 +22,8 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
 ## What a run is
 
 - **worker** (one Workflow per worker; for a dependency-graph plan) claims the next ready lane
-  (`lw claim`: its deps merged, no `hot` or `touches` overlap with a running lane) and runs it, until
+  (`lw claim`: its deps merged, no `hot` or `touches` overlap with a running lane or with an unmerged
+  lane that has a PR or a pushed head; such a lane waits for a later epoch, never skipped) and runs it, until
   nothing is left. One coordinator agent runs between two lanes: it delivers the finished lane's
   final message, reports the lane (`--done`) and claims the next. Lanes whose deps will not land are skipped. Or, for a waves plan, a **track**
   (one Workflow per track) works its lanes wave by wave, and every track meets at a barrier after
@@ -87,7 +88,9 @@ Load only the issues or tasks the user put in scope. Rules:
   conflict with each other. Keep a lane to one reviewable change.
 - **deps**: a lane that needs another lane's code waits until that lane merges.
 - **touches** (files and directories the lane changes) and **hot** groups (a shared generated file,
-  registry or golden): lanes that overlap never run at the same time.
+  registry or golden): lanes that overlap never run at the same time, and a lane whose PR is open
+  but not merged (`ready`, `merge_blocked`, `awaiting_owner`, ...) keeps holding them until it lands.
+  The paths a lane actually changed (`lw touched`, run after each push) count as its touches too.
 - Leave out items that need an owner decision, are blocked, belong to another session's
   uncommitted work, or are trackers. Put them in `exclusions` and list them for the user.
 - An audit-only lane (close done issues, file follow-ups) says so in `note`; it ends `no_change`.
@@ -163,7 +166,10 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
 
 ## Step 4: monitor, stop, resume
 
-- `lw status --run <run>` prints `slug|status|stage|pr|round` per lane. Each lane directory
+- `lw status --run <run>` prints `slug|status|stage|pr|round` per lane that began, `waits_on` (the
+  lane a pending lane waits on, and the overlap) and `outside_touches` (paths a lane that declares
+  `touches` changed outside them). A lane whose deps wait on an overlap waits with them: the epoch
+  ends with both in the claim's `waiting_on`. Each lane directory
   (`<state>/<run>/lanes/<slug>/`) holds `brief.md`, `worklog.md`, `reviews/r<N>.md`, `ci/c<N>.md`
   and the mailboxes.
 - Terminal statuses: `merged`, `ready` (pr-only: clean and gated, PR open), `awaiting_owner`

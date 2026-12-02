@@ -124,6 +124,7 @@ export async function workerMain(ctx: RunContext) {
         if (c.stop || c.done) {
           finished = true
           if ((c.waiting_owner || []).length) log(`worker ${TRACK}: waiting for an owner-approved dep: ${c.waiting_owner.join(', ')}`)
+          if ((c.waiting_on || []).length) log(`worker ${TRACK}: waiting for an overlapping lane to land: ${c.waiting_on.join('; ')}`)
         } else if (c.wait) continue // claim again: lanes other workers finish free new ones (one call at a time)
       }
     }

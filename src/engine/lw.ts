@@ -52,6 +52,7 @@ export const lw = {
     line(c, 'worktree', { lane: o.lane, branch: o.branch, review: o.review, remove: o.remove }),
   gate: (c: Base, o: { lane: string, pr?: string | number, head: string, gates: readonly string[], broker: string, wait: number }) =>
     line(c, 'gate', { lane: o.lane, pr: o.pr, head: o.head, gates: o.gates, broker: o.broker, wait: o.wait }),
+  touched: (c: Base, o: { lane: string, head: string }) => line(c, 'touched', { lane: o.lane, head: o.head }),
   headCheck: (c: Base, o: { lane: string, approved: string, head: string }) => line(c, 'head-check', { lane: o.lane, approved: o.approved, head: o.head }),
   localMerge: (c: Base, o: { lane: string, head: string, message: string }) => line(c, 'local-merge', { lane: o.lane, head: o.head, message: o.message }),
   // The two commands that take no --run.

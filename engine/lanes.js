@@ -132,7 +132,8 @@ var __lw = (() => {
       drain: { type: "boolean" },
       recorded: { type: "boolean" },
       skipped: { type: "array", items: { type: "string" } },
-      waiting_owner: { type: "array", items: { type: "string" } }
+      waiting_owner: { type: "array", items: { type: "string" } },
+      waiting_on: { type: "array", items: { type: "string" } }
     }
   };
   var WRITTEN_SCHEMA = { type: "object", properties: { written: { type: "boolean" } }, required: ["written"] };
@@ -388,6 +389,7 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
     releaseWorker: (c, o) => line(c, "release-worker", { worker: o.worker, epoch: o.epoch }),
     worktree: (c, o) => line(c, "worktree", { lane: o.lane, branch: o.branch, review: o.review, remove: o.remove }),
     gate: (c, o) => line(c, "gate", { lane: o.lane, pr: o.pr, head: o.head, gates: o.gates, broker: o.broker, wait: o.wait }),
+    touched: (c, o) => line(c, "touched", { lane: o.lane, head: o.head }),
     headCheck: (c, o) => line(c, "head-check", { lane: o.lane, approved: o.approved, head: o.head }),
     localMerge: (c, o) => line(c, "local-merge", { lane: o.lane, head: o.head, message: o.message }),
     // The two commands that take no --run.
@@ -505,7 +507,7 @@ Then run` : "Run";
     return `You are a lane claimer. ${first} only this Bash command (timeout 600000), copied exactly:
 ${lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry, holding: (holding || []).join(",") || "-", done: done.length ? done : void 0, wait: 570 })}
 ${done.length ? 'Drop the " --done ..." part on every later run.\n' : ""}While it prints "wait": true, run it again: at most ${calls} runs in total. Do nothing else.
-Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner), copied exactly.`;
+Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly.`;
   }
   function workerStartPrompt(c) {
     return `Run only this Bash command (timeout 600000), copied exactly, and return its "lines" array verbatim (empty if absent): ${lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })}`;
@@ -788,7 +790,7 @@ ${brief}
 The lane brief is in ${D}/brief.md: Read it once if the lane is still at stage impl; review, CI and conflict rounds rarely need it.
 ` : ""}
 
-PHASE 1 — implement. ${impl ? `Load and follow ${skillRef(c, impl, true)}: ` : ""}${brief ? `the ${LANE_BRIEF} above already holds the issues, the references and the code anchors, so start from it: read live only what it lacks or marks open (issue comments newer than the brief included), and research only what it does not cover` : `read each issue live with its comments, verify each gap still exists on ${BASE_REF}, and research the references the project's rules name`} (through the helpers below where they fit), implement the smallest complete change for this lane with a test per acceptance item, run CHECKS, then ${LOCAL ? "commit on your branch: this run is local, so there is no push and no PR, and the review agent reads your branch directly." : `open ONE PR, ready for review (not draft), against ${BASE}.`}${needsOwner(c, L) ? ` This lane lands only on the owner's explicit approval: say so in a "Needs owner approval" line of the ${LOCAL ? "worklog" : "PR body"}.` : ""}${T.implement ? "\n" + fill(c, T.implement, L) : ""}
+PHASE 1 — implement. ${impl ? `Load and follow ${skillRef(c, impl, true)}: ` : ""}${brief ? `the ${LANE_BRIEF} above already holds the issues, the references and the code anchors, so start from it: read live only what it lacks or marks open (issue comments newer than the brief included), and research only what it does not cover` : `read each issue live with its comments, verify each gap still exists on ${BASE_REF}, and research the references the project's rules name`} (through the helpers below where they fit), implement the smallest complete change for this lane with a test per acceptance item${(L.touches || []).length ? ` inside the lane's touches (${L.touches.join(", ")}); a path you must change outside them goes in the ${LOCAL ? "worklog" : "PR body"} with the reason` : ""}, run CHECKS, then ${LOCAL ? "commit on your branch: this run is local, so there is no push and no PR, and the review agent reads your branch directly." : `open ONE PR, ready for review (not draft), against ${BASE}.`}${needsOwner(c, L) ? ` This lane lands only on the owner's explicit approval: say so in a "Needs owner approval" line of the ${LOCAL ? "worklog" : "PR body"}.` : ""}${T.implement ? "\n" + fill(c, T.implement, L) : ""}
 - Worktree: ${lw.worktree(c, { lane: L.slug, branch: BRANCH(c, L) })} (one call: creates or reuses ${LWT(c, L)} on branch ${BRANCH(c, L)} from ${BASE_REF}, runs the project's worktree setup when it creates it, records it in the lane state, and prints head, dirty files and how far it is behind ${BASE}; while it prints setup.pending true, run it again: it waits for the running setup). ${LOCAL ? "Never push: a local run keeps every branch in this repository." : `Push with git -C ${LWT(c, L)} push -u origin ${BRANCH(c, L)}.`}
 ${(L.deps || []).length ? `- This lane builds on lane(s) ${L.deps.join(", ")}, already merged to ${BASE_REF}: read what they added (${LOCAL ? `git -C ${LWT(c, L)} log ${BASE}` : "their merged PRs"}) and reuse it.` : ""}
 - An issue already fixed on ${BASE} or stale: no code for it; ${LOCAL ? "say so with evidence in the worklog and your result (a local run writes nothing to GitHub)" : `comment with evidence (${BASE} SHA, file:line, merging PR), close it, leave it out of "Closes"`}.
@@ -797,7 +799,7 @@ ${(L.deps || []).length ? `- This lane builds on lane(s) ${L.deps.join(", ")}, a
 
 MAILBOX (each command in its own Bash call, timeout 600000):
 - To the review agent: ${lw.send(c, { lane: L.slug, box: "review", kind: "<kind>", data: "'<json object>'" })} [--set key=value ...]
-  * ready {"reason":"initial|review-fix|ci-fix|conflict","pr":${LOCAL ? "0" : "<n>"},"head":"<${LOCAL ? "branch head" : "pushed"} sha>","semantic":<bool>} after every ${LOCAL ? "commit" : "push"} that should move on; add --set stage=review${LOCAL ? "" : " --set pr=<n>"} --set head=<sha>.
+  * ready {"reason":"initial|review-fix|ci-fix|conflict","pr":${LOCAL ? "0" : "<n>"},"head":"<${LOCAL ? "branch head" : "pushed"} sha>","semantic":<bool>} after every ${LOCAL ? "commit" : "push"} that should move on; add --set stage=review${LOCAL ? "" : " --set pr=<n>"} --set head=<sha>. Run ${lw.touched(c, { lane: L.slug, head: "<sha>" })} first, in a Bash call of its own: it records the paths the branch changed, so lanes that overlap them wait for this one.
   * no_change {"summary":"..."} with --set status=no_change, or blocked {"reason":"..."} with --set status=blocked (${LOCAL ? "the blocker in its reason" : "after commenting the blocker on the issue"}): only before a PR exists; then return at once.
 - Wait for the review agent: ${lw.recv(c, { lane: L.slug, box: "impl", wait: 570 })} ; run it again while it prints "timeout": true.${LOCAL ? "" : ` Before working on a review, ci or conflict message, run git -C ${LWT(c, L)} pull --no-rebase origin ${BRANCH(c, L)} : the merge agent may have pushed a branch-update merge commit, and your push must stay a fast-forward (not for final: a merged branch is already deleted).`} Messages:
   * review {"round":N,"file":"..."}: ${LOCAL ? `read the file, verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, answer every item in ${D}/worklog.md with evidence (fixed in <sha>, or a rebuttal citing the rule, decision or reference file:line), run CHECKS, commit, send ready reason review-fix.` : `read the file (and the PR's unresolved threads), then ${fixer ? `follow ${skillRef(c, fixer, true)}: ` : ""}verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, reply on every thread with evidence (fixed-in SHA, or a rebuttal citing the rule, decision or reference file:line), resolve fixed threads, file follow-ups for valid out-of-scope items, run CHECKS, push (never force-push), send ready reason review-fix.`} You already know the code: re-read only what the findings point at.
@@ -1221,6 +1223,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
           if (c.stop || c.done) {
             finished = true;
             if ((c.waiting_owner || []).length) log(`worker ${TRACK}: waiting for an owner-approved dep: ${c.waiting_owner.join(", ")}`);
+            if ((c.waiting_on || []).length) log(`worker ${TRACK}: waiting for an overlapping lane to land: ${c.waiting_on.join("; ")}`);
           } else if (c.wait) continue;
         }
       }

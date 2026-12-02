@@ -34,7 +34,7 @@ const PROFILE = {
 }
 
 const laneA = {
-  slug: 'alpha', track: 't1', issues: [11, 12], milestone: 'M14 - parser', note: 'Parser rewrite.', hot: ['lock'],
+  slug: 'alpha', track: 't1', issues: [11, 12], milestone: 'M14 - parser', note: 'Parser rewrite.', hot: ['lock'], touches: ['src/parser/', 'tests/parser/'],
   tasks: ['Add the tokenizer.', 'Port the tests.'],
 }
 const laneB = { slug: 'beta', track: 't2', issues: [13], deps: ['alpha'], milestone: 'M15 - docs', branch: 'feature/beta', gates: ['unit'] }

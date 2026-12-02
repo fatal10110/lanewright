@@ -52,7 +52,7 @@ Then run`
   return `You are a lane claimer. ${first} only this Bash command (timeout 600000), copied exactly:
 ${lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry, holding: (holding || []).join(',') || '-', done: done.length ? done : undefined, wait: 570 })}
 ${done.length ? 'Drop the " --done ..." part on every later run.\n' : ''}While it prints "wait": true, run it again: at most ${calls} runs in total. Do nothing else.
-Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner), copied exactly.`
+Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly.`
 }
 
 export function workerStartPrompt(c: RunConfig) {
