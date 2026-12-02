@@ -460,7 +460,8 @@ var COMMANDS = [
     { name: "--ack", help: "ids (comma-separated, or -) the workflow received from the last take that returned events; other delivered ids are re-served" },
     { name: "--tracks", default: "" },
     wait(),
-    { name: "--requeue-ids", help: "ids this workflow received but could not answer: put them back to be served again" }
+    { name: "--requeue-ids", help: "ids this workflow received but could not answer: put them back to be served again" },
+    { name: "--helpers", type: "flag", help: 'merge broker: return "helpers": true when a helper request waits, or one a helper broker took is unanswered, and no helper broker polled in 10 minutes (the merger then starts one)' }
   ] },
   { name: "request", help: "one request of the queue", args: [{ name: "--id", required: true }] },
   { name: "lock", help: "acquire or release a run lock", args: [
@@ -1340,6 +1341,7 @@ async function cmdStopcheck(a, ctx) {
 // src/cli/brokers.ts
 var BROKER_STALE_SEC = 60 * 60;
 var TAKEN_MAX_SEC = 4 * 60 * 60;
+var HELPER_WATCH_STALE_SEC = 10 * 60;
 var errCode2 = (e) => e?.code;
 function moveIfThere(src, dst) {
   try {
@@ -1371,6 +1373,9 @@ function brokerAlive(ctx, run, broker) {
   const age = ageSecs(join8(runDir(ctx, run), `broker-${broker}.alive`));
   return age !== null && age < BROKER_STALE_SEC;
 }
+function brokerServing(ctx, run, broker) {
+  return brokerAlive(ctx, run, broker) || broker === "helper" && brokerAlive(ctx, run, "merge");
+}
 function answerPath(ctx, run, rid) {
   check(rid, ID_RE, "request id");
   return join8(runDir(ctx, run), "answers", `${rid}.md`);
@@ -1385,7 +1390,7 @@ async function waitAnswer(ctx, run, rid, secs, broker) {
   for (; ; ) {
     if (exists(p)) return { id: rid, answer: readFileSync3(p, "utf8") };
     if (stopRequested(ctx, run)) return { id: rid, stop: true };
-    if (!brokerAlive(ctx, run, broker) && !takenRecently(ctx, run, rid)) return { id: rid, error: `${broker} broker not running` };
+    if (!brokerServing(ctx, run, broker) && !takenRecently(ctx, run, rid)) return { id: rid, error: `${broker} broker not running` };
     if (nowSecs() >= deadline) return { id: rid, pending: true };
     await poll(ctx.env);
   }
@@ -1401,7 +1406,7 @@ async function cmdAsk(a, ctx) {
   check(lane2, SLUG_RE, "--from lane");
   check(role, NAME_RE, "--from role");
   const broker = brokerOf(a.type);
-  if (!brokerAlive(ctx, a.run, broker)) {
+  if (!brokerServing(ctx, a.run, broker)) {
     out(ctx, { error: `${broker} broker not running` });
     return;
   }
@@ -1472,6 +1477,18 @@ function requeueUnacked(ctx, run, broker, acked) {
   return n;
 }
 var idList = (v) => String(v ?? "").split(",").filter((x) => x && x !== "-");
+function helperBrokerGone(ctx, run) {
+  const age = ageSecs(join8(runDir(ctx, run), "broker-helper.alive"));
+  return age === null || age >= HELPER_WATCH_STALE_SEC;
+}
+function helperOrphaned(ctx, run, types) {
+  const taken = reqDir(ctx, run, "taken");
+  return listSorted(taken).filter((x) => x.endsWith(".json")).some((name) => {
+    const rid = name.slice(0, -5);
+    const ev = readJson(join8(taken, name), null);
+    return fullmatch(ID_RE, rid) && isObj(ev) && types.includes(ev.type) && !exists(answerPath(ctx, run, rid)) && takenRecently(ctx, run, rid);
+  });
+}
 async function cmdTake(a, ctx) {
   const tracks = String(a.tracks ?? "").split(",").filter((t) => t);
   const types = brokerTypes(ctx, a.broker);
@@ -1487,16 +1504,22 @@ async function cmdTake(a, ctx) {
   for (const rid of idList(a.requeue_ids)) {
     if (fullmatch(ID_RE, rid) && !exists(answerPath(ctx, a.run, rid)) && requeueId(ctx, a.run, rid)) requeued++;
   }
+  const helperTypes = a.helpers && a.broker === "merge" ? brokerTypes(ctx, "helper") : [];
   const alive = join8(runDir(ctx, a.run), `broker-${a.broker}.alive`);
   const deadline = nowSecs() + waitSecs(a.wait);
   for (; ; ) {
     touch(alive);
     const events = [];
+    let helperWaits = false;
     const fresh = reqDir(ctx, a.run, "new");
     for (const name of listSorted(fresh).filter((x) => x.endsWith(".json"))) {
       const p = join8(fresh, name);
       const ev = readJson(p, null);
-      if (!isObj(ev) || !pyTruthy(ev) || !types.includes(ev.type)) continue;
+      if (!isObj(ev) || !pyTruthy(ev)) continue;
+      if (!types.includes(ev.type)) {
+        if (helperTypes.includes(ev.type)) helperWaits = true;
+        continue;
+      }
       if (!moveIfThere(p, join8(reqDir(ctx, a.run, "taken"), basename4(p)))) continue;
       events.push({ id: ev.id, type: ev.type, from: ev.from, worktree: Object.hasOwn(ev, "worktree") ? ev.worktree : "", question: ev.question });
     }
@@ -1504,6 +1527,10 @@ async function cmdTake(a, ctx) {
       const prev = readJson(ledger, []);
       writeAtomic(ledger, pyJson([...Array.isArray(prev) ? prev : [], ...events.map((e) => e.id)]));
       out(ctx, { events, timeout: false, stop: false, requeued });
+      return;
+    }
+    if (helperTypes.length && helperBrokerGone(ctx, a.run) && (helperWaits || helperOrphaned(ctx, a.run, helperTypes))) {
+      out(ctx, { events: [], timeout: false, stop: false, helpers: true });
       return;
     }
     if (stopRequested(ctx, a.run) || tracks.length && tracksFinished(ctx, a.run, a.epoch, tracks)) {

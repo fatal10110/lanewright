@@ -7,12 +7,15 @@ import { lw } from '../lw.ts'
 // workflow received from the last take that returned events; any other id that take delivered was
 // lost by its poller and is served again. `once` is the single short take that confirms a STOP.
 // `retake`: the ids this broker received but could not answer, put back with --requeue-ids.
-export function takePrompt(c: RunConfig, broker: any, first: any, once: any, acked: any, retake: readonly string[]) {
+// `helpers` (the merger, while it runs no helper broker): the take also returns "helpers": true when
+// a helper request waits, and the merger starts the helper broker.
+export function takePrompt(c: RunConfig, broker: any, first: any, once: any, acked: any, retake: readonly string[], helpers = false) {
   const { TAKE_CALLS } = c
   const cmd = lw.take(c, {
     broker, epoch: c.EPOCH, tracks: c.TRACKS,
     ack: first ? undefined : ((acked || []).join(',') || '-'),
     requeueIds: retake.length ? retake : undefined,
+    helpers: !once && helpers,
     wait: once ? 5 : 570,
   })
   if (once) return `You are a request poller. Run only this Bash command (timeout 600000), copied exactly, exactly once:
@@ -22,7 +25,7 @@ Return the events (id, type, from only), timeout and stop fields it printed. Nev
 ${cmd}${first ? '\nOn the FIRST run only, append " --requeue" to it.' : ''}
 While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most ${TAKE_CALLS} runs in total. Do nothing else between runs.
 As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
-Return the events (id, type, from only), timeout and stop fields of the last run.`
+Return the events (id, type, from only), timeout${helpers ? ', stop and helpers' : ' and stop'} fields of the last run.`
 }
 
 export function helperPrompt(c: RunConfig, ev: any) {

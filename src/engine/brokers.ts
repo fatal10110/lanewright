@@ -1,5 +1,7 @@
 // ---------------------------------------------------------------------------
 // Brokers: the merger and the helper broker each poll their request queue with a cheap take agent.
+// The merger starts the helper broker, in its own Workflow, on the first helper request: a run whose
+// lanes ask for no helper runs no helper agent and no helper poll.
 // ---------------------------------------------------------------------------
 // A take that reports stop without events may come from a poller that never ran take; one short
 // take confirms it before the broker ends. Returns null when the stop is real.
@@ -30,7 +32,9 @@ export async function confirmStop(ctx: RunContext, broker: any, phaseName: any, 
   return c || { events: [], timeout: true }
 }
 
-export async function serve(ctx: RunContext, broker: any, phaseName: any, onEvents: any) {
+// `helpers` (the merger): while it returns true the takes also report a waiting helper request,
+// and `onHelpers` runs when one does.
+export async function serve(ctx: RunContext, broker: any, phaseName: any, onEvents: any, helpers?: { want: () => boolean, start: () => void }) {
   const { M, RETAKE, rt: { log } } = ctx
   let requeued = false
   let acked: any = [] // ids of the last take that returned events; a take without events changes nothing
@@ -38,7 +42,7 @@ export async function serve(ctx: RunContext, broker: any, phaseName: any, onEven
   // 900 takes that ran; failed takes (an outage) do not use them up.
   for (let polls = 0; polls < 900;) {
     const retaking = [...RETAKE]
-    let t: any = await agentAs(ctx, 'coord', takePrompt(ctx, broker, !requeued, false, acked, retaking), { label: 'take', phase: phaseName, model: M.coord, effort: 'low', schema: TAKE_SCHEMA })
+    let t: any = await agentAs(ctx, 'coord', takePrompt(ctx, broker, !requeued, false, acked, retaking, !!helpers && helpers.want()), { label: 'take', phase: phaseName, model: M.coord, effort: 'low', schema: TAKE_SCHEMA })
       .catch(e => { log(`${broker} broker: take failed: ${String(e).slice(0, 200)}`); return null })
     if (!t) {
       // An outage: the queue keeps every request while no take runs, so try again. After many
@@ -61,15 +65,29 @@ export async function serve(ctx: RunContext, broker: any, phaseName: any, onEven
     // Events are served even when stop is set (a real take never prints both); the next take re-reports a real stop.
     if (t.stop && !(t.events || []).length && !(t = await confirmStop(ctx, broker, phaseName, acked))) break
     if ((t.events || []).length) acked = t.events.map((ev: any) => String(ev.id))
+    if (t.helpers && helpers && helpers.want()) helpers.start()
     await onEvents(t.events || [])
   }
 }
 
-// Merger role: one merge agent at a time, for every track.
+// Merger role: one merge agent at a time, for every track. It starts the helper broker beside its
+// merge loop on the first helper request (and again if that broker ended while requests still come),
+// with its own retake set so the two loops never re-serve each other's requests.
 export async function mergerMain(ctx: RunContext) {
-  const { LANE_BY, M, TRACKS, rt: { log, phase } } = ctx
+  const { HELPER_NAMES, LANE_BY, M, TRACKS, rt: { log, phase } } = ctx
   phase('Merge')
   const handled: any = []
+  const helped: any = []
+  let helperRun: Promise<void> | null = null
+  const helpers = {
+    want: () => HELPER_NAMES.length > 0 && !helperRun,
+    start: () => {
+      log('merger: a lane asked for a helper; starting the helper broker')
+      helperRun = helperMain({ ...ctx, RETAKE: new Set<string>() }, false)
+        .then(r => { helped.push(...r.served) }, e => { log(`merger: the helper broker failed: ${String(e).slice(0, 200)}`) })
+        .then(() => { helperRun = null })
+    },
+  }
   log(`merger: serving merge requests for tracks ${TRACKS.join(',')}`)
   await serve(ctx, 'merge', 'Merge', async (events: any) => {
     for (const ev of events) {
@@ -85,18 +103,20 @@ export async function mergerMain(ctx: RunContext) {
       handled.push(`${slug}: ${m ? m.status : 'failed'}`)
       log(`merger: ${slug} ${m ? m.status : 'failed'}${m && m.merge_sha ? ' ' + m.merge_sha : ''}`)
     }
-  })
-  return { handled }
+  }, helpers)
+  // The helper broker ends on the same stop or finished tracks as the merge loop.
+  while (helperRun) await helperRun
+  return { handled, served: helped }
 }
 
 // Helper role: serve helper requests from every track. A helper is defined in the profile:
 // {describe, task?, role?: 'scout'|'runner'|..., agentType?, model?, effort?, perLane?}. An
 // agentType names a project agent (missing: the lane gets an error answer); a role runs the plugin's
 // slim lw-<role> type; neither runs lw-scout. The helper types are read-only, so a deliver agent
-// writes each answer back.
-export async function helperMain(ctx: RunContext) {
+// writes each answer back. `own`: false when the merger runs it beside its merge loop.
+export async function helperMain(ctx: RunContext, own = true) {
   const { HELPERS_DEF, HELPER_NAMES, M, TRACKS, rt: { agent, log, phase } } = ctx
-  phase('Helpers')
+  if (own) phase('Helpers')
   const pending: any = []
   const perLane: any = {}
   const counted = new Set()
