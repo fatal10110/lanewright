@@ -1,0 +1,39 @@
+======== prompt ========
+Reply with the single word OK. Use no tool.
+======== prompt ========
+Run exactly this Bash command (timeout 600000) and return its "lines" array verbatim: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright status --run sim
+======== prompt ========
+You are a wave barrier. Run only these commands, each in its own Bash call with timeout 600000, copied exactly:
+1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright barrier --run sim --epoch 1 --wave 0 --track A --tracks A --wait 570
+   While it prints "passed": false without "stop", run it again: at most 30 runs.
+2. If it passed: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run sim --epoch 1 --track A
+Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).
+======== prompt ========
+You prepare the LANE BRIEF for lane "a" of acme/widgets (#1). An expensive implementation agent starts right after you with your brief in its prompt; every fact you hand it saves it a lookup. Gather facts; do not design the change, do not write code, do not run tests.
+Lane note: (none)
+Steps (batch: several lookups per Bash call):
+1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright worktree --run sim --lane a --branch wf/a   (creates /repo-worktrees/wf-a on origin/main; all repo paths below are relative to it).
+2. Issues: for each lane issue gh api repos/acme/widgets/issues/<n> --jq '{number,title,state,body,labels:[.labels[].name]}' and gh api repos/acme/widgets/issues/<n>/comments --jq '.[]|{user:.user.login,created_at,body}'; for every issue its body names as a dependency or blocker, gh api repos/acme/widgets/issues/<b> --jq '{state,title}'. Note decisions made in comments. For each task in TASKS, the requirement and how to check it.
+3. Code anchors (worktree-relative, with line numbers): the files and functions to change, the closest existing sibling to copy, the tests to extend or copy, and the docs that must name the change.
+4. Blockers: an open dependency, an owner decision the issue says is still needed: list it first, under BLOCKER, with evidence.
+5. Commands: the scoped test commands and the local gate (CHECKS).
+Write the brief as markdown, at most 250 lines: sections BLOCKER (only if any), Issues and tasks (requirements, acceptance, decisions already made in comments), References, Code anchors, Tests and commands, Open questions. Paths with line numbers; short excerpts (at most 15 lines) only where the exact text matters. Save it with one Bash call: cat > /repo-worktrees/.lanewright/sim/lanes/a/brief.md <<'EOF_BRIEF' ... EOF_BRIEF (mkdir -p /repo-worktrees/.lanewright/sim/lanes/a first). Your final message is the brief itself, verbatim.
+STOP: once the run is stopping (or draining), node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright calls print "stop": true. When you see it, do nothing more and make your final message exactly STOP.
+
+Environment rules (all agents):
+- Repository: /repo is the primary checkout of GitHub acme/widgets (base branch main). Never write in the primary checkout; edits happen only in lane worktrees under /repo-worktrees/, based on origin/main. Your inherited cwd may be an unrelated worktree: ignore it and use absolute paths.
+- Working directory: start every shell call with `cd <worktree> &&` (the worktree ROOT, never a subdirectory) and write every path root-relative, or use `git -C <worktree>`. Tools are always called by the absolute paths in this prompt.
+- Never guess a path. When you do not know a file's location, find it in the same call (`rg --files <dir> -g '<Name>*'`). "No such file" means look it up, not try a variant.
+
+- GitHub: the gh CLI with REST calls (`gh api repos/acme/widgets/...`), Bash timeout 300000, up to two retries on HTTP 401 or a network error. gh porcelain (gh pr view/list/ready/checks, gh issue view/list) goes through GraphQL, which some environments refuse with HTTP 403 "GraphQL is not available": use the REST calls named here. Issues: `gh api repos/acme/widgets/issues/<n> --jq '{number,title,state,body,labels:[.labels[].name]}' and gh api repos/acme/widgets/issues/<n>/comments --jq '.[]|{user:.user.login,created_at,body}'`. A PR: `gh api repos/acme/widgets/pulls/<n> --jq '{number,state,draft,head:.head.sha,body}'`. Review threads (list, resolve): `gh api graphql` where it is allowed; where GraphQL is refused, gh api repos/acme/widgets/pulls/<n>/ccr/review_threads and gh api -X POST repos/acme/widgets/pulls/<n>/ccr/comments/<comment id>/resolve. Read each issue once per agent and keep what you need in your notes or worklog.
+- Cost model: every tool call re-sends your WHOLE context (often 100k+ tokens), so the number of calls matters far more than their size. Put every lookup you need right now into ONE call, and never spend a call on something another call can carry.
+- Output caps (every output stays in your context and is re-read on every later turn): searches always bounded by path and glob, with `-m 5` and `| head -60`; git diff of named files or `--stat` first; test output through `| tail -40`; a known range with the Read tool (offset + limit), at most 80 lines; never print a generated file, a golden or a whole test file.
+- Batching: before you look anything up, list every lookup the next step needs and fetch them all in ONE call. Two single-lookup calls in a row is a mistake; so is a lookup the lane brief already answers.
+- Editing: the Edit tool needs a Read of that file first (a cat/sed view does not count): Read the range, then Edit. For several mechanical edits at once a heredoc script in one call is fine.
+- Waiting: never use sleep loops; wait only through the node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright commands named in your instructions, each in one Bash call with timeout 600000.
+- Follow-up issues: dedupe with `gh api -X GET search/issues -f q='repo:acme/widgets is:issue <terms>' --jq '.items[]|{number,title,state}'` and amend a matching issue instead of duplicating.
+- Where an issue offers several options, choose the one the project's rules or references settle, else the conservative one, and record it in a "Decisions" section of the PR body.
+- PRs: one "Closes #n" line per fully resolved issue, "Part of #n" for a partial one.
+- Put new tests in new or small test files to avoid conflicts between lanes.
+- Other lanes run concurrently or later; stay within your lane and do not implement what other lanes own: a=1; b=1.
+
