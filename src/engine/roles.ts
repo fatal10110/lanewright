@@ -2,8 +2,8 @@
 import { CLAIM_SCHEMA, LINES_SCHEMA, agentAs } from './agents.ts'
 import { DONE_BEFORE, SATISFIED } from '../shared/status.ts'
 import type { RunContext } from './context.ts'
-import { lifecycle, parseLines } from './lifecycle.ts'
-import { barrierPrompt, claimPrompt, statusPrompt, workerFinishPrompt, workerStartPrompt } from './prompts/coord.ts'
+import { deliverFinal, lifecycle, parseLines } from './lifecycle.ts'
+import { type Final, barrierPrompt, claimPrompt, statusPrompt, workerFinishPrompt, workerStartPrompt } from './prompts/coord.ts'
 import { sem, withHot } from './sync.ts'
 
 export async function trackMain(ctx: RunContext) {
@@ -65,7 +65,9 @@ export async function trackMain(ctx: RunContext) {
 // ---------------------------------------------------------------------------
 // Worker role: one lane after another from the dependency graph, up to LANES at a time. lw claim
 // decides what is ready (deps merged, no hot or touches conflict with a running lane) across all
-// workers; the lane itself runs the same lifecycle as in a track.
+// workers; the lane itself runs the same lifecycle as in a track. A lane's final message waits for
+// the worker's next coordinator agent (the claim, or the finish at the end), so one agent runs
+// between two lanes: it delivers the final, reports the lane with --done and claims the next.
 // ---------------------------------------------------------------------------
 export async function workerMain(ctx: RunContext) {
   const { LANES, LANE_BY, M, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx
@@ -74,6 +76,8 @@ export async function workerMain(ctx: RunContext) {
   const active = new Map()
   const results: any = []
   let done: any = [] // slug=status of lanes finished since the last claim
+  let finals: Final[] = [] // final messages not delivered yet
+  const exits: any = [] // implementation agents still ending after their lane returned
   let finished = false
   let gaveUp = false
   let fails = 0
@@ -82,13 +86,16 @@ export async function workerMain(ctx: RunContext) {
     if (!finished && !ctx.STOPPING && active.size < LANES) {
       // Lanes that finish while this call runs land in `done` again; only what it carries is cleared.
       const sent: any = done
+      const sentFinals = finals
       done = []
-      const c = await agentAs(ctx, 'coord', claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, false, [...active.keys()]), { label: 'claim', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
+      finals = []
+      const c = await agentAs(ctx, 'coord', claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, [...active.keys()], sentFinals), { label: 'claim', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
       const L0 = c && c.lane && LANE_BY[c.lane]
       if (!c || !(L0 || c.stop || c.done || c.wait)) {
         // No answer, or one this worker cannot use (an unknown lane): report the lanes again next
         // time, and never loop on it. A lane the CLI claimed but the answer lost is offered again.
         done = sent.concat(done)
+        finals = sentFinals.concat(finals) // sent again: --once makes a repeat a no-op
         if (++fails > 3) { finished = gaveUp = true; log(`worker ${TRACK}: the claim step failed repeatedly; finishing the lanes under way`) }
       } else {
         fails = 0
@@ -98,12 +105,14 @@ export async function workerMain(ctx: RunContext) {
           const prev = parseLines([c.prev_line || ''])[L.slug]
           if (prev && c.retried) prev.status = 'active' // a retried lane resumes, whatever it ended with
           const lane = Object.assign({ wave: '-' }, L)
-          active.set(L.slug, lifecycle(ctx, lane, prev, !!c.retried)
+          active.set(L.slug, lifecycle(ctx, lane, prev, !!c.retried, true)
             .catch(e => ({ slug: L.slug, status: 'failed', notes: String(e) }))
             .then(r => {
               active.delete(L.slug)
               results.push(r)
               done.push(`${r.slug}=${r.status}`)
+              if (r.final) finals.push({ slug: r.slug, data: r.final })
+              if (r.exit) exits.push(r.exit.then((x: any) => { r.impl = x && x.r }))
               if (r.status === 'stopped') ctx.STOPPING = true
               return r
             }))
@@ -120,13 +129,20 @@ export async function workerMain(ctx: RunContext) {
       if (finished || ctx.STOPPING) break
       continue
     }
+    // No claim comes before the next lane ends (none left, stopping, or every slot busy): a final
+    // cannot wait for one, or its implementation agent idles until then.
+    for (const f of finals.splice(0)) await deliverFinal(ctx, f.slug, f.data)
     await Promise.race(active.values())
   }
-  if (done.length) await agentAs(ctx, 'coord', claimPrompt(ctx, done, 1, true), { label: 'claim:record', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
-  // A claim whose answer was lost stays open under this worker: free it, or other workers wait on it
-  // (and its conflicts) forever.
-  if (gaveUp) await agentAs(ctx, 'coord', workerStartPrompt(ctx), { label: 'release:end', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
-  await agentAs(ctx, 'coord', workerFinishPrompt(ctx), { label: 'finish', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  // One agent ends the worker: the finals left, the lanes finished since the last claim, and, when
+  // the claim step gave up, the release of a claim whose answer was lost (it stays open under this
+  // worker otherwise, and other workers wait on it and its conflicts forever); then finish-track.
+  const end = await agentAs(ctx, 'coord', workerFinishPrompt(ctx, { finals, done, release: gaveUp }), { label: 'finish', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+    .catch(e => ({ error: e }))
+  // Without an answer the finals may not have gone out: an implementation agent waits for its final.
+  if (!end || end.error) for (const f of finals) await deliverFinal(ctx, f.slug, f.data)
+  await Promise.all(exits)
+  if (end && end.error) throw end.error
   return results.map((r: any) => ({ slug: r.slug, status: r.status, pr: r.pr, rounds: r.rounds, merge_sha: r.merge_sha, notes: r.notes, history: r.history,
     summary: r.impl ? r.impl.summary : undefined, closes: r.impl ? r.impl.closes : undefined, followups: r.impl ? r.impl.followups_filed : undefined,
     review: r.review ? r.review.summary : undefined }))
