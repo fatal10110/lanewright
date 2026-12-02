@@ -42,6 +42,7 @@ export interface RunConfig {
   RESTARTS: number
   BRIEF: boolean
   MAX_CHECKPOINTS: number
+  CHECKPOINT_CALLS: number
   EPOCH: string
   RETRY: string[]
   HELPERS_DEF: Record<string, any>
@@ -89,6 +90,11 @@ export interface RunContext extends RunConfig, RunState {
 // role with agentTypes.<role> = [].
 export const ROLES: readonly string[] = AGENT_ROLES
 
+/** `v` when it is an integer of at least `min`, else undefined (so the next source or the default applies). */
+function wholeNumber(v: unknown, min: number): number | undefined {
+  return typeof v === 'number' && Number.isInteger(v) && v >= min ? v : undefined
+}
+
 /** The run's configuration from the Workflow args; throws on arguments the run cannot use. */
 export function buildConfig(args: any, log: Runtime['log']): RunConfig {
   const A = args || {}
@@ -131,7 +137,11 @@ export function buildConfig(args: any, log: Runtime['log']): RunConfig {
     BRIEF: A.brief !== false,
     // An implementation agent returns "checkpoint" to hand over to a fresh agent with an empty context;
     // checkpoints are not failures and do not use the restart budget.
-    MAX_CHECKPOINTS: A.maxCheckpoints === undefined ? 6 : A.maxCheckpoints,
+    // The arg wins over the profile; a value that is not a whole number in range falls back.
+    MAX_CHECKPOINTS: wholeNumber(A.maxCheckpoints, 0) ?? wholeNumber(P.maxCheckpoints, 0) ?? 6,
+    // The engine cannot see an agent's tokens: an implementation agent hands over after about this
+    // many tool calls (the proxy for a context threshold, docs/profile.md).
+    CHECKPOINT_CALLS: wholeNumber(A.checkpointCalls, 1) ?? wholeNumber(P.checkpointCalls, 1) ?? 60,
     EPOCH: String(A.epoch || '1'),
     RETRY: A.retry || [],
     HELPERS_DEF: P.helpers || {},
