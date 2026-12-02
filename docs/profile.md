@@ -7,12 +7,23 @@ rules comes from here.
 Resolve it before a run:
 
 ```bash
-python3 <plugin>/cli/lw.py profile --write --file .lanewright/profile.json
+node <plugin>/cli/lw.mjs profile --write --file .lanewright/profile.json
 ```
 
 `lw profile` inlines `@file` references, makes paths absolute, fills in defaults, checks the
 result, writes it to `<state>/profile.json` (where every later `lw --state <state>` command reads
 it) and prints it. The printed JSON is the `profile` argument of every Workflow of the run.
+
+### Breaking changes in 0.2.0 (the Node CLI)
+
+- The CLI is `cli/lw.mjs` and needs Node.js 22.13 or later; `lw profile` now writes a `cli` that ends
+  in `.mjs`. `cli/lw.py` stays for one release as a forwarder to it (it is removed in the release after 0.2.0).
+- The engine refuses a profile whose `cli` ends in `.py`: rerun `lw profile --write` with the updated
+  plugin and pass the profile it prints.
+- `branchPattern` is a JavaScript `RegExp` (below); the Python-only forms are refused by name.
+- A run the Python CLI started keeps serving its in-flight lanes but refuses the commands that start
+  new work (`release-worker`, `claim` without `--record-only`, `take --requeue`, `worktree` for a new
+  worktree) until `lw resume --run <run>` adopts it. The upgrade steps are in the `run` skill (Step 4).
 
 ## Fields
 
@@ -24,15 +35,15 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `repo` | required | GitHub `owner/name` the PRs go to |
 | `root` | `.` | the git checkout lane worktrees are cut from (the primary checkout; agents never write in it) |
 | `worktrees` | `<root>-worktrees` | where lane (`wf-<slug>`) and review (`review-<slug>`) worktrees live |
-| `state` | `<worktrees>/.lanewright` | run state: `<state>/<run>/` per run, `<state>/profile.json` |
+| `state` | `<worktrees>/.lanewright` | run state: `<state>/<run>/` per run, `<state>/profile.json`; must be on a local filesystem (the CLI locks with SQLite exclusive transactions, which take POSIX `fcntl` locks) |
 | `base` | `main` | the branch lanes start from and merge into |
 | `branch` | `wf/{slug}` | a lane's branch; a lane's own `branch` wins |
-| `branchPattern` | none | a regex every lane branch must match (`lw validate`) |
+| `branchPattern` | none | a JavaScript regular expression (`RegExp`) every lane branch must match in full (`lw validate`). `lw profile` refuses the Python-only forms by name, since JavaScript would read them differently: `(?P<name>…)` (write a plain group `(…)`), `\A`, `\Z` and `\z` (drop them: the match is already whole), inline flags such as `(?i)`, `(?#…)` comments, and `{,n}` (write `{0,n}`) |
 | `requiredChecks` | `[]` | check-run names the `ci` gate needs present and green (a name matches itself or `name (…)`) |
 | `integrate` | `squash` | how a clean lane lands: `squash` (merge its PR), `pr-only` (leave the PR open, reviewed and gated), `local` (no remote: squash the lane branch into a local branch); a plan's `integrate` wins for its run |
 | `gates` | unset: `["ci"]`, or `[]` for a local run | what must pass on a lane's head before it lands (below); unset, each run gets its own mode's default |
 | `worktreeSetup` | none | shell command run in a newly created lane worktree and review worktree (install dependencies, seed builds). It runs detached, so an interrupted agent call does not cut it off; a setup that failed or never finished runs again on the next `lw worktree` call |
-| `worktreeSetupWait` | 480 | seconds (1 to 540) one `lw worktree` call waits for the setup; a longer setup reports `pending` and the next call waits for it again |
+| `worktreeSetupWait` | 480 | seconds (1 to 540) one `lw worktree` call waits for the setup (`LW_SETUP_TIMEOUT` overrides it); a longer setup reports `pending` and the next call waits for it again |
 | `paths` | `{}` | named paths, made absolute, usable as `{{name}}` in every text |
 | `toolsDir` | none | the project's own agent tools, `{{tools}}` in texts |
 | `skills` | `{}` | `dir` (the skills directory), `implement`, `review`, `fixComments`: skill names the agents Read and follow; leave one out and the agent gets generic steps |
@@ -61,7 +72,7 @@ back to the lane. A gate is a name (`"ci"`) or an object:
 | Kind | Passes when | On failure |
 | --- | --- | --- |
 | `ci` | every check run on the head finished green and `requiredChecks` are present | flake rerun, else a `ci/c<N>.md` file to the implementation agent |
-| `threads` | the PR has no unresolved review thread (GraphQL, or the REST route where GraphQL is refused) | `threads_open`: the reviewer triages them as its next round |
+| `threads` | the PR has no unresolved review thread (GraphQL, or the REST route where GraphQL is refused: any gh error whose whole message names GraphQL) | `threads_open`: the reviewer triages them as its next round |
 | `local` | `run` exits 0 in a detached `gate-<lane>` worktree at the head, after `setup` (default `worktreeSetup`), within `timeoutMin` (default 30); runs in the background, once per head, and a lane's local gates run one at a time since they share the worktree (a newer head stops everything still running for an older one; `--rerun` forgets a finished result) | the log tail as a `ci/` file to the implementation agent |
 | `owner-approval` | the owner approved this PR head (`lw owner-approve`), or the head is a clean branch update of it (`lw head-check`) | `awaiting_owner` |
 
@@ -152,7 +163,7 @@ lane prompts `{{slug}}`, `{{branch}}`, `{{worktree}}`, `{{review_worktree}}`, `{
 | `merge` | extra lines for the merge agent's CI step (flake policy, required labels) |
 | `pr` | PR title and body rules |
 | `implOverrides`, `reviewOverrides` | where the project's skills say something a lane must not do (ask the user, branch by hand) |
-| `stopTools` | project tools that also print STOP for a stopping run (they call `lw stopcheck <path>`) |
+| `stopTools` | project tools that also print STOP for a stopping run: they call `node <cli> --state <state> stopcheck <path>`, with `cli` and `state` from the resolved profile (`cli` ends in `.mjs`; a tool that still runs `python3 <old>/cli/lw.py` reaches Node through the forwarder, for one release) |
 | `preflight` | what the run skill checks before launching (databases, builds) |
 | `lanes` | `[{"when": {"milestone": "^M9\\b"}, "text": "…"}]`: text for the lanes whose fields match every regex |
 

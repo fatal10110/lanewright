@@ -1,0 +1,72 @@
+// Names, patterns and limits shared by the CLI and the engine: no Node APIs here.
+
+/** Every wait of one CLI call is capped so the call fits in a 10-minute Bash tool timeout. */
+export const MAX_WAIT = 570
+
+/** Python's re.fullmatch: the whole string must match. */
+export function fullRe(source: string, flags = ''): RegExp {
+  return new RegExp(`^(?:${source})$`, flags)
+}
+
+export function fullmatch(re: RegExp, value: unknown): value is string {
+  return typeof value === 'string' && re.test(value)
+}
+
+/** Run ids, box names, track names, helper names, gate names. */
+export const NAME_RE = fullRe('[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+/** Request ids. */
+export const ID_RE = fullRe('[A-Za-z0-9][A-Za-z0-9._-]{0,95}')
+/** Lane slugs. */
+export const SLUG_RE = fullRe('[a-z0-9][a-z0-9-]{0,47}')
+/** owner/name on GitHub. */
+export const REPO_RE = fullRe('[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
+/** A safe branch name for git; a profile's branchPattern can narrow it further. */
+export const BRANCH_RE = fullRe('[A-Za-z0-9][A-Za-z0-9._-]{0,31}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,2}')
+
+export const INTEGRATE_MODES = ['squash', 'pr-only', 'local'] as const
+export type IntegrateMode = (typeof INTEGRATE_MODES)[number]
+export const GATE_KINDS = ['ci', 'threads', 'local', 'owner-approval'] as const
+
+/** The engine's roles, each run as a slim lw-<role> agent type (a profile's agentTypes keys). */
+export const AGENT_ROLES = ['coord', 'deliver', 'merge', 'impl', 'review', 'runner', 'scout', 'brief'] as const
+/** The roles a profile helper may run as. */
+export const HELPER_ROLES = ['scout', 'runner'] as const
+
+/** The default lane branch template. */
+export const DEFAULT_BRANCH = 'wf/{slug}'
+
+/** A lane's branch from a template holding `{slug}` (every occurrence). */
+export function laneBranch(template: string, slug: string): string {
+  return template.split('{slug}').join(slug)
+}
+
+/** The lane worktree's directory name, and its review worktree's. */
+export function laneWorktreeName(slug: string): string {
+  return `wf-${slug}`
+}
+export function reviewWorktreeName(slug: string): string {
+  return `review-${slug}`
+}
+
+export type GateSpec = { kind?: unknown, name?: unknown, [k: string]: unknown }
+
+/**
+ * The profile's gate list with names filled in; default: CI only (none in local mode).
+ * Throws a TypeError for an item that is neither a string nor an object (the profile reports it).
+ */
+export function normalizeGates(gates: unknown, integrate: unknown = 'squash'): GateSpec[] {
+  if (gates === null || gates === undefined) return integrate === 'local' ? [] : [{ name: 'ci', kind: 'ci' }]
+  const items = typeof gates === 'string' ? [...gates]
+    : Array.isArray(gates) ? gates
+      : typeof gates === 'object' ? Object.keys(gates)
+        : null
+  if (items === null) throw new TypeError('gates must be iterable')
+  return items.map((g) => {
+    let r: GateSpec
+    if (typeof g === 'string') r = { kind: g }
+    else if (g !== null && typeof g === 'object' && !Array.isArray(g)) r = { ...(g as GateSpec) }
+    else throw new TypeError('a gate must be a name or an object')
+    if (!Object.hasOwn(r, 'name')) r.name = Object.hasOwn(r, 'kind') ? r.kind : null
+    return r
+  })
+}

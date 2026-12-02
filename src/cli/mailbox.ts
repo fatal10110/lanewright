@@ -1,0 +1,168 @@
+// Lane mailboxes and lane state (lw.py send, recv, drain, state, status): an implementation agent
+// and a review agent hand off through numbered message files in <run>/lanes/<lane>/box/<box>/.
+//
+// `.seq` is the authority for sequence numbers, read and written under the box's `.seq` lock:
+// `drain` renames messages to `.drained`, so allocating by file existence would reuse numbers.
+// Locks nest in one order only: `.seq` -> `.state` (send --set), as `.claim` -> `.state` in claims.
+import { mkdirSync, renameSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import { NAME_RE } from '../shared/names.ts'
+import type { Args } from './args.ts'
+import { CliError } from './errors.ts'
+import { globSorted, listSorted, readJson, readStdin, writeAtomic } from './fsx.ts'
+import { check, laneDir, out, runDir, stopRequested } from './io.ts'
+import type { Ctx } from './io.ts'
+import { parseData, parseSets, pyGet, pyJson, pySortKeys, pyStr, pyTruthy } from './pycompat.ts'
+import { LockBudget, nowRounded, nowSecs, poll, waitSecs } from './wait.ts'
+
+export type Obj = Record<string, unknown>
+export const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
+/** `x or {}` for a value read from JSON that should be an object. */
+export const asObj = (v: unknown): Obj => (isObj(v) ? v : {})
+
+/** dict.update: own data properties, so a `__proto__` key is a key, as in Python. */
+export function setKeys(target: Obj, changes: Obj): Obj {
+  for (const [k, v] of Object.entries(changes)) {
+    Object.defineProperty(target, k, { value: v, enumerable: true, writable: true, configurable: true })
+  }
+  return target
+}
+
+/** <lane dir>/box/<box>, created. */
+export function boxDir(ctx: Ctx, run: unknown, lane: unknown, box: unknown): string {
+  check(box, NAME_RE, 'box name')
+  const d = join(laneDir(ctx, run, lane), 'box', box as string)
+  mkdirSync(d, { recursive: true })
+  return d
+}
+
+/** Merge `changes` into a lane's state.json under its `.state` lock; returns the new state. */
+export async function updateState(ctx: Ctx, run: unknown, lane: unknown, changes: Obj, budget: LockBudget): Promise<Obj> {
+  const ld = laneDir(ctx, run, lane)
+  const file = join(ld, 'state.json')
+  return budget.with(join(ld, '.state.lock'), () => {
+    const st = readJson(file, { lane })
+    if (!isObj(st)) throw new CliError(`${file}: the lane state must be a JSON object`)
+    setKeys(st, changes)
+    st.updated = nowRounded()
+    writeAtomic(file, pyJson(pySortKeys(st), 1))
+    return st
+  })
+}
+
+const seqName = (seq: unknown) => `${String(seq).padStart(6, '0')}.json`
+
+/** The box's message files (`[0-9]*.json`), in order. */
+function messageFiles(bd: string): string[] {
+  return listSorted(bd).filter((n) => /^[0-9].*\.json$/s.test(n)).map((n) => join(bd, n))
+}
+
+function pendingMessages(bd: string, after: unknown): Obj[] {
+  const res: Obj[] = []
+  for (const p of messageFiles(bd)) {
+    const m = readJson(p, null)
+    if (isObj(m) && pyTruthy(m) && (m.seq as number) > (after as number)) res.push(m)
+  }
+  return res
+}
+
+export async function cmdSend(a: Args, ctx: Ctx): Promise<void> {
+  const budget = new LockBudget()
+  const bd = boxDir(ctx, a.run, a.lane, a.box)
+  const data = await parseData(a.data as string | null, () => readStdin())
+  let seq = 0
+  const skipped = await budget.with(join(bd, '.seq.lock'), async () => {
+    if (a.once) {
+      // The box's newest message is already of this kind (e.g. the reviewer sent its own final):
+      // sending another would leave a stale duplicate for a later run to read.
+      const last = messageFiles(bd)
+      if (last.length && asObj(readJson(last[last.length - 1]!, {})).kind === a.kind) {
+        const sets = parseSets(a.set as string[] | null)
+        if (Object.keys(sets).length) await updateState(ctx, a.run, a.lane, sets, budget)
+        out(ctx, { skipped: true, reason: `the newest message is already a ${pyStr(a.kind)}` })
+        return true
+      }
+    }
+    seq = Number(readJson(join(bd, '.seq'), 0)) + 1
+    const msg = { seq, kind: a.kind, data, ts: nowRounded() }
+    writeAtomic(join(bd, seqName(seq)), pyJson(msg))
+    writeAtomic(join(bd, '.seq'), String(seq))
+    return false
+  })
+  if (skipped) return
+  const sets = parseSets(a.set as string[] | null)
+  if (Object.keys(sets).length) await updateState(ctx, a.run, a.lane, sets, budget)
+  out(ctx, { seq })
+}
+
+export async function cmdRecv(a: Args, ctx: Ctx): Promise<void> {
+  const bd = boxDir(ctx, a.run, a.lane, a.box)
+  const cursorFile = join(bd, '.cursor')
+  const explicit = a.after !== null && a.after !== undefined
+  const deadline = nowSecs() + waitSecs(a.wait)
+  for (;;) {
+    const after = explicit ? a.after : readJson(cursorFile, 0)
+    const msgs = pendingMessages(bd, after)
+    if (msgs.length) {
+      if (!explicit && !a.peek) writeAtomic(cursorFile, String(msgs[msgs.length - 1]!.seq))
+      out(ctx, { messages: msgs, timeout: false })
+      return
+    }
+    if (stopRequested(ctx, a.run)) {
+      out(ctx, { messages: [], timeout: false, stop: true })
+      return
+    }
+    if (nowSecs() >= deadline) {
+      out(ctx, { messages: [], timeout: true })
+      return
+    }
+    await poll(ctx.env)
+  }
+}
+
+/**
+ * Discard unconsumed messages: all of them, or only the given kinds (leaving the rest queued).
+ * --history also retires messages of those kinds that were already read, so `send --once` no
+ * longer takes an earlier run's final for a duplicate of the next one.
+ */
+export async function cmdDrain(a: Args, ctx: Ctx): Promise<void> {
+  const bd = boxDir(ctx, a.run, a.lane, a.box)
+  const kinds = new Set(String(a.kinds ?? '').split(',').filter((k) => k))
+  const after = a.history ? 0 : readJson(join(bd, '.cursor'), 0)
+  let n = 0
+  for (const m of pendingMessages(bd, after)) {
+    if (!kinds.size || kinds.has(m.kind as string)) {
+      const p = join(bd, seqName(m.seq))
+      renameSync(p, p.replace(/\.json$/, '.drained'))
+      n++
+    }
+  }
+  out(ctx, { drained: n })
+}
+
+export async function cmdState(a: Args, ctx: Ctx): Promise<void> {
+  const sets = parseSets(a.set as string[] | null)
+  if (Object.keys(sets).length) out(ctx, await updateState(ctx, a.run, a.lane, sets, new LockBudget()))
+  else out(ctx, readJson(join(laneDir(ctx, a.run, a.lane), 'state.json'), { lane: a.lane }))
+}
+
+/** Every lane's saved state, in slug order: [slug, state] pairs (slugs may look numeric). */
+export function allStates(ctx: Ctx, run: unknown): [string, Obj][] {
+  const res: [string, Obj][] = []
+  for (const sd of globSorted(join(runDir(ctx, run), 'lanes'), '*/state.json')) {
+    const st = readJson(sd, null)
+    if (pyTruthy(st)) res.push([basename(dirname(sd)), asObj(st)])
+  }
+  return res
+}
+
+/** slug|status|stage|pr|round, the compact line agents read. */
+export function statusLine(slug: string, st: Obj): string {
+  return [slug, pyGet(st, 'status', 'active'), pyGet(st, 'stage', ''), pyGet(st, 'pr', ''), pyGet(st, 'round', '')]
+    .map((x) => (x === null || x === undefined ? '' : pyStr(x)))
+    .join('|')
+}
+
+export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
+  out(ctx, { lines: allStates(ctx, a.run).map(([k, v]) => statusLine(k, v)) })
+}
