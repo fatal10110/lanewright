@@ -2,13 +2,15 @@
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "cli" / "lw.py"
+if __package__:
+    from ._cli import cli_run
+else:
+    from _cli import cli_run
 GIT_ENV = dict(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
 
 # A stand-in for the gh CLI: answers from JSON files in $FAKE_GH, and refuses GraphQL like some
@@ -62,7 +64,7 @@ class GateTest(unittest.TestCase):
         return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=self.env).stdout.strip()
 
     def cli(self, *args, check=True, cwd=None):
-        r = subprocess.run([sys.executable, str(SCRIPT), *args], text=True, capture_output=True, env=self.env, cwd=cwd)
+        r = cli_run(*args, env=self.env, cwd=cwd)
         if check and r.returncode:
             self.fail(f"{args}: {r.stderr or r.stdout}")
         return json.loads(r.stdout) if r.stdout.strip() else None
@@ -155,11 +157,9 @@ class GateTest(unittest.TestCase):
 
     def test_gates_need_a_pr_and_known_names(self):
         self.project({})
-        r = subprocess.run([sys.executable, str(SCRIPT), "gate", "--run", "r", "--lane", "a", "--head", "c" * 40, "--gates", "ci"],
-                           capture_output=True, text=True, env=self.env)
+        r = cli_run("gate", "--run", "r", "--lane", "a", "--head", "c" * 40, "--gates", "ci", env=self.env)
         self.assertIn("--pr is required", r.stderr)
-        r = subprocess.run([sys.executable, str(SCRIPT), "gate", "--run", "r", "--lane", "a", "--pr", "1", "--head", "c" * 40, "--gates", "zz"],
-                           capture_output=True, text=True, env=self.env)
+        r = cli_run("gate", "--run", "r", "--lane", "a", "--pr", "1", "--head", "c" * 40, "--gates", "zz", env=self.env)
         self.assertIn("unknown gate 'zz'", r.stderr)
 
     # ---- local gates -----------------------------------------------------------
@@ -203,8 +203,7 @@ class GateTest(unittest.TestCase):
         self.git("push", "-q", "origin", "wf/a", cwd=wt)
         r = self.cli("gate", "--run", "r", "--lane", "a", "--pr", "7", "--head", head, "--gates", "owner", "--wait", "0")
         self.assertEqual(r["state"], "awaiting_owner")
-        bad = subprocess.run([sys.executable, str(SCRIPT), "owner-approve", "--run", "r", "--lane", "a", "--pr", "7", "--head", "abc"],
-                             capture_output=True, text=True, env=self.env)
+        bad = cli_run("owner-approve", "--run", "r", "--lane", "a", "--pr", "7", "--head", "abc", env=self.env)
         self.assertNotEqual(bad.returncode, 0)
         self.cli("take", "--run", "r", "--broker", "merge", "--wait", "0")
         ap = self.cli("owner-approve", "--run", "r", "--lane", "a", "--pr", "7", "--head", head)
@@ -280,8 +279,7 @@ class GateTest(unittest.TestCase):
         run = Path(self.prof["state"]) / "r"
         run.mkdir(parents=True)
         (run / "plan.json").write_text(json.dumps({"integrate": "local", "base": "lanes/r"}))
-        r = subprocess.run([sys.executable, str(SCRIPT), "gate", "--run", "r", "--lane", "a", "--head", "c" * 40, "--gates", "ci"],
-                           capture_output=True, text=True, env=self.env)
+        r = cli_run("gate", "--run", "r", "--lane", "a", "--head", "c" * 40, "--gates", "ci", env=self.env)
         self.assertIn("unknown gate 'ci'; this run's gates: none", r.stderr, "a local run has no default CI gate")
         p = self.base / "plan.json"
         p.write_text(json.dumps({"tracks": ["A"], "integrate": "local", "waves": [{"lanes": [{"slug": "a", "track": "A", "issues": [1]}]}]}))
@@ -371,8 +369,7 @@ class GateTest(unittest.TestCase):
         r = self.cli("gate", "--run", "r", "--lane", "a", "--head", hb, "--gates", "verify", "--rerun", "--wait", "10")
         self.assertEqual(r["state"], "fail")
         self.assertEqual((Path(self.prof["worktrees"]) / "verify-runs").read_text().count("run"), 2, "ran again")
-        bad = subprocess.run([sys.executable, str(SCRIPT), "gate", "--run", "r", "--lane", "a", "--head", "../x", "--gates", "verify"],
-                             capture_output=True, text=True, env=self.env)
+        bad = cli_run("gate", "--run", "r", "--lane", "a", "--head", "../x", "--gates", "verify", env=self.env)
         self.assertIn("--head must be a commit sha", bad.stderr)
 
     def test_rerun_stops_a_running_check_first(self):
@@ -483,8 +480,7 @@ class GateTest(unittest.TestCase):
 
     def test_owner_approve_needs_the_pr(self):
         self.project({"gates": [{"kind": "owner-approval", "name": "owner"}]})
-        r = subprocess.run([sys.executable, str(SCRIPT), "owner-approve", "--run", "r", "--lane", "a", "--head", "d" * 40],
-                           capture_output=True, text=True, env=self.env)
+        r = cli_run("owner-approve", "--run", "r", "--lane", "a", "--head", "d" * 40, env=self.env)
         self.assertIn("--pr is required", r.stderr)
 
 
