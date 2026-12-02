@@ -165,6 +165,17 @@ class LwTest(unittest.TestCase):
         self.run_cli("answer", "--run", "r", "--id", m3["id"], "--text", "{}")
         self.assertEqual(self.run_cli("take", "--run", "r", "--broker", "merge", "--ack", "-", "--wait", "0")["events"], [])
 
+    def test_requeue_ids_serves_an_unanswered_request_again(self):
+        self.run_cli("take", "--run", "r", "--broker", "merge", "--wait", "0")
+        m1 = self.run_cli("ask", "--run", "r", "--from", "a/review", "--type", "merge", "--question", "{}", "--nowait")
+        m2 = self.run_cli("ask", "--run", "r", "--from", "b/review", "--type", "merge", "--question", "{}", "--nowait")
+        self.run_cli("take", "--run", "r", "--broker", "merge", "--wait", "0")
+        # Both were received (acked), but no answer could be written for m1; m2 was answered.
+        self.run_cli("answer", "--run", "r", "--id", m2["id"], "--text", "{}")
+        got = self.run_cli("take", "--run", "r", "--broker", "merge", "--ack", f"{m1['id']},{m2['id']}",
+                           "--requeue-ids", f"{m1['id']},{m2['id']}", "--wait", "0")
+        self.assertEqual(([e["id"] for e in got["events"]], got["requeued"]), ([m1["id"]], 1), "an answered request is never re-served")
+
     def test_requeue_skips_ended_lanes_and_old_requests(self):
         self.run_cli("take", "--run", "r", "--broker", "helper", "--wait", "0")
         old = self.run_cli("ask", "--run", "r", "--from", "a/impl", "--type", "runner", "--question", "x", "--nowait")
@@ -530,6 +541,12 @@ class LwTest(unittest.TestCase):
         self.assertEqual((got["kept"], (dest / "lw-coord.md").read_text()), (["lw-coord"], "edited\n"))
         self.assertIn("--force", got["note"])
         self.assertEqual(self.run_cli("agents", "--install", "--dir", str(dest), "--force")["updated"], ["lw-coord"])
+        # A copy an older lanewright installed, never edited since, is updated without --force.
+        rec = json.loads((dest / ".lanewright-agents.json").read_text())
+        (dest / "lw-merge.md").write_text("old shipped\n")
+        rec["lw-merge.md"] = __import__("hashlib").sha256(b"old shipped\n").hexdigest()
+        (dest / ".lanewright-agents.json").write_text(json.dumps(rec))
+        self.assertEqual(self.run_cli("agents", "--install", "--dir", str(dest))["updated"], ["lw-merge"])
 
     def test_profile_checks_helper_roles_and_agent_types(self):
         proj = self.make_project()

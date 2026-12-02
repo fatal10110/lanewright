@@ -22,6 +22,7 @@ import re
 import signal
 import shlex
 import fcntl
+import hashlib
 import json
 import os
 import sys
@@ -512,6 +513,14 @@ def cmd_take(a):
         requeued = requeue_unacked(a.run, a.broker, {x for x in a.ack.split(",") if x and x != "-"})
     else:
         requeued = 0
+    # Requests the workflow received but could not answer (its deliver agent failed): served again.
+    for rid in [x for x in (a.requeue_ids or "").split(",") if x and x != "-"]:
+        if ID_RE.fullmatch(rid) and not answer_path(a.run, rid).exists():
+            try:
+                os.replace(req_dir(a.run, "taken") / f"{rid}.json", req_dir(a.run, "new") / f"{rid}.json")
+                requeued += 1
+            except FileNotFoundError:
+                pass
     alive = run_dir(a.run) / f"broker-{a.broker}.alive"
     deadline = now() + wait_secs(a.wait)
     while True:
@@ -1907,20 +1916,26 @@ def cmd_agents(a):
     root = Path(a.dir) if a.dir else (Config.need_repo() / ".claude" / "agents")
     root.mkdir(parents=True, exist_ok=True)
     done = {"installed": [], "updated": [], "unchanged": [], "kept": []}
+    # What the last install wrote, per file: a copy still equal to it is a stale shipped copy (update
+    # it); one that differs was edited in the project (a model, a turn cap): never overwritten unasked.
+    record_f = root / ".lanewright-agents.json"
+    record = read_json(record_f, {}) or {}
+    digest = lambda text: hashlib.sha256(text.encode()).hexdigest()
     for p in shipped:
-        dst = root / p.name
-        if dst.exists() and dst.read_text() == p.read_text():
+        dst, text = root / p.name, p.read_text()
+        if dst.exists() and dst.read_text() == text:
             done["unchanged"].append(p.stem)
+        elif dst.exists() and not a.force and record.get(p.name) != digest(dst.read_text()):
+            done["kept"].append(p.stem)
             continue
-        if dst.exists() and not a.force:
-            done["kept"].append(p.stem)  # edited in the project (a model, a turn cap): never overwritten unasked
-            continue
-        bucket = "updated" if dst.exists() else "installed"
-        write_atomic(dst, p.read_text())
-        done[bucket].append(p.stem)
+        else:
+            done["updated" if dst.exists() else "installed"].append(p.stem)
+            write_atomic(dst, text)
+        record[p.name] = digest(text)
+    write_atomic(record_f, json.dumps(record, indent=1, sort_keys=True))
     note = "start a new session so it lists them"
     if done["kept"]:
-        note += "; kept differs from the shipped file: pass --force to replace it"
+        note += "; kept were edited in the project: pass --force to replace them"
     out(dict(done, dir=str(root), note=note))
 
 
@@ -2006,6 +2021,7 @@ def main(argv=None):
     s.add_argument("--ack", help="ids (comma-separated, or -) the workflow received from the last take that returned events; other delivered ids are re-served")
     s.add_argument("--tracks", default="")
     s.add_argument("--wait", type=float, default=MAX_WAIT)
+    s.add_argument("--requeue-ids", help="ids this workflow received but could not answer: put them back to be served again")
 
     s = add("request", cmd_request)
     s.add_argument("--id", required=True)

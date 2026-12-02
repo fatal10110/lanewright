@@ -148,6 +148,7 @@ function world(cap, scen) {
     if (kind === 'barrier') return { passed: !scen.$stop, stop: !!scen.$stop, lines: Object.entries(state).map(([k, v]) => `${k}|${v.status || 'active'}|${v.stage || ''}|${v.pr || ''}|${v.round || ''}`) }
     if (kind === 'take') {
       takes.push(prompt)
+      if (label === 'take' && scen.$takeFails > 0) { scen.$takeFails--; throw new Error('take crashed') }
       const evs = scen.$take.shift()
       if (evs && evs.$reply) return evs.$reply
       return evs ? { events: evs, stop: false } : { events: [], stop: true }
@@ -194,7 +195,7 @@ function world(cap, scen) {
     models.push([opts.label || '', opts.model || null, opts.effort || null])
     if (Object.entries(opts).some(([, v]) => v === null || v === undefined)) nullOpts.push(opts.label || '')
     if ((scen.$throwOnce || []).includes(opts.label)) {
-      scen.$throwOnce = scen.$throwOnce.filter(l => l !== opts.label)
+      scen.$throwOnce.splice(scen.$throwOnce.indexOf(opts.label), 1)
       throw new Error('agent crashed: ' + opts.label)
     }
     if (opts.agentType && ((scen.$missingTypes && /^(lanewright:)?lw-/.test(opts.agentType)) || (scen.$missing || []).includes(opts.agentType))) {
@@ -840,6 +841,34 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.ok(bs.$watchPrompts[0].includes('at most 30 recv runs'), 'waitCalls is capped at 30')
   const ts = { $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
   await run({ run: 'sim', role: 'merger', plan: one, takeCalls: 500 }, ts)
+}
+
+// 33. A request whose answer cannot be written (both deliver attempts fail) is taken again by the
+//     next take (--requeue-ids) and served again; a short take outage is ridden out; a long one
+//     stops the run so lanes end stopped, not failed on a dead broker.
+{
+  const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('a', 'A')] }] }
+  const ms = { $throwOnce: ['merge:a', 'deliver:m1', 'deliver:m1'], $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }], [{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  const m = await run({ run: 'sim', role: 'merger', plan: one }, ms)
+  assert.ok(m.w.takes[1].includes('--requeue-ids m1'), 'the next take puts the unanswered request back')
+  assert.ok(!m.w.takes[2].includes('--requeue-ids'), 'only once it was taken again')
+  assert.equal(m.res.handled.length, 2, 'served again')
+  const hs = { $throwOnce: ['deliver:h1', 'deliver:h1'], $take: [[{ id: 'h1', type: 'lookup', from: 'a/impl' }], [], [{ id: 'h2', type: 'lookup', from: 'a/impl' }]] }
+  hs.$take[1].$reply = { events: [], timeout: true }
+  const h = await run({ run: 'sim', role: 'helper', plan: one }, hs)
+  assert.ok(h.w.takes.slice(1).some(t => t.includes('--requeue-ids h1')), 'a helper answer that could not be written is served again')
+  const short = { $takeFails: 5, $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  const sm = await run({ run: 'sim', role: 'merger', plan: one }, short)
+  assert.equal(sm.res.handled.length, 1, 'five failed takes in a row are ridden out')
+  assert.ok(!short.$runStopped)
+  const long = { $takeFails: 99, $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  const lm = await run({ run: 'sim', role: 'merger', plan: one }, long)
+  assert.ok(long.$runStopped, 'a long outage stops the run (resumable)')
+  assert.equal(lm.res.handled.length, 0)
+  const cs = { $throwOnce: ['take:confirm-stop'], $take: [[], [{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  cs.$take[0].$reply = { events: [], stop: true }
+  const cm = await run({ run: 'sim', role: 'merger', plan: one }, cs)
+  assert.equal(cm.res.handled.length, 1, 'a failed stop check does not end the broker')
 }
 
 console.log('lanes_sim: all scenarios passed')

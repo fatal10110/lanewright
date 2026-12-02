@@ -472,7 +472,8 @@ function workerFinishPrompt() {
 // lost by its poller and is served again. `once` is the single short take that confirms a STOP.
 function takePrompt(broker, first, once, acked) {
   const ack = first ? '' : ` --ack ${(acked || []).join(',') || '-'}`
-  const cmd = `${MB} take --run ${RUN} --broker ${broker} --epoch ${EPOCH} --tracks ${TRACKS.join(',')}${ack} --wait ${once ? 5 : 570}`
+  const again = RETAKE.size ? ` --requeue-ids ${[...RETAKE].join(',')}` : ''
+  const cmd = `${MB} take --run ${RUN} --broker ${broker} --epoch ${EPOCH} --tracks ${TRACKS.join(',')}${ack}${again} --wait ${once ? 5 : 570}`
   if (once) return `You are a request poller. Run only this Bash command (timeout 600000), copied exactly, exactly once:
 ${cmd}
 Return the events (id, type, from only), timeout and stop fields it printed. Never return a field the command did not print.`
@@ -887,8 +888,26 @@ async function workerMain() {
 // ---------------------------------------------------------------------------
 // A take that reports stop without events may come from a poller that never ran take; one short
 // take confirms it before the broker ends. Returns null when the stop is real.
+// Requests this broker received but could not answer (every deliver attempt failed): the next take
+// puts them back (--requeue-ids) so they are served again, instead of a lane waiting on an answer
+// nobody writes.
+const RETAKE = new Set()
+// A deliver agent, tried twice; a request whose answer still could not be written is taken again.
+async function deliverAnswer(id, text, phaseName) {
+  for (let i = 0; i < 2; i++) {
+    try {
+      await agentAs('deliver', deliverPrompt(id, text), { label: `deliver:${id}`, phase: phaseName, model: M.deliver, effort: 'low' })
+      return
+    } catch (e) {
+      log(`answer for ${id} failed: ${String(e).slice(0, 200)}`)
+    }
+  }
+  RETAKE.add(String(id))
+}
+
 async function confirmStop(broker, phaseName, acked) {
   const c = await agentAs('coord', takePrompt(broker, false, true, acked), { label: 'take:confirm-stop', phase: phaseName, model: M.coord, effort: 'low', schema: TAKE_SCHEMA })
+    .catch(e => { log(`${broker} broker: the stop check failed: ${String(e).slice(0, 200)}`); return null })
   if (c && c.stop) return null
   log(`${broker} broker: a poller reported stop but the check did not confirm it; serving on`)
   return c || { events: [], timeout: true }
@@ -899,13 +918,21 @@ async function serve(broker, phaseName, onEvents) {
   let acked = [] // ids of the last take that returned events; a take without events changes nothing
   let takeFails = 0
   for (let i = 0; i < 900; i++) {
+    const retaking = [...RETAKE]
     let t = await agentAs('coord', takePrompt(broker, !requeued, false, acked), { label: 'take', phase: phaseName, model: M.coord, effort: 'low', schema: TAKE_SCHEMA })
       .catch(e => { log(`${broker} broker: take failed: ${String(e).slice(0, 200)}`); return null })
     if (!t) {
-      if (++takeFails > 5) { log(`${broker} broker: the take step failed repeatedly; stopping`); break }
+      // An outage: the queue keeps every request while no take runs, so try again. After many
+      // failures in a row, stop the run so lanes end stopped (resumable), not failed on a dead broker.
+      if (++takeFails >= 30) {
+        log(`${broker} broker: the take step failed ${takeFails} times in a row; stopping the run (lw resume, then relaunch)`)
+        await agentAs('coord', `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${MB} stop --run ${RUN}`, { label: 'stop', phase: phaseName, effort: 'low', schema: LINES_SCHEMA }).catch(() => null)
+        return
+      }
       continue
     }
     takeFails = 0
+    for (const id of retaking) RETAKE.delete(id)
     requeued = true // only a take that actually ran has re-served the orphans
     // Events are served even when stop is set (a real take never prints both); the next take re-reports a real stop.
     if (t.stop && !(t.events || []).length && !(t = await confirmStop(broker, phaseName, acked))) break
@@ -929,10 +956,7 @@ async function mergerMain() {
       const how = needsOwner(L) ? (role === 'owner' ? 'owner' : 'gate') : 'merge'
       const m = await agentAs('merge', mergePrompt(ev, L, how), { label: `merge:${slug}`, phase: 'Merge', model: M.merge, schema: MERGE_SCHEMA })
         .catch(e => { log(`merger: merge agent for ${slug} failed: ${String(e).slice(0, 200)}`); return null })
-      if (!m || !m.answered) {
-        await agentAs('deliver', deliverPrompt(ev.id, JSON.stringify({ status: 'retry', notes: 'merge agent ' + (m ? 'did not answer' : 'failed') })), { label: `deliver:${ev.id}`, phase: 'Merge', model: M.deliver, effort: 'low' })
-          .catch(e => log(`merger: answer for ${ev.id} failed: ${String(e).slice(0, 200)}`))
-      }
+      if (!m || !m.answered) await deliverAnswer(ev.id, JSON.stringify({ status: 'retry', notes: 'merge agent ' + (m ? 'did not answer' : 'failed') }), 'Merge')
       handled.push(`${slug}: ${m ? m.status : 'failed'}`)
       log(`merger: ${slug} ${m ? m.status : 'failed'}${m && m.merge_sha ? ' ' + m.merge_sha : ''}`)
     }
@@ -950,8 +974,7 @@ async function helperMain() {
   const pending = []
   const perLane = {}
   const served = []
-  const deliver = (id, text) => agentAs('deliver', deliverPrompt(id, text), { label: `deliver:${id}`, phase: 'Helpers', model: M.deliver, effort: 'low' })
-    .catch(e => log(`helper broker: answer for ${id} failed: ${String(e).slice(0, 200)}`))
+  const deliver = (id, text) => deliverAnswer(id, text, 'Helpers')
   const helperRun = ev => {
     const h = HELPERS_DEF[ev.type]
     if (!h) return Promise.resolve(`ERROR: unknown helper type ${ev.type}. Use ${HELPER_NAMES.join(', ')}.`)
