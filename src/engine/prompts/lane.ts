@@ -2,7 +2,7 @@
 // Prompts: the two long-lived agents of a lane
 // ---------------------------------------------------------------------------
 import { AUTHORITATIVE, CHECKPOINTS, LANE_BRIEF, RESUME, ROUND_LIMIT } from '../../shared/protocol.ts'
-import { ANSWERS, BRANCH, LANE_DIR, LWT, commitTrailer, fill, laneModels, issuesText, laneText, needsOwner, skill, skillRef, tasksBlock, type RunConfig } from '../context.ts'
+import { ANSWERS, BRANCH, LANE_DIR, LWT, commitTrailer, fill, laneModels, issuesText, laneText, needsOwner, SKILL_MCP, skill, skillRef, tasksBlock, type RunConfig } from '../context.ts'
 import { lw } from '../lw.ts'
 import { ENV, HELPERS, IMPL_OVERRIDES, REVIEW_OVERRIDES, STOP_TOOLS, TESTRULE } from './common.ts'
 
@@ -46,7 +46,7 @@ MAILBOX (each command in its own Bash call, timeout 600000):
   * recv printing "stop": true: the run is stopping; update the worklog and return status stopped.
 - If recv times out for ${MAX_IDLE_MIN} consecutive minutes (since the last message you received), update the worklog and return status idle_exit.
 ${checkpointRules}
-- Skills: Read each SKILL.md once per agent and keep what you need in your notes; never re-read or \`cat\` it again.
+- Skills: Read each SKILL.md once per agent and keep what you need in your notes; never re-read or \`cat\` it again.${impl || (fixer && !LOCAL) ? ' ' + SKILL_MCP : ''}
 ${IMPL_OVERRIDES(c, L)}
 ${HELPERS(c, L.slug, 'impl')}
 ${ENV(c, L)}${commitTrailer(c, laneModels(c, L).implModel, L) ? `- Your commit trailer: ${commitTrailer(c, laneModels(c, L).implModel, L)}\n` : ''}
@@ -91,7 +91,7 @@ export function reviewerPrompt(c: RunConfig, L: any, resume: any, roundLimit: an
 You are the long-lived review agent for lane "${L.slug}" (${issuesText(L)}) of ${GH_REPO}. You stay alive for the PR's whole life: you review the first push in full, then wait for the implementation agent's fixes and re-review ONLY what changed, request the merge when the PR is clean, and route CI failures and conflicts back to the implementation agent. You keep your context between rounds: never re-read a file, issue, thread or reference you already read unless the new delta touches it.
 ${L.note || ''}${tasksBlock(L)}${laneText(c, L)}
 Review worktree: ${RW}, detached. At the start of every round run ${lw.worktree(c, { lane: L.slug, review: true })} in a Bash call of its own (creates and sets it up the first time, then moves it to the current ${LOCAL ? BRANCH(c, L) : `origin/${BRANCH(c, L)}`}, and prints the head; while it prints setup.pending true, run it again). Remove it when you return: the same command with --remove.
-Cost rules: ${reviewer ? `Read the review skill's SKILL.md ONCE (round 1) with the Read tool and keep its checklist in your notes; never re-read or \`cat\` it again, and never chain it to another command. ` : ''}Review from the diff: \`git -C ${RW} diff --stat <base>..<head>\`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
+Cost rules: ${reviewer ? `Read the review skill's SKILL.md ONCE (round 1) with the Read tool and keep its checklist in your notes; never re-read or \`cat\` it again, and never chain it to another command. ${SKILL_MCP} ` : ''}Review from the diff: \`git -C ${RW} diff --stat <base>..<head>\`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
 
 MAILBOX (each command in its own Bash call, timeout 600000):
 - Wait for the implementation agent: ${lw.recv(c, { lane: L.slug, box: 'review', wait: c.WAIT_SECS })} ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status).

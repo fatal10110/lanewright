@@ -248,6 +248,9 @@ export const laneGates = (c: RunConfig, L: any) => c.GATES.filter((g: any) => !g
 export const needsOwner = (c: RunConfig, L: any) => laneGates(c, L).some((n: any) => c.GATES.find((g: any) => g.name === n).kind === 'owner-approval')
 export const skill = (c: RunConfig, key: any) => (c.P.skills || {})[key]
 export const skillRef = (c: RunConfig, name: any, overrides: any) => `the project skill \`${name}\` (Read ${c.SKILL_DIR}/${name}/SKILL.md with the Read tool and follow it${overrides ? ', with the LANE OVERRIDES below' : ''}; paths it names resolve from ${c.SKILL_DIR}/${name}/)`
+// Once per prompt that hands the agent project skills: skills are written for ordinary sessions, whose
+// MCP tools no lane agent has (agents/ lists only the tools each step uses).
+export const SKILL_MCP = `Project skills may name MCP tools, and you have none: do a step that names one (\`mcp__<server>__<tool>\`) with the matching CLI instead, \`gh api\` (REST) for GitHub.`
 export const commitTrailer = (c: RunConfig, model: any, L: any) => fill(c, ((c.P.commitTrailers || {})[model || ''] || c.P.commitTrailer || ''), L)
 export const issuesText = (L: any) => ([] as any[]).concat((L.issues || []).map((i: any) => '#' + i), (L.tasks || []).length ? [`${L.tasks.length} task(s)`] : []).join(', ')
 export const tasksBlock = (L: any) => (L.tasks || []).length ? `\nTASKS (this lane's work items; each is part of the PR):\n${L.tasks.map((t: any, i: any) => `${i + 1}. ${t}`).join('\n')}\n` : ''
