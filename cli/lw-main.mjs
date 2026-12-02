@@ -1580,18 +1580,20 @@ import { join as join9 } from "node:path";
 // src/shared/models.ts
 var LANE_MODEL_FIELDS = ["implModel", "implEffort", "reviewModel", "reviewEffort"];
 var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+var ESCALATE_FROM = ["failed", "stalled"];
 function whenMatches(when, lane2) {
   return Object.entries(when || {}).every(([k, re]) => {
     const v = lane2[k];
     return v !== void 0 && [].concat(v).some((x) => new RegExp(String(re)).test(String(x)));
   });
 }
-function resolveLaneModels(lane2, rules, models) {
+function resolveLaneModels(lane2, rules, models, retriedFrom) {
   const rule = (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane2)) || {};
   const M = models || {};
   const pick = (k, dflt) => lane2[k] || rule[k] || dflt || null;
+  const escalated = rule.escalate === true && !lane2.implModel && ESCALATE_FROM.includes(retriedFrom || "");
   return {
-    implModel: pick("implModel", M.impl),
+    implModel: escalated ? null : pick("implModel", M.impl),
     implEffort: pick("implEffort", null),
     reviewModel: pick("reviewModel", M.review),
     reviewEffort: pick("reviewEffort", null)
@@ -1915,8 +1917,7 @@ async function recordDone(a, ctx, budget) {
   }
 }
 function claimAnswer(s, prev, retried, extra) {
-  const shown = retried && pyTruthy(prev) ? { ...prev, status: "active" } : prev;
-  return { lane: s, prev, prev_line: pyTruthy(shown) ? statusLine(s, shown) : "", retried, skipped: [], ...extra };
+  return { lane: s, prev, prev_line: pyTruthy(prev) ? statusLine(s, prev) : "", retried, skipped: [], ...extra };
 }
 async function claimOnce(a, ctx, plan, retry, holding, budget) {
   const lanes = planLanes(plan).map(asObj);
@@ -1956,7 +1957,8 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
   };
   for (const s of running) {
     if (pyEq(claim(s).worker, a.worker) && !holding.has(s)) {
-      return claimAnswer(s, { ...state(s) }, pyTruthy(claim(s).retried), { reclaimed: true });
+      const from = claim(s).retried_from;
+      return claimAnswer(s, { ...state(s), ...pyTruthy(from) ? { status: from } : {} }, pyTruthy(claim(s).retried), { reclaimed: true });
     }
   }
   const draining = () => exists(join9(runDir(ctx, a.run), "DRAIN"));
@@ -1996,7 +1998,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
     }
     const prev = { ...state(s) };
     await updateState(ctx, a.run, s, {
-      claim: { worker: a.worker, epoch: a.epoch, ts: nowRounded(), retried },
+      claim: { worker: a.worker, epoch: a.epoch, ts: nowRounded(), retried, ...retried && st ? { retried_from: st } : {} },
       ...retried || recovered ? { status: "active" } : {}
     }, budget);
     return claimAnswer(s, prev, retried, { skipped });
@@ -3080,7 +3082,7 @@ function laneModelsErrors(rules) {
       return;
     }
     for (const k of Object.keys(r)) {
-      if (k !== "when" && !pyIn(k, LANE_MODEL_FIELDS)) errs.push(`${at}: unknown field ${pyRepr(k)}`);
+      if (k !== "when" && k !== "escalate" && !pyIn(k, LANE_MODEL_FIELDS)) errs.push(`${at}: unknown field ${pyRepr(k)}`);
     }
     if (r.when !== void 0 && r.when !== null) {
       if (!isObj3(r.when)) errs.push(`${at}: when maps lane fields (labels, slug, milestone, ...) to regular expressions`);
@@ -3102,7 +3104,8 @@ function laneModelsErrors(rules) {
     for (const k of ["implEffort", "reviewEffort"]) {
       if (Object.hasOwn(r, k) && !pyIn(r[k], EFFORTS)) errs.push(`${at}: ${k} must be ${EFFORTS.slice(0, -1).join(", ")} or ${EFFORTS[EFFORTS.length - 1]}`);
     }
-    if (!LANE_MODEL_FIELDS.some((k) => Object.hasOwn(r, k))) errs.push(`${at}: sets none of ${LANE_MODEL_FIELDS.join(", ")}`);
+    if (Object.hasOwn(r, "escalate") && typeof r.escalate !== "boolean") errs.push(`${at}: escalate must be true or false`);
+    if (!LANE_MODEL_FIELDS.some((k) => Object.hasOwn(r, k)) && r.escalate !== true) errs.push(`${at}: sets none of ${LANE_MODEL_FIELDS.join(", ")}`);
   });
   return errs;
 }
