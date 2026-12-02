@@ -45,7 +45,9 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
 
 Per lane: one implementation agent and one review agent (session model unless the profile or the
 lane names another), plus cheap merge, watcher, barrier and deliver agents and any helpers. Tell
-the user this cost if they have not seen it.
+the user this cost if they have not seen it. Every agent runs as a slim `lw-<role>` agent type with
+only the tools its step uses (Bash for a watcher, Bash and Read for a merger), a small model for the
+mechanical steps and a turn cap: no workflow agent gets the session's full tool set.
 
 ## Step 0: the profile
 
@@ -61,6 +63,14 @@ It prints the resolved profile (prompt fragments inlined, paths absolute, `state
 and writes it to `<state>/profile.json`. Keep the printed JSON: it is the `profile` argument of
 every Workflow below. Every `lw` command below is `python3 <plugin>/cli/lw.py --state <state> ...`
 (written `lw` here).
+
+Check the agent types before the first launch: your agent list must show `lanewright:lw-coord`,
+`lw-impl`, `lw-review`, `lw-merge`, `lw-deliver`, `lw-brief`, `lw-scout` and `lw-runner` (plugin
+installed), or the same without the `lanewright:` prefix. If they are missing, run
+`lw agents --install` (copies them into `<project>/.claude/agents`) and ask the user to start a new
+session, since agent types load at session start. A run with a missing type stops at its first
+agent instead of running that role with every tool. Helpers the profile names by `agentType` must
+be listed too, and should declare a `tools` list.
 
 ## Step 1: the plan
 

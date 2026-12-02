@@ -38,25 +38,36 @@ const RUNDIR = STATE + '/' + RUN
 // Models per role. Nothing is hard-coded: a role the profile (or args.models) does not name runs on
 // the session model. impl/review: a lane's implModel/reviewModel overrides them for that lane.
 const M = Object.assign({ merge: null, coord: null, deliver: null, scout: null, runner: null, brief: null, impl: null, review: null }, P.models || {}, A.models || {})
-// Slim agent types: each role runs as a type that lists only the tools it uses, so no agent pays for
-// the session's MCP tools, skill listing or deferred-tool list. The plugin ships them as lw-<role>;
-// installed as a plugin they are namespaced. A candidate missing from the session's registry is
-// dropped once, and a role with no candidate left runs on the default workflow subagent.
+// Slim agent types: each role runs as a type that lists only the tools it uses (and, for the
+// mechanical roles, a cheap model and a turn cap), so no agent pays for the session's MCP tools,
+// skill listing or deferred-tool list. The plugin ships them as lw-<role>; installed as a plugin they
+// are namespaced, copied into a project (lw agents --install) they are not. A candidate missing from
+// the session's registry is dropped once. A role with no candidate left stops the workflow: it never
+// falls back to the default subagent, which carries every tool, unless the profile opts in for that
+// role with agentTypes.<role> = [].
 const ROLES = ['coord', 'deliver', 'merge', 'impl', 'review', 'runner', 'scout', 'brief']
 const AT = Object.fromEntries(ROLES.map(r => [r, ['lanewright:lw-' + r, 'lw-' + r]]))
-for (const [r, t] of Object.entries(Object.assign({}, P.agentTypes || {}, A.agentTypes || {}))) AT[r] = t ? [].concat(t) : []
+const DEFAULT_OK = new Set()
+for (const [r, t] of Object.entries(Object.assign({}, P.agentTypes || {}, A.agentTypes || {}))) {
+  AT[r] = t ? [].concat(t) : []
+  if (!AT[r].length) DEFAULT_OK.add(r)
+}
+const MISSING_TYPES = role => `no agent type for the ${role} role is installed in this session (tried ${['lanewright:lw-' + role, 'lw-' + role].join(', ')}). Install the lanewright plugin, or copy its agents into the project with lw agents --install, then relaunch. To run ${role} agents on the default subagent with every tool anyway, set agentTypes.${role} to [] in the profile.`
+// A null model or effort means "not set": the agent type's own default applies.
+const clean = opts => Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== null && v !== undefined))
 async function agentAs(role, prompt, opts) {
   while ((AT[role] || []).length) {
     const type = AT[role][0]
     try {
-      return await agent(prompt, Object.assign({}, opts, { agentType: type }))
+      return await agent(prompt, clean(Object.assign({}, opts, { agentType: type })))
     } catch (e) {
       if (!/agent type .* not found/i.test(String(e))) throw e
       log(`agent type ${type} is not in this session's registry; ${role} agents try the next candidate`)
       AT[role] = AT[role].filter(t => t !== type)
     }
   }
-  return agent(prompt, opts)
+  if (!DEFAULT_OK.has(role)) throw new Error(MISSING_TYPES(role))
+  return agent(prompt, clean(opts))
 }
 const SLOTS = A.slots || 2
 const LANES = A.lanesPerTrack || Math.max(1, Math.floor(SLOTS / 2))
@@ -931,18 +942,20 @@ async function helperMain() {
     const h = HELPERS_DEF[ev.type]
     if (!h) return Promise.resolve(`ERROR: unknown helper type ${ev.type}. Use ${HELPER_NAMES.join(', ')}.`)
     const opts = { label: `${ev.type}:${ev.from}`, phase: 'Helpers' }
-    const model = h.model || (h.role ? M[h.role] : null)
+    const model = h.model || (h.agentType ? null : M[h.role || 'scout'])
     if (model) opts.model = model
     if (h.effort) opts.effort = h.effort
     if (h.agentType) {
+      // A project helper type that is missing never falls back to the default subagent (every tool):
+      // the lane gets an error answer and does the lookup itself.
       return agent(helperPrompt(ev), Object.assign({}, opts, { agentType: h.agentType })).catch(e => {
         if (!/agent type .* not found/i.test(String(e))) throw e
-        log(`helper agent type ${h.agentType} is not in this session's registry; ${ev.type} runs on the default subagent`)
-        return agent(helperPrompt(ev), opts)
+        log(`helper agent type ${h.agentType} is not in this session's registry; ${ev.type} requests get an error answer`)
+        return `ERROR: the ${ev.type} helper's agent type ${h.agentType} is not installed in this session. Do this lookup inline.`
       })
     }
-    if (h.role && AT[h.role]) return agentAs(h.role, helperPrompt(ev), opts)
-    return agent(helperPrompt(ev), opts)
+    // No agentType: the helper runs as a slim plugin role, read-only lw-scout unless it names one.
+    return agentAs(h.role || 'scout', helperPrompt(ev), opts)
   }
   log(`helper broker: serving ${HELPER_NAMES.join(', ') || 'no'} helpers for tracks ${TRACKS.join(',')}`)
   await serve('helper', 'Helpers', async events => {

@@ -154,6 +154,7 @@ function world(cap, scen) {
     return 'answer for ' + label
   }
   const models = []
+  const nullOpts = [] // labels of calls that passed an option as null (e.g. a model the profile left unset)
   const takes = []
   // A stand-in for lw claim over the world's lane state: deps merged, no hot conflict with a
   // running lane, dead deps skip, nothing left -> done.
@@ -188,6 +189,7 @@ function world(cap, scen) {
   }
   async function agent(prompt, opts = {}) {
     models.push([opts.label || '', opts.model || null, opts.effort || null])
+    if (Object.entries(opts).some(([, v]) => v === null || v === undefined)) nullOpts.push(opts.label || '')
     if (opts.agentType && ((scen.$missingTypes && /^(lanewright:)?lw-/.test(opts.agentType)) || (scen.$missing || []).includes(opts.agentType))) {
       refused.push(opts.agentType)
       throw new Error(`agent({agentType}): agent type '${opts.agentType}' not found. Available agents: claude`)
@@ -202,7 +204,7 @@ function world(cap, scen) {
     }
   }
   const parallel = thunks => Promise.all(thunks.map(t => t().catch(() => null)))
-  return { agent, parallel, labels, types, refused, state, rev, models, takes, peak: () => peak, preload: (slug, b, kind) => post(slug, b, kind, {}) }
+  return { agent, parallel, labels, types, refused, state, rev, models, nullOpts, takes, peak: () => peak, preload: (slug, b, kind) => post(slug, b, kind, {}) }
 }
 
 const PROFILE = {
@@ -342,7 +344,8 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
 }
 
 // 8. Slim agent types: each role runs as its plugin type (lanewright:lw-*); a type missing from the
-//    session's registry is refused once per candidate, then that role runs on the default subagent.
+//    session's registry is refused once per candidate, and then the workflow stops: it never runs a
+//    role on the default subagent (every tool) unless the profile opts in with agentTypes.<role> = [].
 {
   const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('a', 'A')] }] }
   const { res, w } = await run({ run: 'sim', track: 'A', plan: one }, { a: { reviewRounds: 1 } })
@@ -354,14 +357,20 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   const m = await run({ run: 'sim', role: 'merger', plan }, { $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] })
   assert.deepEqual(m.w.types.map(([l, ty]) => ty), ['lanewright:lw-coord', 'lanewright:lw-merge', 'lanewright:lw-coord', 'lanewright:lw-coord'])
 
-  const miss = await run({ run: 'sim', role: 'helper', plan: { tracks: ['A'], waves: [] } }, {
+  await assert.rejects(run({ run: 'sim', role: 'helper', plan: { tracks: ['A'], waves: [] } }, {
+    $missingTypes: true, $take: [[{ id: 'x1', type: 'runner', from: 'a/impl' }]],
+  }), /no agent type for the coord role is installed.*lw agents --install/, 'a missing slim type stops the workflow')
+  const optin = { agentTypes: { coord: [], deliver: [], runner: [] }, helpers: { runner: { describe: 'z', role: 'runner' } } }
+  const miss = await run({ run: 'sim', role: 'helper', plan: { tracks: ['A'], waves: [] }, profile: optin }, {
     $missingTypes: true,
     $take: [[{ id: 'x1', type: 'runner', from: 'a/impl' }], [{ id: 'x2', type: 'runner', from: 'a/impl' }]],
   })
   assert.equal(miss.res.served.length, 2)
-  assert.deepEqual([...new Set(miss.w.refused)].sort(), ['lanewright:lw-coord', 'lanewright:lw-deliver', 'lanewright:lw-runner', 'lw-coord', 'lw-deliver', 'lw-runner'])
-  assert.equal(miss.w.refused.filter(x => x === 'lw-coord').length, 1, 'a missing type is asked for once per candidate')
-  assert.ok(miss.w.types.every(([, ty]) => ty === null), 'every call reran on the default subagent')
+  assert.deepEqual(miss.w.refused, [], 'an opted-in role does not even ask for its slim type')
+  assert.ok(miss.w.types.every(([, ty]) => ty === null), 'opted-in roles run on the default subagent')
+  const bare = await run({ run: 'sim', role: 'merger', plan, profile: { models: {} } }, { $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] })
+  assert.ok(bare.w.labels.length > 2)
+  assert.deepEqual(bare.w.nullOpts, [], 'a model the profile leaves unset is not passed as null: the agent type\'s own model applies')
 }
 
 // 9. STOP mid-wave: the lane that sees it stops, the track starts no further lane, and the
@@ -515,7 +524,7 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   const t = Object.fromEntries(w.types.map(([l, ty]) => [l, ty]))
   assert.equal(t['java-lookup:a/impl'], 'java-lookup')
   assert.equal(t['runner:a/impl'], 'lanewright:lw-runner')
-  assert.equal(t['researcher:a/impl'], null)
+  assert.equal(t['researcher:a/impl'], 'lanewright:lw-scout', 'a helper with no type or role runs read-only, never on the default subagent')
   assert.equal(w.models.find(([l]) => l === 'java-lookup:a/impl')[1], 'cheap')
 }
 
@@ -709,14 +718,16 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.equal(stall.res[0].status, 'stalled', 'maxImplMin still bounds it')
 }
 
-// 26. A helper whose agent type is missing runs on the default subagent; every request is answered.
+// 26. A helper whose agent type is missing never runs on the default subagent: the lane gets an
+//     error answer and does the lookup itself.
 {
   const profile = { helpers: { lookup: { describe: 'x', agentType: 'java-lookup' } } }
   const scen = { $missing: ['java-lookup'], $take: [[{ id: 'h1', type: 'lookup', from: 'a/impl' }]] }
   const { res, w } = await run({ run: 'sim', role: 'helper', plan: { tracks: ['A'], waves: [] }, profile }, scen)
   assert.equal(res.served.length, 1)
   assert.ok(w.refused.includes('java-lookup'))
-  assert.ok(scen.$delivered.some(d => d.includes('answer for lookup:a/impl')), 'answered by the default subagent')
+  assert.ok(!w.types.some(([l, ty]) => l === 'lookup:a/impl' && ty === null), 'no default-subagent rerun')
+  assert.ok(scen.$delivered.some(d => d.includes('ERROR: the lookup helper') && d.includes('not installed')), 'the lane is told')
 }
 
 // 27. Lane placeholders are filled in every profile text, and every {slug} of a branch template.

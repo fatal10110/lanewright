@@ -1785,6 +1785,11 @@ def cmd_claim(a):
 
 # ---- profile -------------------------------------------------------------
 
+# The engine's roles, each run as a slim lw-<role> agent type, and the ones a helper may run as.
+AGENT_ROLES = ("coord", "deliver", "merge", "impl", "review", "runner", "scout", "brief")
+HELPER_ROLES = ("scout", "runner")
+
+
 def resolve_profile(file):
     """Read a project's profile, inline its @file references and fill in the defaults.
 
@@ -1848,6 +1853,13 @@ def resolve_profile(file):
             errs.append(f"bad helper name {name!r}")
         if not isinstance(h, dict) or not isinstance(h.get("describe"), str):
             errs.append(f"helper {name}: needs a describe line")
+        elif h.get("role") is not None and h.get("role") not in HELPER_ROLES:
+            errs.append(f"helper {name}: role must be one of {', '.join(HELPER_ROLES)} (or name a project agentType)")
+    at = prof.get("agentTypes") or {}
+    if not isinstance(at, dict) or any(r not in AGENT_ROLES or not (t is None or isinstance(t, str) or
+                                                                    (isinstance(t, list) and all(isinstance(x, str) for x in t)))
+                                       for r, t in at.items()):
+        errs.append(f"agentTypes maps a role ({', '.join(AGENT_ROLES)}) to a type name, a list of them, or [] (the default subagent, every tool)")
     prof.setdefault("integrate", "squash")
     if prof["integrate"] not in INTEGRATE_MODES:
         errs.append(f"integrate must be one of {', '.join(INTEGRATE_MODES)}")
@@ -1873,6 +1885,36 @@ def resolve_profile(file):
     prof["cli"] = str(Path(__file__).resolve())
     prof["profileFile"] = str(f)
     return prof, errs
+
+
+PLUGIN_AGENTS = Path(__file__).resolve().parents[1] / "agents"
+
+
+def agent_front(text):
+    """The frontmatter fields of an agent definition (name, tools, model, maxTurns)."""
+    m = re.match(r"---\n(.*?)\n---", text, re.S)
+    return dict(l.split(": ", 1) for l in (m.group(1).splitlines() if m else []) if ": " in l)
+
+
+def cmd_agents(a):
+    """List the slim agent types lanewright ships, or copy them into a project's .claude/agents
+    (--install), for sessions that run the engine without the plugin installed."""
+    shipped = sorted(PLUGIN_AGENTS.glob("lw-*.md"))
+    rows = [{k: f.get(k) for k in ("name", "tools", "model", "maxTurns")} for f in (agent_front(p.read_text()) for p in shipped)]
+    if not a.install:
+        out({"agents": rows, "dir": str(PLUGIN_AGENTS)})
+        return
+    root = Path(a.dir) if a.dir else (Config.need_repo() / ".claude" / "agents")
+    root.mkdir(parents=True, exist_ok=True)
+    done = {"installed": [], "unchanged": []}
+    for p in shipped:
+        dst = root / p.name
+        if dst.exists() and dst.read_text() == p.read_text():
+            done["unchanged"].append(p.stem)
+            continue
+        write_atomic(dst, p.read_text())
+        done["installed"].append(p.stem)
+    out(dict(done, dir=str(root), note="start a new session (or reload agents) so it lists them"))
 
 
 def cmd_profile(a):
@@ -2052,6 +2094,10 @@ def main(argv=None):
     s.add_argument("--worker", required=True)
     s.add_argument("--epoch", default="1")
 
+    s = add("agents", cmd_agents, run=False)
+    s.add_argument("--install", action="store_true", help="copy the agent types into the project (default <root>/.claude/agents)")
+    s.add_argument("--dir", help="install into this directory instead")
+
     s = add("profile", cmd_profile, run=False)
     s.add_argument("--file", default=".lanewright/profile.json", help="the project's profile (default .lanewright/profile.json)")
     s.add_argument("--write", action="store_true", help="also write the resolved profile to <state>/profile.json")
@@ -2060,7 +2106,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.state:
         Config.load(a.state)
-    elif a.fn not in (cmd_profile, cmd_validate, cmd_pause, cmd_graph):
+    elif a.fn not in (cmd_profile, cmd_validate, cmd_pause, cmd_graph) and not (a.fn is cmd_agents and (not a.install or a.dir)):
         raise SystemExit("--state (or LW_STATE) is required: the state dir that `lw profile --write` printed")
     global _STOP_RUN
     _STOP_RUN = getattr(a, "run", None)

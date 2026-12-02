@@ -506,6 +506,36 @@ class LwTest(unittest.TestCase):
         self.assertTrue(self.run_cli("worktree", "--run", "r", "--lane", "a")["setup"]["ok"])
         self.assertEqual((Path(prof["worktrees"]) / "runs").read_text(), "run\n", "waited for, not started twice")
 
+    def test_agents_lists_slim_types_and_installs_them(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "agents"], capture_output=True, text=True, env={k: v for k, v in self.env.items() if k != "LW_STATE"})
+        rows = {x["name"]: x for x in json.loads(r.stdout)["agents"]}
+        self.assertEqual(set(rows), {"lw-" + x for x in ("brief", "coord", "deliver", "impl", "merge", "review", "runner", "scout")})
+        self.assertEqual(rows["lw-coord"]["tools"], "Bash", "a coordination step gets Bash only")
+        for name in ("lw-coord", "lw-deliver", "lw-merge", "lw-runner", "lw-scout", "lw-brief"):
+            self.assertNotIn(rows[name]["model"], (None, "inherit"), name + " runs on a cheap model by default")
+            self.assertTrue(rows[name]["maxTurns"], name + " has a turn cap")
+        for name in ("lw-impl", "lw-review"):
+            self.assertEqual(rows[name]["model"], "inherit")
+        for x in rows.values():
+            self.assertNotIn("Agent", x["tools"].split(", "), "no agent spawns agents")
+            self.assertFalse(any(t.startswith("mcp__") for t in x["tools"].split(", ")), "no MCP tools")
+        dest = Path(self.tmp.name) / "agents"
+        got = self.run_cli("agents", "--install", "--dir", str(dest))
+        self.assertEqual(len(got["installed"]), 8)
+        self.assertEqual((dest / "lw-coord.md").read_text(), (SCRIPT.parents[1] / "agents" / "lw-coord.md").read_text())
+        self.assertEqual(len(self.run_cli("agents", "--install", "--dir", str(dest))["unchanged"]), 8)
+
+    def test_profile_checks_helper_roles_and_agent_types(self):
+        proj = self.make_project()
+        (proj / ".lanewright" / "profile.json").write_text(json.dumps({
+            "repo": "acme/widgets", "helpers": {"x": {"describe": "d", "role": "impl"}}, "agentTypes": {"coord": 5, "nope": "t"}}))
+        errs = self.run_cli("profile", cwd=proj, check=False)["errors"]
+        self.assertTrue(any(e.startswith("helper x: role must be one of scout, runner") for e in errs), errs)
+        self.assertTrue(any(e.startswith("agentTypes maps a role") for e in errs), errs)
+        (proj / ".lanewright" / "profile.json").write_text(json.dumps({
+            "repo": "acme/widgets", "helpers": {"x": {"describe": "d", "role": "runner"}}, "agentTypes": {"coord": [], "impl": "my-impl"}}))
+        self.assertNotIn("errors", self.run_cli("profile", cwd=proj))
+
     def test_profile_refuses_a_bad_setup_wait(self):
         proj = self.make_project()
         for bad in ("8m", 600, 0, True):
