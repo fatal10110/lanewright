@@ -1,0 +1,131 @@
+======== prompt ========
+Deliver a helper answer. Use the Write tool to create /repo-worktrees/.lanewright/sim/answers/h1.md.tmp with exactly the text between the markers (not the markers), then run (Bash) mv /repo-worktrees/.lanewright/sim/answers/h1.md.tmp /repo-worktrees/.lanewright/sim/answers/h1.md . Do nothing else. Return written: true only if the mv succeeded.
+<<<ANSWER
+answer for lookup:a/impl
+ANSWER>>>
+======== prompt ========
+Deliver a helper answer. Use the Write tool to create /repo-worktrees/.lanewright/sim/answers/h1.md.tmp with exactly the text between the markers (not the markers), then run (Bash) mv /repo-worktrees/.lanewright/sim/answers/h1.md.tmp /repo-worktrees/.lanewright/sim/answers/h1.md . Do nothing else. Return written: true only if the mv succeeded.
+<<<ANSWER
+answer for res:a/impl
+ANSWER>>>
+======== prompt ========
+Deliver a helper answer. Use the Write tool to create /repo-worktrees/.lanewright/sim/answers/h2.md.tmp with exactly the text between the markers (not the markers), then run (Bash) mv /repo-worktrees/.lanewright/sim/answers/h2.md.tmp /repo-worktrees/.lanewright/sim/answers/h2.md . Do nothing else. Return written: true only if the mv succeeded.
+<<<ANSWER
+DENIED: the res limit (1 per lane) is used up for a. Ask a cheaper helper for single facts or research inline.
+ANSWER>>>
+======== prompt ========
+Deliver a helper answer. Use the Write tool to create /repo-worktrees/.lanewright/sim/answers/h2.md.tmp with exactly the text between the markers (not the markers), then run (Bash) mv /repo-worktrees/.lanewright/sim/answers/h2.md.tmp /repo-worktrees/.lanewright/sim/answers/h2.md . Do nothing else. Return written: true only if the mv succeeded.
+<<<ANSWER
+answer for lookup:a/impl
+ANSWER>>>
+======== prompt ========
+Deliver a helper answer. Use the Write tool to create /repo-worktrees/.lanewright/sim/answers/m1.md.tmp with exactly the text between the markers (not the markers), then run (Bash) mv /repo-worktrees/.lanewright/sim/answers/m1.md.tmp /repo-worktrees/.lanewright/sim/answers/m1.md . Do nothing else. Return written: true only if the mv succeeded.
+<<<ANSWER
+{"status":"retry","notes":"merge agent failed"}
+ANSWER>>>
+======== prompt ========
+Helper request h1 from a/impl. Read the request file /repo-worktrees/.lanewright/sim/requests/taken/h1.json with the Read tool; its "question" field is your task and its "worktree" field is the requester's worktree. You are the lookup helper: one exact fact. Work read-only: never edit, commit or push.
+Your final message is delivered verbatim to the requester: lead with the answer, cite file:line evidence, say what is confirmed versus inferred.
+======== prompt ========
+Helper request h1 from a/impl. Read the request file /repo-worktrees/.lanewright/sim/requests/taken/h1.json with the Read tool; its "question" field is your task and its "worktree" field is the requester's worktree. You are the res helper: r Work read-only: never edit, commit or push.
+Your final message is delivered verbatim to the requester: lead with the answer, cite file:line evidence, say what is confirmed versus inferred.
+======== prompt ========
+Helper request h2 from a/impl. Read the request file /repo-worktrees/.lanewright/sim/requests/taken/h2.json with the Read tool; its "question" field is your task and its "worktree" field is the requester's worktree. You are the lookup helper: one exact fact. Work read-only: never edit, commit or push.
+Your final message is delivered verbatim to the requester: lead with the answer, cite file:line evidence, say what is confirmed versus inferred.
+======== prompt ========
+Reply with the single word OK. Use no tool.
+======== prompt ========
+Run only this Bash command (timeout 600000), copied exactly, and return lines [] and stop true if it printed "stop": true: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright stop --run sim
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly, exactly once:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker helper --epoch 1 --tracks A --ack h1 --wait 5
+Return the events (id, type, from only), timeout and stop fields it printed. Never return a field the command did not print.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly, exactly once:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker helper --epoch 1 --tracks A --ack h2 --requeue-ids h2 --wait 5
+Return the events (id, type, from only), timeout and stop fields it printed. Never return a field the command did not print.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly, exactly once:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker helper --epoch 1 --tracks A --ack h2 --wait 5
+Return the events (id, type, from only), timeout and stop fields it printed. Never return a field the command did not print.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly, exactly once:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker merge --epoch 1 --tracks A --ack - --wait 5
+Return the events (id, type, from only), timeout and stop fields it printed. Never return a field the command did not print.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly, exactly once:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker merge --epoch 1 --tracks A --ack m1 --wait 5
+Return the events (id, type, from only), timeout and stop fields it printed. Never return a field the command did not print.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker helper --epoch 1 --tracks A --ack h1 --requeue-ids h1 --wait 570
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
+Return the events (id, type, from only), timeout and stop fields of the last run.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker helper --epoch 1 --tracks A --ack h1 --wait 570
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
+Return the events (id, type, from only), timeout and stop fields of the last run.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker helper --epoch 1 --tracks A --ack h1,h2 --wait 570
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
+Return the events (id, type, from only), timeout and stop fields of the last run.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker helper --epoch 1 --tracks A --ack h2 --wait 570
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
+Return the events (id, type, from only), timeout and stop fields of the last run.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker helper --epoch 1 --tracks A --wait 570
+On the FIRST run only, append " --requeue" to it.
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
+Return the events (id, type, from only), timeout and stop fields of the last run.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker merge --epoch 1 --tracks A --ack - --wait 570
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
+Return the events (id, type, from only), timeout and stop fields of the last run.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker merge --epoch 1 --tracks A --ack m1 --requeue-ids m1 --wait 570
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
+Return the events (id, type, from only), timeout and stop fields of the last run.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker merge --epoch 1 --tracks A --ack m1 --wait 570
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
+Return the events (id, type, from only), timeout and stop fields of the last run.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker merge --epoch 1 --tracks A --wait 570
+On the FIRST run only, append " --requeue" to it.
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
+Return the events (id, type, from only), timeout and stop fields of the last run.
+======== prompt ========
+You are the CI and merge agent for lane "a" (branch wf/a, #1) in acme/widgets. Read the request file /repo-worktrees/.lanewright/sim/requests/taken/m1.json with the Read tool: its "question" field is a JSON object {"pr": <number>, "head": "<sha the reviewer or the owner approved>"}. The lane passed review with no action required, and the user explicitly authorized merging lanes that passed this review loop by starting the run. Be mechanical: you never edit code, never resolve conflicts and never run tests yourself (the gates run the checks).
+Every Bash call to node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright uses timeout 600000; every gh call uses timeout 300000 and up to two retries on HTTP 401 or a network error. You answer exactly once, at the end, with:
+  node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright answer --run sim --id m1 --text '<json object>'
+where the object is {"status":"merged|conflict|ci_failed|threads_open|awaiting_owner|head_moved|merge_blocked|retry","merge_sha":"","file":"","head":"","notes":""} (no single quotes inside).
+PR state comes from a compact command (use it instead of polling gh pr view):
+  node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright pr-state --pr <n>   -> {state, merged, merge_sha, draft, head, mergeable_state, behind_by}
+1. Head check (the requested head is always the one in the request file): node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright pr-state --pr <n>. If the PR is already MERGED (an earlier merge agent merged it, then stopped before answering), do step 5's checks and answer merged with its merge SHA. If the PR head is the requested head, continue. Otherwise run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright head-check --run sim --lane a --approved <requested head> --head <PR head> : "ok": true means the PR head is the requested head plus clean branch updates of the base (nothing anyone has to review), so continue with the PR head; "ok": false is a push the reviewer has not seen: answer head_moved with head = the PR head and notes = its reason.
+2. Update: only when pr-state shows behind_by > 0: gh api -X PUT repos/acme/widgets/pulls/<n>/update-branch -f expected_head_sha=<head>, then pr-state again until the head changes (at most 5 tries, node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright pause --secs 20 between them), then go back to step 1 for the new head, which must pass its check. A 422 whose message names a merge conflict: answer conflict with that message in notes. behind_by 0: continue.
+3. Gates (ci): node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright gate --run sim --lane a --pr <n> --head <head> --gates ci --broker merge --wait 570 ; while it prints state pending, run it again (at most 12 runs, about two hours; longer: answer retry). state error: run it once more, then answer retry. On state pass go on. Otherwise, by the failing gate's kind (field "kind"; its name is "gate", details in "result"):
+   - kind owner-approval (state awaiting_owner): the lane needs the owner's approval of this head and has none: answer awaiting_owner with the gate's notes.
+   - kind local: a local check failed. If its file (result.file) shows an infrastructure failure (the setup failed, a timeout, a missing tool) and you have not rerun it yet, run the gate command once more with --rerun added. Otherwise answer ci_failed with file = result.file and head = the head.
+   - kind threads: answer threads_open with notes = each open thread's where and url.
+   - kind ci: list the failing jobs and read their logs (gh run view <run-id> -R acme/widgets --log-failed | tail -n 200). It is a flake only if the failing test has an open flaky-test issue (gh api -X GET search/issues -f q='repo:acme/widgets is:issue is:open flaky <TestName>') or it fails the same way on the latest main CI run; then rerun the failed jobs once (gh run rerun <run-id> -R acme/widgets --failed), comment the test name on that issue (or file one), and run the gates again. Otherwise write /repo-worktrees/.lanewright/sim/lanes/a/ci/c<next number>.md (create the directory if needed) with the head sha, each failing check, the failing test names and about 40 log lines per failure, and answer ci_failed with file = that path and head = the sha. Checks that never start or fail for GitHub Actions infrastructure reasons (cancelled, queued > 30 min, runner errors) twice in a row: answer retry with notes "ci outage".
+4. Merge: never edit the PR title or body (its Closes/Part of lines are the implementation agent's decision). If the PR is a draft, mark it ready (gh pr ready <n> -R acme/widgets; where GraphQL is refused, gh api -X POST repos/acme/widgets/pulls/<n>/ccr/ready_for_review). gh api -X PUT repos/acme/widgets/pulls/<n>/merge -f merge_method=squash -f sha=<the head that passed the gates> . "Head branch was modified" or "not up to date": back to step 1, still with the requested head (at most 3 times). If the permission system denies the merge call itself (the tool call is refused, or the merge endpoint answers 403/405 for permissions or branch protection), do not try another route: answer merge_blocked.
+5. After the merge: the merge SHA from pr-state; git -C /repo push origin --delete wf/a (if the remote refuses, note it and go on); confirm every "Closes" issue is closed (gh api repos/acme/widgets/issues/<i> --jq .state; close any that did not auto-close, commenting the merge SHA); node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright state --run sim --lane a --set status=merged --set merge_sha=<sha> ; answer merged with merge_sha.
+Return: status, answered (true once the answer command printed "written": true), merge_sha, notes.

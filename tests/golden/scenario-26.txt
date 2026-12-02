@@ -1,0 +1,27 @@
+======== prompt ========
+Deliver a helper answer. Use the Write tool to create /repo-worktrees/.lanewright/sim/answers/h1.md.tmp with exactly the text between the markers (not the markers), then run (Bash) mv /repo-worktrees/.lanewright/sim/answers/h1.md.tmp /repo-worktrees/.lanewright/sim/answers/h1.md . Do nothing else. Return written: true only if the mv succeeded.
+<<<ANSWER
+ERROR: the lookup helper's agent type java-lookup is not installed in this session. Do this lookup inline.
+ANSWER>>>
+======== prompt ========
+Helper request h1 from a/impl. Read the request file /repo-worktrees/.lanewright/sim/requests/taken/h1.json with the Read tool; its "question" field is your task and its "worktree" field is the requester's worktree. You are the lookup helper: x Work read-only: never edit, commit or push.
+Your final message is delivered verbatim to the requester: lead with the answer, cite file:line evidence, say what is confirmed versus inferred.
+======== prompt ========
+Reply with the single word OK. Use no tool.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly, exactly once:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker helper --epoch 1 --tracks A --ack h1 --wait 5
+Return the events (id, type, from only), timeout and stop fields it printed. Never return a field the command did not print.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker helper --epoch 1 --tracks A --ack h1 --wait 570
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
+Return the events (id, type, from only), timeout and stop fields of the last run.
+======== prompt ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run sim --broker helper --epoch 1 --tracks A --wait 570
+On the FIRST run only, append " --requeue" to it.
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
+Return the events (id, type, from only), timeout and stop fields of the last run.

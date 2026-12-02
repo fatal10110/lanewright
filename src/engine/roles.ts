@@ -1,0 +1,131 @@
+// Roles: the track (waves) and the worker (dependency graph).
+import { CLAIM_SCHEMA, LINES_SCHEMA, agentAs } from './agents.ts'
+import { DONE_BEFORE, LANES, LANE_BY, M, PLAN, RETRY, SATISFIED, STOPPING, TRACK, WAIT_CALLS, setStopping } from './context.ts'
+import { lifecycle, parseLines } from './lifecycle.ts'
+import { barrierPrompt, claimPrompt, statusPrompt, workerFinishPrompt, workerStartPrompt } from './prompts/coord.ts'
+import { log, parallel, phase } from './runtime.ts'
+import { sem, withHot } from './sync.ts'
+
+export async function trackMain() {
+  phase('Coordinate')
+  const st0 = await agentAs('coord', statusPrompt(), { label: 'status', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  let STATE = parseLines(st0 && st0.lines)
+  const laneSem = sem(LANES)
+  const results = []
+  const waves = PLAN.waves || []
+  log(`track ${TRACK}: ${waves.length} waves, ${LANES} lane(s) at a time, ${Object.keys(STATE).length} lanes with saved state`)
+  for (let wi = 0; wi < waves.length; wi++) {
+    const mine = (waves[wi].lanes || []).filter((L: any) => L.track === TRACK).map((L: any) => Object.assign({ wave: waves[wi].name || String(wi + 1) }, L))
+    const settled: any = {}
+    for (const L of mine) { let res: any; settled[L.slug] = { p: new Promise(r => { res = r }), res: (s: any) => res(s) } }
+    const runOne = async (L: any) => {
+      const prev = STATE[L.slug]
+      // A merged lane is never retried: a resume that keeps the retry list must not rerun it.
+      const retrying = RETRY.includes(L.slug) && !(prev && prev.status === 'merged')
+      if (prev && DONE_BEFORE.includes(prev.status) && !retrying) return { slug: L.slug, status: prev.status, pr: prev.pr, resumed: true }
+      const same = (L.deps || []).filter((d: any) => settled[d])
+      const sameSt = await Promise.all(same.map((d: any) => settled[d].p))
+      const bad = (L.deps || []).filter((d: any) => {
+        const s = settled[d] ? sameSt[same.indexOf(d)] : (STATE[d] && STATE[d].status)
+        return !SATISFIED.includes(s)
+      })
+      if (bad.length) {
+        log(`${L.slug}: skipped, deps not merged: ${bad.join(', ')}`)
+        return { slug: L.slug, status: 'skipped', notes: 'deps not merged: ' + bad.join(', ') }
+      }
+      const retryPrev = prev && retrying ? Object.assign({}, prev, { status: 'active' }) : prev
+      const notStarted = { slug: L.slug, status: 'stopped', notes: 'run stopping: lane not started' }
+      if (STOPPING) return notStarted
+      return withHot(L.hot || [], () => laneSem(() => STOPPING ? notStarted : lifecycle(L, retryPrev, retrying)))
+    }
+    const rs = await parallel(mine.map((L: any) => async () => {
+      let r
+      try { r = await runOne(L) } catch (e) { r = { slug: L.slug, status: 'failed', notes: String(e) } }
+      if (r.status === 'stopped') setStopping(true)
+      settled[L.slug].res(r.status)
+      STATE[L.slug] = Object.assign({}, STATE[L.slug], { status: r.status, pr: r.pr })
+      return r
+    }))
+    results.push(...rs.filter(Boolean))
+    log(`track ${TRACK}: wave ${wi + 1} done (${rs.filter(r => r && r.status === 'merged').length}/${mine.length} merged); waiting for the other tracks`)
+    let b: any = null
+    for (let tries = 0; tries < 20; tries++) {
+      b = await agentAs('coord', barrierPrompt(wi, wi === waves.length - 1), { label: `barrier:w${wi + 1}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+      if (b && (b.passed || b.stop)) break
+    }
+    if (!b || b.stop || !b.passed) { log(`track ${TRACK}: stopping after wave ${wi + 1} (${b && b.stop ? 'STOP' : 'barrier did not pass'})`); break }
+    STATE = Object.assign(STATE, parseLines(b.lines))
+  }
+  return results.map((r: any) => ({ slug: r.slug, status: r.status, pr: r.pr, rounds: r.rounds, resumed: r.resumed, merge_sha: r.merge_sha, notes: r.notes, history: r.history,
+    summary: r.impl ? r.impl.summary : undefined, closes: r.impl ? r.impl.closes : undefined, followups: r.impl ? r.impl.followups_filed : undefined,
+    review: r.review ? r.review.summary : undefined }))
+}
+
+// ---------------------------------------------------------------------------
+// Worker role: one lane after another from the dependency graph, up to LANES at a time. lw claim
+// decides what is ready (deps merged, no hot or touches conflict with a running lane) across all
+// workers; the lane itself runs the same lifecycle as in a track.
+// ---------------------------------------------------------------------------
+export async function workerMain() {
+  phase('Coordinate')
+  await agentAs('coord', workerStartPrompt(), { label: 'release', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  const active = new Map()
+  const results: any = []
+  let done: any = [] // slug=status of lanes finished since the last claim
+  let finished = false
+  let gaveUp = false
+  let fails = 0
+  log(`worker ${TRACK}: claiming lanes, ${LANES} at a time`)
+  for (;;) {
+    if (!finished && !STOPPING && active.size < LANES) {
+      // Lanes that finish while this call runs land in `done` again; only what it carries is cleared.
+      const sent: any = done
+      done = []
+      const c = await agentAs('coord', claimPrompt(sent, active.size ? 1 : WAIT_CALLS, false, [...active.keys()]), { label: 'claim', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
+      const L0 = c && c.lane && LANE_BY[c.lane]
+      if (!c || !(L0 || c.stop || c.done || c.wait)) {
+        // No answer, or one this worker cannot use (an unknown lane): report the lanes again next
+        // time, and never loop on it. A lane the CLI claimed but the answer lost is offered again.
+        done = sent.concat(done)
+        if (++fails > 3) { finished = gaveUp = true; log(`worker ${TRACK}: the claim step failed repeatedly; finishing the lanes under way`) }
+      } else {
+        fails = 0
+        if ((c.skipped || []).length) log(`worker ${TRACK}: skipped (deps did not land): ${c.skipped.join(', ')}`)
+        const L = c.lane && LANE_BY[c.lane]
+        if (L) {
+          const prev = parseLines([c.prev_line || ''])[L.slug]
+          if (prev && c.retried) prev.status = 'active' // a retried lane resumes, whatever it ended with
+          const lane = Object.assign({ wave: '-' }, L)
+          active.set(L.slug, lifecycle(lane, prev, !!c.retried)
+            .catch(e => ({ slug: L.slug, status: 'failed', notes: String(e) }))
+            .then(r => {
+              active.delete(L.slug)
+              results.push(r)
+              done.push(`${r.slug}=${r.status}`)
+              if (r.status === 'stopped') setStopping(true)
+              return r
+            }))
+          continue
+        }
+        if (c.stop) setStopping(true)
+        if (c.stop || c.done) {
+          finished = true
+          if ((c.waiting_owner || []).length) log(`worker ${TRACK}: waiting for an owner-approved dep: ${c.waiting_owner.join(', ')}`)
+        } else if (c.wait) continue // claim again: lanes other workers finish free new ones (one call at a time)
+      }
+    }
+    if (!active.size) {
+      if (finished || STOPPING) break
+      continue
+    }
+    await Promise.race(active.values())
+  }
+  if (done.length) await agentAs('coord', claimPrompt(done, 1, true), { label: 'claim:record', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
+  // A claim whose answer was lost stays open under this worker: free it, or other workers wait on it
+  // (and its conflicts) forever.
+  if (gaveUp) await agentAs('coord', workerStartPrompt(), { label: 'release:end', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  await agentAs('coord', workerFinishPrompt(), { label: 'finish', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  return results.map((r: any) => ({ slug: r.slug, status: r.status, pr: r.pr, rounds: r.rounds, merge_sha: r.merge_sha, notes: r.notes, history: r.history,
+    summary: r.impl ? r.impl.summary : undefined, closes: r.impl ? r.impl.closes : undefined, followups: r.impl ? r.impl.followups_filed : undefined,
+    review: r.review ? r.review.summary : undefined }))
+}

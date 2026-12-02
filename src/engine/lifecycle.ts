@@ -1,0 +1,196 @@
+import { IMPL_SCHEMA, LINES_SCHEMA, REVIEWER_SCHEMA, WAIT_SCHEMA, agentAs } from './agents.ts'
+import { BRIEF, DONE_BEFORE, FINAL, M, MAX_CHECKPOINTS, MAX_IMPL_MIN, MAX_ROUNDS, RESTARTS, WAIT_CALLS, setStopping } from './context.ts'
+import { deliverFinalPrompt, retryDrainPrompt, watchPrompt } from './prompts/coord.ts'
+import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from './prompts/lane.ts'
+import { log } from './runtime.ts'
+
+export function parseLines(lines: any) {
+  const st: any = {}
+  for (const ln of (lines || [])) {
+    const [slug, status, stage, pr, round] = String(ln).split('|')
+    if (slug) st[slug] = { status: status || 'active', stage: stage || '', pr: pr ? Number(pr) : undefined, round: round ? Number(round) : 0 }
+  }
+  return st
+}
+export function parseData(s: any) {
+  if (s && typeof s === 'object') return s
+  try { return JSON.parse(s || '{}') } catch (e) { return {} }
+}
+
+// ---------------------------------------------------------------------------
+// Track role: one lane = one long-lived implementation agent + one long-lived review agent
+// ---------------------------------------------------------------------------
+export async function lifecycle(L: any, prev: any, retried: any) {
+  const slug = L.slug
+  const history: any = []
+  const resuming = prev && !DONE_BEFORE.includes(prev.status) && prev.stage ? prev : null
+  // A retried lane gets a fresh round budget on top of the rounds it already used.
+  const roundLimit = (retried && prev && prev.round ? prev.round : 0) + MAX_ROUNDS
+  const runs: any = { impl: 0, review: 0 }
+  const fails: any = { impl: 0, review: 0 } // early exits that are not checkpoints
+  let checkpoints = 0
+  let brief: any = null
+  // Set once the PR exists; agents started after it get a pointer to the brief, not the brief.
+  let pushed = !!(resuming && resuming.stage !== 'impl')
+  const live: any = { impl: null, review: null }
+  const done: any = { impl: null, review: null }
+  const seen: any = { impl: 0, review: 0 } // the run number whose exit the loop below has handled
+
+  const start = (role: any, resume: any) => {
+    const n = ++runs[role]
+    done[role] = null
+    const model = role === 'impl' ? (L.implModel || M.impl) : (L.reviewModel || M.review)
+    const opts: any = role === 'impl'
+      ? { label: `impl:${slug}${n > 1 ? '#' + n : ''}`, phase: 'Implement', schema: IMPL_SCHEMA }
+      : { label: `review:${slug}${n > 1 ? '#' + n : ''}`, phase: 'Review', schema: REVIEWER_SCHEMA }
+    if (model) opts.model = model
+    const effort = role === 'impl' ? L.implEffort : L.reviewEffort
+    if (effort) opts.effort = effort
+    const prompt = role === 'impl' ? implPrompt(L, resume, pushed ? null : brief, checkpoints < MAX_CHECKPOINTS) : reviewerPrompt(L, resume, roundLimit)
+    live[role] = agentAs(role, prompt, opts).catch(e => { log(`${slug}: ${role} agent failed: ${String(e).slice(0, 200)}`); return null }).then(r => {
+      if (r && r.pr_number) pushed = true
+      done[role] = r || { status: 'died', summary: `${role} agent died` }
+      return { role, n, r: done[role] }
+    })
+  }
+  const why = (role: any, r: any) => `The previous ${role === 'impl' ? 'implementation' : 'review'} agent of this lane exited early (${r.status}: ${(r.summary || '').slice(0, 300)}).`
+  const sendFinal = async (data: any) => {
+    await agentAs('coord', deliverFinalPrompt(L, data), { label: `final:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low' })
+  }
+
+  // A retried lane may still hold the final messages of its earlier run: drop them first.
+  if (retried) await agentAs('coord', retryDrainPrompt(L), { label: `drain:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  if (BRIEF && !resuming) {
+    const b = await agentAs('brief', briefPrompt(L), { label: `brief:${slug}`, phase: 'Implement', model: M.brief })
+    if (typeof b === 'string' && b.trim() === 'STOP') { setStopping(true); return { slug, status: 'stopped', history } }
+    if (typeof b === 'string' && b.trim()) brief = b.trim().slice(0, 24000)
+    else if (b && typeof b === 'object' && b.brief) brief = String(b.brief).slice(0, 24000)
+  }
+  start('impl', resuming ? implResume(L, 'A previous implementation agent for this lane stopped (run restart).') : null)
+  // A checkpoint hands the lane to a fresh implementation agent; anything else counts as an early exit.
+  const checkpointed = (r: any) => r.status === 'checkpoint' && checkpoints < MAX_CHECKPOINTS && ++checkpoints
+  const ckptWhy = 'The previous implementation agent of this lane checkpointed to keep its context small; you continue its work with an empty context.'
+
+  // Until the first push only the implementation agent runs; a cheap watcher holds the second slot.
+  let reviewing = pushed
+  let idleMin = 0
+  let watchFails = 0
+  let firstWatch = true
+  // An implementation agent's exit (a checkpoint above all) posts no mailbox message, so the watcher
+  // races it instead of being waited out; a watcher still in flight is reused on the next pass.
+  let watching: any = null
+  const settle = async (res: any) => { if (watching) await watching; return res }
+  while (!reviewing) {
+    if (!watching) watching = agentAs('coord', watchPrompt(L, firstWatch), { label: `watch:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: WAIT_SCHEMA }).catch(() => null).then(w => ({ w }))
+    const ev = await Promise.race([watching, live.impl.then(() => null)])
+    const w = ev && ev.w
+    if (ev) watching = null
+    if (w) firstWatch = false
+    if (w && w.stop) { setStopping(true); await live.impl; return { slug, status: 'stopped', history, impl: done.impl } }
+    const msgs = w ? (w.messages || []).map((m: any) => ({ kind: m.kind, data: parseData(m.data) })) : []
+    const term = msgs.find((m: any) => m.kind === 'no_change' || m.kind === 'blocked')
+    if (term) {
+      await live.impl
+      log(`${slug}: ${term.kind} — ${(term.data.summary || term.data.reason || '').slice(0, 160)}`)
+      return { slug, status: term.kind, history, impl: done.impl }
+    }
+    if (msgs.some((m: any) => m.kind === 'ready')) { reviewing = pushed = true; break }
+    if (done.impl) {
+      seen.impl = runs.impl
+      if (done.impl.status === 'stopped') setStopping(true)
+      if (['no_change', 'blocked', 'stopped'].includes(done.impl.status)) return settle({ slug, status: done.impl.status, history, impl: done.impl })
+      if (checkpointed(done.impl)) {
+        history.push(`impl#${runs.impl} checkpoint`)
+        start('impl', implResume(L, ckptWhy))
+        idleMin = 0
+        continue
+      }
+      if (++fails.impl > RESTARTS) {
+        // The last exit may follow a first push whose ready the watcher has not reported yet: then
+        // the review side still finishes the lane, as it does for an exit after the push.
+        const late = watching ? (await watching).w : null
+        watching = null
+        if (!(late && (late.messages || []).some((m: any) => m.kind === 'ready'))) return { slug, status: 'failed', notes: 'implementation agent exited too often', history, impl: done.impl }
+        history.push(`impl gave up after the first push: ${done.impl.status}`)
+        reviewing = pushed = true
+        break
+      }
+      history.push(`impl#${runs.impl} exited before the first push: ${done.impl.status}`)
+      log(`${slug}: implementation agent exited (${done.impl.status}); starting a replacement`)
+      start('impl', implResume(L, why('impl', done.impl)))
+      idleMin = 0
+      continue
+    }
+    if (!w) {
+      if (++watchFails > 3) {
+        await sendFinal({ reason: 'failed' })
+        await live.impl
+        return { slug, status: 'failed', notes: 'mailbox watcher failed repeatedly', history, impl: done.impl }
+      }
+      continue
+    }
+    watchFails = 0
+    idleMin += WAIT_CALLS * 9.5
+    if (idleMin > MAX_IMPL_MIN) {
+      await sendFinal({ reason: 'stalled' })
+      await live.impl
+      return { slug, status: 'stalled', history, impl: done.impl }
+    }
+  }
+
+  log(`${slug}: first push ready; review agent starting`)
+  start('review', resuming && resuming.stage !== 'impl' ? reviewerResume(L, 'A previous review agent for this lane stopped (run restart).') : null)
+
+  for (let guard = 0; guard < 50; guard++) {
+    // Handle an exit the loop has not seen yet before waiting on anything: an agent can finish
+    // while the other one is still being started, or both in the same tick.
+    const exitOf = (role: any) => (done[role] && seen[role] < runs[role]) ? { role, n: runs[role], r: done[role] } : null
+    let ev: any = exitOf('review') || exitOf('impl')
+    if (!ev) {
+      const pending = ['impl', 'review'].filter(role => !done[role]).map(role => live[role])
+      if (!pending.length) break
+      ev = await Promise.race(pending)
+    }
+    const { role, r } = ev
+    seen[role] = ev.n
+    if (role === 'review') {
+      if (FINAL.includes(r.status)) {
+        history.push(`review: ${r.status} — ${(r.summary || '').slice(0, 300)}`)
+        if (!done.impl) {
+          if (r.status !== 'stopped') await sendFinal({ reason: r.status, merge_sha: r.merge_sha || '' })
+          await live.impl
+        }
+        log(`${slug}: ${r.status}${r.pr_number ? ' (PR #' + r.pr_number + ')' : ''}${r.merge_sha ? ' ' + r.merge_sha : ''}`)
+        return { slug, status: r.status, pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r }
+      }
+      const implGone = done.impl && seen.impl === runs.impl && (FINAL.includes(done.impl.status) || fails.impl > RESTARTS)
+      if (++fails.review > RESTARTS || implGone) {
+        if (!done.impl) {
+          await sendFinal({ reason: 'failed' })
+          await live.impl
+        }
+        return { slug, status: 'failed', notes: 'review agent exited too often', history, impl: done.impl, review: r }
+      }
+      history.push(`review#${runs.review} exited: ${r.status}`)
+      log(`${slug}: review agent exited (${r.status}); starting a replacement`)
+      start('review', reviewerResume(L, why('review', r)))
+      continue
+    }
+    // The implementation agent returned.
+    if (FINAL.includes(r.status)) continue // it got its final message; the review agent returns next
+    if (checkpointed(r)) {
+      history.push(`impl#${runs.impl} checkpoint`)
+      start('impl', implResume(L, ckptWhy))
+      continue
+    }
+    if (++fails.impl > RESTARTS) {
+      history.push(`impl gave up: ${r.status}`)
+      if (!done.review) continue // the review agent ends the lane (stalled at worst)
+      return { slug, status: 'failed', notes: 'implementation agent exited too often', history, impl: r, review: done.review }
+    }
+    history.push(`impl#${runs.impl} exited: ${r.status}`)
+    log(`${slug}: implementation agent exited (${r.status}); starting a replacement`)
+    start('impl', implResume(L, why('impl', r)))
+  }
+  return { slug, status: (done.review && done.review.status) || 'failed', history, impl: done.impl, review: done.review }
+}
