@@ -27,7 +27,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `state` | `<worktrees>/.lanewright` | run state: `<state>/<run>/` per run, `<state>/profile.json` |
 | `base` | `main` | the branch lanes start from and merge into |
 | `branch` | `wf/{slug}` | a lane's branch; a lane's own `branch` wins |
-| `branchPattern` | none | a regex every lane branch must match (`lw validate`) |
+| `branchPattern` | none | a JavaScript regular expression every lane branch must match in full (`lw validate`). `lw profile` refuses Python-only syntax that JavaScript reads differently or not at all: `(?P<name>…)` (write `(?<name>…)`), `\A`, `\Z`, `\z`, inline flags such as `(?i)`, `(?#…)` and `{,n}` (write `{0,n}`) |
 | `requiredChecks` | `[]` | check-run names the `ci` gate needs present and green (a name matches itself or `name (…)`) |
 | `integrate` | `squash` | how a clean lane lands: `squash` (merge its PR), `pr-only` (leave the PR open, reviewed and gated), `local` (no remote: squash the lane branch into a local branch); a plan's `integrate` wins for its run |
 | `gates` | unset: `["ci"]`, or `[]` for a local run | what must pass on a lane's head before it lands (below); unset, each run gets its own mode's default |

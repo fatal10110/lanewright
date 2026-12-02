@@ -1,0 +1,140 @@
+// `lw profile`: read a project's profile, inline its @file references, fill in the defaults and
+// check it; `--write` stores the result as <state>/profile.json for every later command.
+import { mkdirSync, readFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join } from 'node:path'
+import { DEFAULT_BRANCH, GATE_KINDS, INTEGRATE_MODES, NAME_RE, REPO_RE, fullmatch, normalizeGates } from '../shared/names.ts'
+import type { GateSpec } from '../shared/names.ts'
+import type { Args } from './args.ts'
+import { branchPatternError } from './config.ts'
+import { CliError } from './errors.ts'
+import { exists, resolvePath, writeAtomic } from './fsx.ts'
+import { out } from './io.ts'
+import type { Ctx } from './io.ts'
+import { pyIn, pyJson, pyRepr, pyStr, pyStrip, pyTruthy } from './pycompat.ts'
+
+type Obj = Record<string, unknown>
+const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
+
+function readText(path: string): string {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch (e) {
+    throw new CliError(`cannot read ${path}: ${(e as Error).message}`)
+  }
+}
+
+/** str.strip("\n"). */
+const stripNewlines = (s: string) => s.replace(/^\n+|\n+$/g, '')
+
+/**
+ * The resolved profile and its errors. String values that start with "@" name a file relative to
+ * the profile's directory (prompt fragments live in .lanewright/prompts/). Relative paths resolve
+ * from the project directory: the parent of .lanewright/, else the profile's own directory.
+ */
+export function resolveProfile(file: string, cliPath: string, cwd: string = process.cwd()): [Obj, string[]] {
+  const f = resolvePath(file, cwd)
+  const dir = dirname(f)
+  const proj = basename(dir) === '.lanewright' ? dirname(dir) : dir
+  let raw: unknown
+  try {
+    raw = JSON.parse(readText(f))
+  } catch (e) {
+    if (e instanceof CliError) throw e
+    throw new CliError(`${f} is not JSON: ${(e as Error).message}`)
+  }
+  if (!isObj(raw)) throw new CliError(`${f}: the profile must be a JSON object`)
+
+  const inline = (v: unknown): unknown => {
+    if (typeof v === 'string' && v.startsWith('@')) {
+      const rel = v.slice(1)
+      return stripNewlines(readText(isAbsolute(rel) ? rel : `${dir}/${rel}`))
+    }
+    if (Array.isArray(v)) return v.map(inline)
+    if (isObj(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, inline(x)]))
+    return v
+  }
+  const prof = inline(raw) as Obj
+  const absp = (v: unknown): unknown => (pyTruthy(v) && typeof v === 'string' && !isAbsolute(v) ? resolvePath(v, proj) : v)
+  const setdefault = <T>(k: string, d: T): unknown => {
+    if (!Object.hasOwn(prof, k)) prof[k] = d
+    return prof[k]
+  }
+
+  const errs: string[] = []
+  if (!fullmatch(REPO_RE, prof.repo)) errs.push('repo must be owner/name of the GitHub repository')
+  prof.root = absp(pyTruthy(prof.root) ? prof.root : '.')
+  const root = pyStr(prof.root)
+  if (!exists(join(root, '.git'))) errs.push(`root ${root} is not a git checkout`)
+  prof.worktrees = pyTruthy(absp(prof.worktrees)) ? absp(prof.worktrees) : `${root}-worktrees`
+  prof.state = pyTruthy(absp(prof.state)) ? absp(prof.state) : `${pyStr(prof.worktrees)}/.lanewright`
+  if (pyTruthy(prof.toolsDir)) prof.toolsDir = absp(prof.toolsDir)
+  const paths = setdefault('paths', {})
+  if (!isObj(paths)) throw new CliError(`${f}: paths must be an object`)
+  for (const [k, v] of Object.entries(paths)) {
+    if (!fullmatch(NAME_RE, k) || typeof v !== 'string') errs.push(`bad paths entry ${pyRepr(k)}`)
+    else paths[k] = absp(v)
+  }
+  const skills = setdefault('skills', {})
+  if (!isObj(skills)) throw new CliError(`${f}: skills must be an object`)
+  if (pyTruthy(skills.dir)) skills.dir = absp(skills.dir)
+  setdefault('base', 'main')
+  const branch = setdefault('branch', DEFAULT_BRANCH)
+  if (!(typeof branch === 'string' && branch.includes('{slug}'))) errs.push('branch must contain {slug}')
+  const w = prof.worktreeSetupWait
+  if (w !== null && w !== undefined && !(typeof w === 'number' && w >= 1 && w <= 540)) {
+    errs.push("worktreeSetupWait must be a number of seconds from 1 to 540 (agents' Bash calls end at 600)")
+  }
+  if (pyTruthy(prof.branchPattern)) {
+    const e = branchPatternError(prof.branchPattern)
+    if (e) errs.push(`branchPattern: ${e}`)
+  }
+  setdefault('requiredChecks', [])
+  const helpers = setdefault('helpers', {})
+  if (!isObj(helpers)) throw new CliError(`${f}: helpers must be an object`)
+  for (const [name, h] of Object.entries(helpers)) {
+    if (!fullmatch(NAME_RE, name) || name === 'merge') errs.push(`bad helper name ${pyRepr(name)}`)
+    if (!isObj(h) || typeof h.describe !== 'string') errs.push(`helper ${name}: needs a describe line`)
+  }
+  const integrate = setdefault('integrate', 'squash')
+  if (!pyIn(integrate, INTEGRATE_MODES)) errs.push(`integrate must be one of ${INTEGRATE_MODES.join(', ')}`)
+  let gates: GateSpec[] = []
+  if (prof.gates !== null && prof.gates !== undefined) {
+    try {
+      gates = normalizeGates(prof.gates)
+    } catch {
+      errs.push('gates must be a list of gate names or {kind, ...} objects')
+    }
+  }
+  const names = new Set<unknown>()
+  for (const g of gates) {
+    const name = pyRepr(g.name ?? null)
+    if (!pyIn(g.kind, GATE_KINDS)) errs.push(`gate ${name}: kind must be one of ${GATE_KINDS.join(', ')}`)
+    if (!fullmatch(NAME_RE, g.name) || names.has(g.name)) errs.push(`gate ${name}: needs a unique simple name`)
+    names.add(g.name)
+    if (g.kind === 'local' && !(typeof g.run === 'string' && pyStrip(g.run))) errs.push(`gate ${name}: a local gate needs a run command`)
+    if (integrate === 'local' && (g.kind === 'ci' || g.kind === 'threads')) {
+      errs.push(`gate ${name}: ${pyStr(g.kind)} gates need GitHub PRs; local mode has none`)
+    }
+  }
+  // Unset: each run gets its mode's default (CI; none when local).
+  if (prof.gates !== null && prof.gates !== undefined) prof.gates = gates
+  setdefault('text', {})
+  prof.cli = cliPath
+  prof.profileFile = f
+  return [prof, errs]
+}
+
+export async function cmdProfile(a: Args, ctx: Ctx): Promise<number> {
+  const [prof, errs] = resolveProfile(a.file as string, ctx.cliPath, ctx.cwd)
+  if (errs.length) {
+    out(ctx, { ok: false, errors: errs })
+    return 1
+  }
+  if (a.write) {
+    const st = prof.state as string
+    mkdirSync(st, { recursive: true })
+    writeAtomic(join(st, 'profile.json'), pyJson(prof, 1))
+  }
+  out(ctx, a.quiet ? { ok: true, state: prof.state, cli: prof.cli } : prof)
+  return 0
+}

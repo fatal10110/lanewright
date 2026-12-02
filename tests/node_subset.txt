@@ -1,0 +1,22 @@
+# Python CLI tests that pass against the Node CLI: CI runs them with LW_CLI="node cli/lw.mjs".
+# One unittest ID per line; blank lines and lines starting with # are ignored. Each port phase
+# adds the tests its commands make pass (docs/refactor-plan.md, Phase 1).
+#
+# Phase 1a (#9): profile, validate, graph, and the --state check.
+# test_lw.LwTest.test_names_reaching_paths_are_validated also passes, but only because its commands
+# are not ported yet (exit 1): it joins with them in 1b.
+tests.test_lw.LwTest.test_validate_plan
+tests.test_lw.LwTest.test_validate_applies_the_profile_branch_pattern
+tests.test_lw.LwTest.test_state_dir_is_required
+tests.test_lw.LwTest.test_profile_resolves_files_paths_and_defaults
+tests.test_lw.LwTest.test_profile_reports_errors
+tests.test_lw.LwTest.test_example_profiles_resolve
+tests.test_lw.LwTest.test_validate_refuses_wave_cycles_and_self_deps
+tests.test_lw.LwTest.test_profile_refuses_a_bad_setup_wait
+tests.test_gates.GateTest.test_profile_gate_defaults_and_errors
+tests.test_gates.GateTest.test_validate_modes
+tests.test_graph.GraphTest.test_validate_graph
+tests.test_graph.GraphTest.test_graph_levels_conflicts_and_mermaid
+tests.test_graph.GraphTest.test_validate_and_graph_report_malformed_plans_instead_of_crashing
+tests.test_graph.GraphTest.test_example_graph_plan
+tests.test_graph.GraphTest.test_lanes_must_be_objects_and_touches_plain_paths
