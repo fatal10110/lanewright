@@ -27,6 +27,9 @@ var DEFAULT_BRANCH = "wf/{slug}";
 function laneBranch(template, slug) {
   return template.split("{slug}").join(slug);
 }
+function laneWorktreeName(slug) {
+  return `wf-${slug}`;
+}
 function reviewWorktreeName(slug) {
   return `review-${slug}`;
 }
@@ -99,6 +102,10 @@ var STRIP_RE = new RegExp(`^[${WS}]+|[${WS}]+$`, "g");
 var SPLIT_RE = new RegExp(`[${WS}]+`);
 function pyStrip(s) {
   return s.replace(STRIP_RE, "");
+}
+function pySplit(s) {
+  const t = pyStrip(s);
+  return t ? t.split(SPLIT_RE) : [];
 }
 function pySplitlines(s) {
   const parts = s.split(/\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]/);
@@ -751,18 +758,56 @@ function envSecs(env, name, dflt) {
 function pollSecs(env = process.env) {
   return envSecs(env, "LW_POLL", 3);
 }
+function ciPollSecs(env = process.env) {
+  return envSecs(env, "LW_CI_POLL", 30);
+}
+function setupTimeoutSecs(cfg, env = process.env) {
+  if (env.LW_SETUP_TIMEOUT) return envSecs(env, "LW_SETUP_TIMEOUT", 480);
+  return cfg.worktreeSetupWait || 480;
+}
+function ghCommand(env = process.env) {
+  return env.LW_GH ?? "gh";
+}
 function stateFromEnv(env = process.env) {
   return env.LW_STATE || null;
+}
+
+// src/cli/adopt.ts
+import { join as join3 } from "node:path";
+var RUNTIME_MARKER = ".lw-runtime";
+var PYTHON_LOCKS = ["lanes/*/.state.lock", "lanes/*/box/*/.seq.lock", ".claim.lock", "locks/.*.lock"];
+var pythonEraMessage = (run) => `run started under the Python CLI: stop its workflows, then run lw resume --run ${run}`;
+function runPath(ctx, run) {
+  if (ctx.config.state === null || !fullmatch(NAME_RE, run)) return null;
+  return join3(ctx.config.state, run);
+}
+function hasPythonLocks(rd) {
+  return PYTHON_LOCKS.some((pattern) => globSorted(rd, pattern).length > 0);
+}
+function markAdopted(rd) {
+  writeAtomic(join3(rd, RUNTIME_MARKER), "node\n");
+}
+function isPythonEra(ctx, run) {
+  const rd = runPath(ctx, run);
+  return rd !== null && exists(rd) && !exists(join3(rd, RUNTIME_MARKER)) && hasPythonLocks(rd);
+}
+function adoptSilently(ctx, run) {
+  const rd = runPath(ctx, run);
+  if (rd === null || !exists(rd) || exists(join3(rd, RUNTIME_MARKER)) || hasPythonLocks(rd)) return;
+  markAdopted(rd);
+}
+function refuseNewWork(ctx, run) {
+  if (isPythonEra(ctx, run)) throw new CliError(pythonEraMessage(String(run)));
 }
 
 // src/cli/agents.ts
 import { readFileSync as readFileSync2, mkdirSync as mkdirSync5 } from "node:fs";
 import { createHash } from "node:crypto";
-import { basename as basename3, dirname as dirname4, join as join5 } from "node:path";
+import { basename as basename3, dirname as dirname4, join as join6 } from "node:path";
 
 // src/cli/io.ts
 import { mkdirSync as mkdirSync2 } from "node:fs";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 function check(value, pattern, what) {
   if (typeof value !== "string" || !pattern.test(value)) throw new CliError(`bad ${what}: ${pyRepr(value)}`);
   return value;
@@ -772,18 +817,18 @@ function stateDir(ctx) {
   return ctx.config.state;
 }
 function runDir(ctx, run) {
-  const d = join3(stateDir(ctx), check(run, NAME_RE, "run id"));
+  const d = join4(stateDir(ctx), check(run, NAME_RE, "run id"));
   mkdirSync2(d, { recursive: true });
   return d;
 }
 function laneDir(ctx, run, lane2) {
   const slug = check(lane2, SLUG_RE, "lane slug");
-  const d = join3(runDir(ctx, run), "lanes", slug);
+  const d = join4(runDir(ctx, run), "lanes", slug);
   mkdirSync2(d, { recursive: true });
   return d;
 }
 function stopRequested(ctx, run) {
-  return exists(join3(runDir(ctx, run), "STOP"));
+  return exists(join4(runDir(ctx, run), "STOP"));
 }
 function out(ctx, obj) {
   let o = obj;
@@ -796,7 +841,7 @@ function out(ctx, obj) {
 
 // src/cli/mailbox.ts
 import { mkdirSync as mkdirSync4, renameSync as renameSync2 } from "node:fs";
-import { basename as basename2, dirname as dirname3, join as join4 } from "node:path";
+import { basename as basename2, dirname as dirname3, join as join5 } from "node:path";
 
 // src/cli/wait.ts
 import { setTimeout as sleep2 } from "node:timers/promises";
@@ -959,14 +1004,14 @@ function setKeys(target, changes) {
 }
 function boxDir(ctx, run, lane2, box) {
   check(box, NAME_RE, "box name");
-  const d = join4(laneDir(ctx, run, lane2), "box", box);
+  const d = join5(laneDir(ctx, run, lane2), "box", box);
   mkdirSync4(d, { recursive: true });
   return d;
 }
 async function updateState(ctx, run, lane2, changes, budget) {
   const ld = laneDir(ctx, run, lane2);
-  const file = join4(ld, "state.json");
-  return budget.with(join4(ld, ".state.lock"), () => {
+  const file = join5(ld, "state.json");
+  return budget.with(join5(ld, ".state.lock"), () => {
     const st = readJson(file, { lane: lane2 });
     if (!isObj(st)) throw new CliError(`${file}: the lane state must be a JSON object`);
     setKeys(st, changes);
@@ -977,7 +1022,7 @@ async function updateState(ctx, run, lane2, changes, budget) {
 }
 var seqName = (seq) => `${String(seq).padStart(6, "0")}.json`;
 function messageFiles(bd) {
-  return listSorted(bd).filter((n) => /^[0-9].*\.json$/s.test(n)).map((n) => join4(bd, n));
+  return listSorted(bd).filter((n) => /^[0-9].*\.json$/s.test(n)).map((n) => join5(bd, n));
 }
 function pendingMessages(bd, after) {
   const res = [];
@@ -992,7 +1037,7 @@ async function cmdSend(a, ctx) {
   const bd = boxDir(ctx, a.run, a.lane, a.box);
   const data = await parseData(a.data, () => readStdin());
   let seq = 0;
-  const skipped = await budget.with(join4(bd, ".seq.lock"), async () => {
+  const skipped = await budget.with(join5(bd, ".seq.lock"), async () => {
     if (a.once) {
       const last = messageFiles(bd);
       if (last.length && asObj(readJson(last[last.length - 1], {})).kind === a.kind) {
@@ -1002,10 +1047,10 @@ async function cmdSend(a, ctx) {
         return true;
       }
     }
-    seq = Number(readJson(join4(bd, ".seq"), 0)) + 1;
+    seq = Number(readJson(join5(bd, ".seq"), 0)) + 1;
     const msg = { seq, kind: a.kind, data, ts: nowRounded() };
-    writeAtomic(join4(bd, seqName(seq)), pyJson(msg));
-    writeAtomic(join4(bd, ".seq"), String(seq));
+    writeAtomic(join5(bd, seqName(seq)), pyJson(msg));
+    writeAtomic(join5(bd, ".seq"), String(seq));
     return false;
   });
   if (skipped) return;
@@ -1015,7 +1060,7 @@ async function cmdSend(a, ctx) {
 }
 async function cmdRecv(a, ctx) {
   const bd = boxDir(ctx, a.run, a.lane, a.box);
-  const cursorFile = join4(bd, ".cursor");
+  const cursorFile = join5(bd, ".cursor");
   const explicit = a.after !== null && a.after !== void 0;
   const deadline = nowSecs() + waitSecs(a.wait);
   for (; ; ) {
@@ -1040,11 +1085,11 @@ async function cmdRecv(a, ctx) {
 async function cmdDrain(a, ctx) {
   const bd = boxDir(ctx, a.run, a.lane, a.box);
   const kinds = new Set(String(a.kinds ?? "").split(",").filter((k) => k));
-  const after = a.history ? 0 : readJson(join4(bd, ".cursor"), 0);
+  const after = a.history ? 0 : readJson(join5(bd, ".cursor"), 0);
   let n = 0;
   for (const m of pendingMessages(bd, after)) {
     if (!kinds.size || kinds.has(m.kind)) {
-      const p = join4(bd, seqName(m.seq));
+      const p = join5(bd, seqName(m.seq));
       renameSync2(p, p.replace(/\.json$/, ".drained"));
       n++;
     }
@@ -1054,11 +1099,11 @@ async function cmdDrain(a, ctx) {
 async function cmdState(a, ctx) {
   const sets = parseSets(a.set);
   if (Object.keys(sets).length) out(ctx, await updateState(ctx, a.run, a.lane, sets, new LockBudget()));
-  else out(ctx, readJson(join4(laneDir(ctx, a.run, a.lane), "state.json"), { lane: a.lane }));
+  else out(ctx, readJson(join5(laneDir(ctx, a.run, a.lane), "state.json"), { lane: a.lane }));
 }
 function allStates(ctx, run) {
   const res = [];
-  for (const sd of globSorted(join4(runDir(ctx, run), "lanes"), "*/state.json")) {
+  for (const sd of globSorted(join5(runDir(ctx, run), "lanes"), "*/state.json")) {
     const st = readJson(sd, null);
     if (pyTruthy(st)) res.push([basename2(dirname3(sd)), asObj(st)]);
   }
@@ -1072,7 +1117,7 @@ async function cmdStatus(a, ctx) {
 }
 
 // src/cli/agents.ts
-var pluginAgents = (cliPath) => join5(dirname4(dirname4(cliPath)), "agents");
+var pluginAgents = (cliPath) => join6(dirname4(dirname4(cliPath)), "agents");
 function agentFront(text) {
   const m = /^---\n([\s\S]*?)\n---/.exec(text);
   const res = {};
@@ -1097,14 +1142,14 @@ async function cmdAgents(a, ctx) {
     return;
   }
   const given = pyTruthy(a.dir) ? a.dir : null;
-  const root = given !== null ? resolvePath(given, ctx.cwd) : join5(ctx.config.needRepo(), ".claude", "agents");
+  const root = given !== null ? resolvePath(given, ctx.cwd) : join6(ctx.config.needRepo(), ".claude", "agents");
   mkdirSync5(root, { recursive: true });
   const done = { installed: [], updated: [], unchanged: [], kept: [] };
-  const recordFile = join5(root, ".lanewright-agents.json");
+  const recordFile = join6(root, ".lanewright-agents.json");
   const record = { ...asObj(readJson(recordFile, {})) };
   for (const p of shipped) {
     const name = basename3(p);
-    const dst = join5(root, name);
+    const dst = join6(root, name);
     const text = readFileSync2(p, "utf8");
     const had = exists(dst);
     const cur = had ? readFileSync2(dst, "utf8") : null;
@@ -1128,7 +1173,7 @@ async function cmdAgents(a, ctx) {
 // src/cli/brokers.ts
 import { mkdirSync as mkdirSync7, readFileSync as readFileSync3, renameSync as renameSync3, statSync } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
-import { basename as basename4, join as join7 } from "node:path";
+import { basename as basename4, join as join8 } from "node:path";
 
 // src/shared/status.ts
 var TERMINAL_STATUSES = /* @__PURE__ */ new Set([
@@ -1151,23 +1196,23 @@ var FINISHED = /* @__PURE__ */ new Set([...[...TERMINAL_STATUSES].filter((s) => 
 
 // src/cli/coord.ts
 import { mkdirSync as mkdirSync6, rmSync, unlinkSync } from "node:fs";
-import { dirname as dirname5, join as join6, sep as sep2 } from "node:path";
+import { dirname as dirname5, join as join7, sep as sep2 } from "node:path";
 import { setTimeout as sleep3 } from "node:timers/promises";
 function trackDir(ctx, run, epoch2) {
-  const d = join6(runDir(ctx, run), "tracks", check(epoch2, NAME_RE, "epoch"));
+  const d = join7(runDir(ctx, run), "tracks", check(epoch2, NAME_RE, "epoch"));
   mkdirSync6(d, { recursive: true });
   return d;
 }
 function tracksFinished(ctx, run, epoch2, tracks) {
-  return tracks.every((t) => exists(join6(trackDir(ctx, run, epoch2), `${check(t, NAME_RE, "track")}.finished`)));
+  return tracks.every((t) => exists(join7(trackDir(ctx, run, epoch2), `${check(t, NAME_RE, "track")}.finished`)));
 }
 async function cmdLock(a, ctx) {
   const name = check(a.name, NAME_RE, "lock name");
   const budget = new LockBudget(a.wait);
-  const ld = join6(runDir(ctx, a.run), "locks");
+  const ld = join7(runDir(ctx, a.run), "locks");
   mkdirSync6(ld, { recursive: true });
-  const ownerFile = join6(ld, `${name}.json`);
-  const lockFile = join6(ld, `.${name}.lock`);
+  const ownerFile = join7(ld, `${name}.json`);
+  const lockFile = join7(ld, `.${name}.lock`);
   let cur = await budget.with(lockFile, () => readJson(ownerFile, null));
   if (a.action === "release") {
     await budget.with(lockFile, () => {
@@ -1207,7 +1252,7 @@ async function cmdBarrier(a, ctx) {
   check(a.track, NAME_RE, "track");
   check(a.wave, NAME_RE, "wave");
   const td = trackDir(ctx, a.run, a.epoch);
-  const done = (t) => join6(td, `${t}.wave-${a.wave}.done`);
+  const done = (t) => join7(td, `${t}.wave-${a.wave}.done`);
   touch(done(a.track));
   const deadline = nowSecs() + waitSecs(a.wait);
   for (; ; ) {
@@ -1227,12 +1272,12 @@ async function cmdBarrier(a, ctx) {
   }
 }
 async function cmdFinishTrack(a, ctx) {
-  touch(join6(trackDir(ctx, a.run, a.epoch), `${check(a.track, NAME_RE, "track")}.finished`));
+  touch(join7(trackDir(ctx, a.run, a.epoch), `${check(a.track, NAME_RE, "track")}.finished`));
   out(ctx, { finished: a.track });
 }
 async function cmdPause(a, ctx) {
   const keepAlive = () => {
-    if (pyTruthy(a.run) && pyTruthy(a.broker)) touch(join6(runDir(ctx, a.run), `broker-${a.broker}.alive`));
+    if (pyTruthy(a.run) && pyTruthy(a.broker)) touch(join7(runDir(ctx, a.run), `broker-${a.broker}.alive`));
   };
   keepAlive();
   await sleep3(waitSecs(a.secs) * 1e3);
@@ -1240,9 +1285,10 @@ async function cmdPause(a, ctx) {
   out(ctx, { paused: waitSecs(a.secs) });
 }
 async function cmdResume(a, ctx) {
+  markAdopted(runDir(ctx, a.run));
   const cleared = [];
   for (const name of ["STOP", "DRAIN"]) {
-    const f = join6(runDir(ctx, a.run), name);
+    const f = join7(runDir(ctx, a.run), name);
     if (exists(f)) {
       rmSync(f, { force: true });
       cleared.push(name);
@@ -1252,11 +1298,11 @@ async function cmdResume(a, ctx) {
 }
 async function cmdStop(a, ctx) {
   if (a.drain) {
-    touch(join6(runDir(ctx, a.run), "DRAIN"));
+    touch(join7(runDir(ctx, a.run), "DRAIN"));
     out(ctx, { drain: true });
     return;
   }
-  touch(join6(runDir(ctx, a.run), "STOP"));
+  touch(join7(runDir(ctx, a.run), "STOP"));
   out(ctx, { stop: true });
 }
 function stopBanner(state, paths, cwd = process.cwd()) {
@@ -1270,7 +1316,7 @@ function stopBanner(state, paths, cwd = process.cwd()) {
       const wt = data !== null && typeof data === "object" && !Array.isArray(data) ? data.worktree : null;
       if (!wt || typeof wt !== "string") continue;
       const lane2 = dirname5(st).split(sep2).pop();
-      for (const cand of [wt, join6(dirname5(wt), reviewWorktreeName(lane2))]) {
+      for (const cand of [wt, join7(dirname5(wt), reviewWorktreeName(lane2))]) {
         const c = resolvePath(cand, cwd);
         if (want.some((w) => w === c || w.startsWith(c + sep2))) {
           const run = runDir2.split(sep2).pop();
@@ -1313,7 +1359,7 @@ function ageSecs(p) {
   }
 }
 function reqDir(ctx, run, sub) {
-  const d = join7(runDir(ctx, run), "requests", sub);
+  const d = join8(runDir(ctx, run), "requests", sub);
   mkdirSync7(d, { recursive: true });
   return d;
 }
@@ -1322,15 +1368,15 @@ function brokerTypes(ctx, broker) {
 }
 var brokerOf = (reqType) => reqType === "merge" ? "merge" : "helper";
 function brokerAlive(ctx, run, broker) {
-  const age = ageSecs(join7(runDir(ctx, run), `broker-${broker}.alive`));
+  const age = ageSecs(join8(runDir(ctx, run), `broker-${broker}.alive`));
   return age !== null && age < BROKER_STALE_SEC;
 }
 function answerPath(ctx, run, rid) {
   check(rid, ID_RE, "request id");
-  return join7(runDir(ctx, run), "answers", `${rid}.md`);
+  return join8(runDir(ctx, run), "answers", `${rid}.md`);
 }
 function takenRecently(ctx, run, rid) {
-  const age = ageSecs(join7(reqDir(ctx, run, "taken"), `${rid}.json`));
+  const age = ageSecs(join8(reqDir(ctx, run, "taken"), `${rid}.json`));
   return age !== null && age < TAKEN_MAX_SEC;
 }
 async function waitAnswer(ctx, run, rid, secs, broker) {
@@ -1361,7 +1407,7 @@ async function cmdAsk(a, ctx) {
   }
   const rid = `${lane2}-${role}-${randomUUID2().replaceAll("-", "").slice(0, 8)}`;
   const req = { id: rid, type: a.type, from: sender, question, worktree: pyTruthy(a.worktree) ? a.worktree : "", ts: nowRounded() };
-  writeAtomic(join7(reqDir(ctx, a.run, "new"), `${rid}.json`), pyJson(req));
+  writeAtomic(join8(reqDir(ctx, a.run, "new"), `${rid}.json`), pyJson(req));
   if (a.nowait) {
     out(ctx, { id: rid, pending: true });
     return;
@@ -1370,8 +1416,8 @@ async function cmdAsk(a, ctx) {
 }
 async function cmdAnswerWait(a, ctx) {
   const id = check(a.id, ID_RE, "request id");
-  const taken = readJson(join7(reqDir(ctx, a.run, "taken"), `${id}.json`), null);
-  const req = pyTruthy(taken) ? taken : readJson(join7(reqDir(ctx, a.run, "new"), `${id}.json`), {});
+  const taken = readJson(join8(reqDir(ctx, a.run, "taken"), `${id}.json`), null);
+  const req = pyTruthy(taken) ? taken : readJson(join8(reqDir(ctx, a.run, "new"), `${id}.json`), {});
   out(ctx, await waitAnswer(ctx, a.run, id, a.wait, brokerOf(asObj(req).type)));
 }
 async function cmdAnswer(a, ctx) {
@@ -1395,24 +1441,24 @@ function requeueOrphans(ctx, run, types) {
   let n = 0;
   const taken = reqDir(ctx, run, "taken");
   for (const name of listSorted(taken).filter((x) => x.endsWith(".json"))) {
-    const p = join7(taken, name);
+    const p = join8(taken, name);
     const ev = readJson(p, null);
     if (!isObj(ev) || !pyTruthy(ev) || !types.includes(ev.type) || exists(answerPath(ctx, run, ev.id))) continue;
     const from = typeof ev.from === "string" ? ev.from : "";
     const lane2 = from.split("/")[0];
-    const st = fullmatch(SLUG_RE, lane2) ? asObj(readJson(join7(runDir(ctx, run), "lanes", lane2, "state.json"), {})) : {};
+    const st = fullmatch(SLUG_RE, lane2) ? asObj(readJson(join8(runDir(ctx, run), "lanes", lane2, "state.json"), {})) : {};
     const ts = typeof ev.ts === "number" ? ev.ts : 0;
     if (nowSecs() - ts > TAKEN_MAX_SEC || TERMINAL_STATUSES.has(st.status)) {
       writeAtomic(answerPath(ctx, run, ev.id), droppedAnswer(ev.type));
       continue;
     }
-    if (moveIfThere(p, join7(reqDir(ctx, run, "new"), name))) n++;
+    if (moveIfThere(p, join8(reqDir(ctx, run, "new"), name))) n++;
   }
   return n;
 }
-var deliveryLedger = (ctx, run, broker) => join7(runDir(ctx, run), "requests", `delivered-${broker}.json`);
+var deliveryLedger = (ctx, run, broker) => join8(runDir(ctx, run), "requests", `delivered-${broker}.json`);
 function requeueId(ctx, run, rid) {
-  return moveIfThere(join7(reqDir(ctx, run, "taken"), `${rid}.json`), join7(reqDir(ctx, run, "new"), `${rid}.json`));
+  return moveIfThere(join8(reqDir(ctx, run, "taken"), `${rid}.json`), join8(reqDir(ctx, run, "new"), `${rid}.json`));
 }
 function requeueUnacked(ctx, run, broker, acked) {
   const ledger = deliveryLedger(ctx, run, broker);
@@ -1432,6 +1478,7 @@ async function cmdTake(a, ctx) {
   const ledger = deliveryLedger(ctx, a.run, a.broker);
   let requeued = 0;
   if (a.requeue) {
+    refuseNewWork(ctx, a.run);
     requeued = requeueOrphans(ctx, a.run, types);
     writeAtomic(ledger, "[]");
   } else if (a.ack !== null && a.ack !== void 0) {
@@ -1440,17 +1487,17 @@ async function cmdTake(a, ctx) {
   for (const rid of idList(a.requeue_ids)) {
     if (fullmatch(ID_RE, rid) && !exists(answerPath(ctx, a.run, rid)) && requeueId(ctx, a.run, rid)) requeued++;
   }
-  const alive = join7(runDir(ctx, a.run), `broker-${a.broker}.alive`);
+  const alive = join8(runDir(ctx, a.run), `broker-${a.broker}.alive`);
   const deadline = nowSecs() + waitSecs(a.wait);
   for (; ; ) {
     touch(alive);
     const events = [];
     const fresh = reqDir(ctx, a.run, "new");
     for (const name of listSorted(fresh).filter((x) => x.endsWith(".json"))) {
-      const p = join7(fresh, name);
+      const p = join8(fresh, name);
       const ev = readJson(p, null);
       if (!isObj(ev) || !pyTruthy(ev) || !types.includes(ev.type)) continue;
-      if (!moveIfThere(p, join7(reqDir(ctx, a.run, "taken"), basename4(p)))) continue;
+      if (!moveIfThere(p, join8(reqDir(ctx, a.run, "taken"), basename4(p)))) continue;
       events.push({ id: ev.id, type: ev.type, from: ev.from, worktree: Object.hasOwn(ev, "worktree") ? ev.worktree : "", question: ev.question });
     }
     if (events.length) {
@@ -1472,14 +1519,26 @@ async function cmdTake(a, ctx) {
 }
 async function cmdRequest(a, ctx) {
   const id = check(a.id, ID_RE, "request id");
-  let p = join7(reqDir(ctx, a.run, "taken"), `${id}.json`);
-  if (!exists(p)) p = join7(reqDir(ctx, a.run, "new"), `${id}.json`);
+  let p = join8(reqDir(ctx, a.run, "taken"), `${id}.json`);
+  if (!exists(p)) p = join8(reqDir(ctx, a.run, "new"), `${id}.json`);
   out(ctx, readJson(p, { error: "no such request" }));
 }
 
+// src/cli/gates.ts
+import { randomUUID as randomUUID3 } from "node:crypto";
+import { mkdirSync as mkdirSync9, readFileSync as readFileSync7, rmSync as rmSync3 } from "node:fs";
+import { join as join12 } from "node:path";
+import { setTimeout as sleep7 } from "node:timers/promises";
+
+// src/cli/git.ts
+import { spawnSync as spawnSync2 } from "node:child_process";
+import { mkdirSync as mkdirSync8, readFileSync as readFileSync6, rmSync as rmSync2 } from "node:fs";
+import { join as join10 } from "node:path";
+import { setTimeout as sleep5 } from "node:timers/promises";
+
 // src/cli/plan.ts
 import { readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
-import { join as join8 } from "node:path";
+import { join as join9 } from "node:path";
 var isObj2 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 var isIssueNumber = (i) => i === true || typeof i === "number" && Number.isInteger(i) && i > 0;
@@ -1747,27 +1806,28 @@ async function cmdGraph(a, ctx) {
   return 0;
 }
 function runPlan(ctx, run) {
-  return pyTruthy(run) ? asObj(readJson(join8(runDir(ctx, run), "plan.json"), {})) : {};
+  return pyTruthy(run) ? asObj(readJson(join9(runDir(ctx, run), "plan.json"), {})) : {};
 }
 function laneStates(ctx, run) {
-  const lanes = join8(runDir(ctx, run), "lanes");
+  const lanes = join9(runDir(ctx, run), "lanes");
   const res = /* @__PURE__ */ new Map();
   for (const name of listSorted(lanes)) {
     let dir = false;
     try {
-      dir = statSync2(join8(lanes, name)).isDirectory();
+      dir = statSync2(join9(lanes, name)).isDirectory();
     } catch {
       dir = false;
     }
-    if (dir) res.set(name, asObj(readJson(join8(lanes, name, "state.json"), {})));
+    if (dir) res.set(name, asObj(readJson(join9(lanes, name, "state.json"), {})));
   }
   return res;
 }
 async function cmdReleaseWorker(a, ctx) {
   check(a.worker, NAME_RE, "worker");
+  refuseNewWork(ctx, a.run);
   const budget = new LockBudget();
   const freed = [];
-  await budget.with(join8(runDir(ctx, a.run), ".claim.lock"), async () => {
+  await budget.with(join9(runDir(ctx, a.run), ".claim.lock"), async () => {
     for (const [slug, st] of laneStates(ctx, a.run)) {
       const c = asObj(st.claim);
       if (pyEq(c.worker, a.worker) && pyEq(c.epoch, a.epoch) && !pyTruthy(c.done)) {
@@ -1785,7 +1845,7 @@ async function recordDone(a, ctx, budget) {
     const [slug, status] = i < 0 ? [item, ""] : [item.slice(0, i), item.slice(i + 1)];
     check(slug, SLUG_RE, "lane slug");
     if (!RECORDABLE.has(status)) continue;
-    const st = asObj(readJson(join8(laneDir(ctx, a.run, slug), "state.json"), {}));
+    const st = asObj(readJson(join9(laneDir(ctx, a.run, slug), "state.json"), {}));
     const claim = pyTruthy(st.claim) ? { ...asObj(st.claim) } : { worker: a.worker, epoch: a.epoch };
     const changes = { claim: setKeys(claim, { done: true }) };
     if (!FINISHED.has(st.status)) changes.status = status;
@@ -1837,7 +1897,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
       return claimAnswer(s, { ...state(s) }, pyTruthy(claim(s).retried), { reclaimed: true });
     }
   }
-  const draining = () => exists(join8(runDir(ctx, a.run), "DRAIN"));
+  const draining = () => exists(join9(runDir(ctx, a.run), "DRAIN"));
   const pending = [];
   const waitingOwner = [];
   const skipped = [];
@@ -1891,12 +1951,13 @@ async function cmdClaim(a, ctx) {
   if (!Object.hasOwn(plan, "lanes")) throw new CliError(`${runDir(ctx, a.run)}/plan.json is not a dependency-graph plan (it needs lanes)`);
   const retry = new Set(String(a.retry ?? "").split(",").filter((x) => x));
   const holding = new Set(String(a.holding ?? "").split(",").filter((x) => x && x !== "-"));
-  const claimLock = join8(runDir(ctx, a.run), ".claim.lock");
+  const claimLock = join9(runDir(ctx, a.run), ".claim.lock");
   await budget.with(claimLock, () => recordDone(a, ctx, budget));
   if (a.record_only) {
     out(ctx, { recorded: true });
     return;
   }
+  refuseNewWork(ctx, a.run);
   const deadline = nowSecs() + waitSecs(a.wait);
   for (; ; ) {
     if (stopRequested(ctx, a.run)) {
@@ -1916,13 +1977,867 @@ async function cmdClaim(a, ctx) {
   }
 }
 
-// src/cli/profile.ts
-import { mkdirSync as mkdirSync8, readFileSync as readFileSync5 } from "node:fs";
-import { basename as basename5, dirname as dirname6, isAbsolute as isAbsolute2, join as join9 } from "node:path";
-var isObj3 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-function readText(path) {
+// src/cli/proc.ts
+import { spawn, spawnSync } from "node:child_process";
+import { closeSync, openSync, readdirSync as readdirSync2, readFileSync as readFileSync5 } from "node:fs";
+import { setTimeout as sleep4 } from "node:timers/promises";
+var PS_TIMEOUT_MS = 3e4;
+var hasProc = () => exists("/proc/self/stat");
+function statFields(pid) {
+  let text;
   try {
-    return readFileSync5(path, "utf8");
+    text = readFileSync5(`/proc/${pid}/stat`, "utf8");
+  } catch {
+    return null;
+  }
+  const i = text.lastIndexOf(")");
+  if (i < 0) return null;
+  const f = text.slice(i + 1).trim().split(/\s+/);
+  return f.length > 19 ? f : null;
+}
+function toPid(pid) {
+  if (typeof pid === "number") return Number.isInteger(pid) ? pid : Math.trunc(pid);
+  if (typeof pid === "string" && /^\s*[+-]?\d+\s*$/.test(pid)) return Number.parseInt(pid, 10);
+  return null;
+}
+function procps(cmd, args) {
+  const r = spawnSync(cmd, args, { encoding: "utf8", timeout: PS_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+  if (r.error || r.status === null) return null;
+  return { code: r.status, stdout: r.stdout };
+}
+function procStarted(pid) {
+  const p = toPid(pid);
+  if (p === null) return null;
+  if (hasProc()) {
+    const f = statFields(p);
+    if (f === null) return null;
+    return f[0] === "Z" ? null : f[19];
+  }
+  const r = procps("ps", ["-o", "stat=,lstart=", "-p", String(p)]);
+  if (r === null) return "";
+  const line = r.stdout.trim();
+  if (r.code !== 0 || !line || line.startsWith("Z")) return null;
+  const sp = line.search(/\s/);
+  return sp < 0 ? "" : line.slice(sp).trim();
+}
+function getpgid(pid) {
+  if (pid <= 0) return null;
+  if (hasProc()) {
+    const f = statFields(pid);
+    return f === null ? null : Number(f[2]);
+  }
+  const r = procps("ps", ["-o", "pgid=", "-p", String(pid)]);
+  if (r === null || r.code !== 0 || !/^\s*\d+\s*$/.test(r.stdout)) return null;
+  return Number(r.stdout.trim());
+}
+function signalable(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+function pidAlive(pid, started) {
+  const p = toPid(pid);
+  if (p === null || p <= 0 || getpgid(p) !== p) return false;
+  const now = procStarted(p);
+  return now !== null && (!started || !now || now === started);
+}
+function sessionPids(sid) {
+  if (!hasProc()) return null;
+  const pids = [];
+  let names;
+  try {
+    names = readdirSync2("/proc");
+  } catch {
+    return null;
+  }
+  for (const name of names) {
+    if (!/^[0-9]+$/.test(name)) continue;
+    const f = statFields(name);
+    if (f !== null && f[3] === String(sid) && f[0] !== "Z") pids.push(Number(name));
+  }
+  return pids.sort((x, y) => x - y);
+}
+function sessionAlive(sid) {
+  const pids = sessionPids(sid);
+  if (pids !== null) return pids.length > 0;
+  const r = procps("pgrep", ["-s", String(sid)]);
+  if (r !== null) return r.code === 0;
+  return pidAlive(sid);
+}
+async function killSession(sidIn) {
+  const sid = toPid(sidIn);
+  if (sid === null || sid <= 1) return;
+  for (const sig of ["SIGTERM", "SIGKILL"]) {
+    const pids = sessionPids(sid);
+    if (pids !== null) {
+      for (const pid of pids) {
+        try {
+          process.kill(pid, sig);
+        } catch {
+        }
+      }
+    } else if (procps("pkill", [`-${sig.slice(3)}`, "-s", String(sid)]) === null) {
+      try {
+        process.kill(-sid, sig);
+      } catch {
+      }
+    }
+    for (let i = 0; i < 50; i++) {
+      if (!sessionAlive(sid)) return;
+      await sleep4(100);
+    }
+  }
+}
+function shellQuote(s) {
+  if (s === "") return "''";
+  if (/^[\w@%+=:,./-]+$/.test(s)) return s;
+  return `'${s.replaceAll("'", `'"'"'`)}'`;
+}
+function spawnDetached(script, opts) {
+  const fd = openSync(opts.logFile, "w");
+  let child;
+  try {
+    child = spawn("bash", ["-c", script], { cwd: opts.cwd, detached: true, stdio: ["ignore", fd, fd], env: opts.env ?? process.env });
+  } finally {
+    closeSync(fd);
+  }
+  let finished = false;
+  const exited = new Promise((resolve2) => {
+    child.once("exit", () => {
+      finished = true;
+      resolve2();
+    });
+    child.once("error", () => {
+      finished = true;
+      resolve2();
+    });
+  });
+  child.unref();
+  if (child.pid === void 0) throw new Error("bash: could not start");
+  return { pid: child.pid, child, exited, done: () => finished };
+}
+async function awaitExit(d, ms) {
+  if (d.done()) return;
+  const ac = new AbortController();
+  await Promise.race([d.exited, sleep4(ms, void 0, { signal: ac.signal }).catch(() => void 0)]);
+  ac.abort();
+}
+
+// src/cli/git.ts
+var GIT_TIMEOUT_MS = 6e5;
+function git(args, opts = {}) {
+  const argv = args.map(String);
+  const r = spawnSync2("git", argv, { encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+  const what = `git ${argv.join(" ")}`;
+  if (r.error) {
+    const code = r.error.code;
+    if (code === "ETIMEDOUT") throw new CliError(`${what}: timed out after ${GIT_TIMEOUT_MS / 1e3} s`);
+    throw new CliError(`${what}: ${r.error.message}`);
+  }
+  const res = { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  if ((opts.check ?? true) && res.code !== 0) throw new CliError(`${what}: ${pyStrip(res.stderr || res.stdout).slice(-400)}`);
+  return res;
+}
+function runBase(ctx, run) {
+  const b = runPlan(ctx, run).base;
+  return pyTruthy(b) ? b : ctx.config.base;
+}
+function runMode(ctx, run) {
+  const m = runPlan(ctx, run).integrate;
+  return pyTruthy(m) ? m : ctx.config.integrate;
+}
+function runGates(ctx, run) {
+  return normalizeGates(ctx.config.gatesRaw, runMode(ctx, run));
+}
+var isLocal = (ctx, run) => runMode(ctx, run) === "local";
+function laneState(ctx, run, lane2) {
+  return asObj(readJson(join10(laneDir(ctx, run, lane2), "state.json"), {}));
+}
+function branchOf(ctx, run, lane2) {
+  const b = laneState(ctx, run, lane2).branch;
+  return pyTruthy(b) ? String(b) : laneBranch(ctx.config.branch, lane2);
+}
+function worktreesRoot(ctx) {
+  ctx.config.needRepo();
+  return ctx.config.worktrees;
+}
+var verify = (go, ref) => git(["-C", go, "rev-parse", "-q", "--verify", ref], { check: false }).code === 0;
+function tailOf(log) {
+  let buf;
+  try {
+    buf = readFileSync6(log);
+  } catch {
+    return "";
+  }
+  return pyStrip(buf.subarray(Math.max(0, buf.length - 400)).toString("utf8"));
+}
+function readText(p) {
+  try {
+    return readFileSync6(p, "utf8");
+  } catch {
+    return "";
+  }
+}
+async function runSetup(ctx, path, run, slug, kind, start) {
+  const d = laneDir(ctx, run, slug);
+  const log = join10(d, `setup-${kind}.log`);
+  const rc = join10(d, `setup-${kind}.rc`);
+  const pidf = join10(d, `setup-${kind}.pid`);
+  let proc = null;
+  const raw = readJson(pidf, null);
+  let saved = isObj(raw) ? raw : { pid: raw };
+  const alive = () => pidAlive(saved.pid, saved.started);
+  const running = !exists(rc) && alive();
+  if (!running) {
+    if (!start) return null;
+    rmSync2(rc, { force: true });
+    proc = spawnDetached('bash -c "$LW_SETUP_CMD"; echo $? > "$LW_SETUP_RC.tmp" && mv "$LW_SETUP_RC.tmp" "$LW_SETUP_RC"', {
+      cwd: path,
+      logFile: log,
+      env: { ...ctx.env, LW_SETUP_CMD: String(ctx.config.worktreeSetup), LW_SETUP_RC: rc }
+    });
+    saved = { pid: proc.pid, started: procStarted(proc.pid) };
+    writeAtomic(pidf, pyJson(saved));
+  }
+  const deadline = nowSecs() + setupTimeoutSecs(ctx.config, ctx.env);
+  while (!exists(rc) && nowSecs() < deadline) {
+    if (proc !== null && proc.done() && !exists(rc)) break;
+    await sleep5(200);
+  }
+  if (proc !== null && exists(rc)) await awaitExit(proc, 5e3);
+  const tail = tailOf(log);
+  const code = pyStrip(readText(rc));
+  if (!code) {
+    if (proc !== null && proc.done() || !alive()) return { ok: false, tail };
+    return { ok: false, pending: true, tail };
+  }
+  return { ok: code === "0", tail };
+}
+async function cmdWorktree(a, ctx) {
+  const slug = check(a.lane, SLUG_RE, "lane slug");
+  const go = ctx.config.needRepo();
+  const base = String(runBase(ctx, a.run));
+  const localMode = isLocal(ctx, a.run);
+  const baseRef = localMode ? base : `origin/${base}`;
+  const wtRoot = worktreesRoot(ctx);
+  mkdirSync8(wtRoot, { recursive: true });
+  const branch = pyTruthy(a.branch) ? a.branch : branchOf(ctx, a.run, slug);
+  check(branch, BRANCH_RE, "branch");
+  const br = branch;
+  const path = join10(wtRoot, a.review ? reviewWorktreeName(slug) : laneWorktreeName(slug));
+  const budget = new LockBudget();
+  if (a.remove) {
+    if (exists(path)) git(["-C", go, "worktree", "remove", "--force", path]);
+    if (!a.review) git(["-C", go, "branch", "-D", br], { check: false });
+    git(["-C", go, "worktree", "prune"], { check: false });
+    out(ctx, { removed: path });
+    return;
+  }
+  let remote = false;
+  let reviewRef;
+  if (localMode) {
+    reviewRef = br;
+    if (a.review && !verify(go, `refs/heads/${br}`)) throw new CliError(`branch ${br} does not exist yet`);
+  } else {
+    git(["-C", go, "fetch", "-q", "origin", base]);
+    remote = git(["-C", go, "fetch", "-q", "origin", `${br}:refs/remotes/origin/${br}`], { check: false }).code === 0;
+    reviewRef = `origin/${br}`;
+  }
+  let created = false;
+  const isWorktree = () => exists(join10(path, ".git"));
+  if (a.review) {
+    if (!localMode && !remote) throw new CliError(`origin/${br} does not exist yet`);
+    if (isWorktree() && pyTruthy(ctx.config.worktreeSetup)) {
+      const waited = await runSetup(ctx, path, a.run, slug, "review", false);
+      if (waited !== null) {
+        await updateState(ctx, a.run, slug, { setup_ok_review: waited.ok }, budget);
+        if (waited.pending) {
+          out(ctx, { worktree: path, branch: null, created: false, setup: waited });
+          return;
+        }
+      }
+    }
+    if (isWorktree()) {
+      git(["-C", path, "reset", "-q", "--hard"]);
+      git(["-C", path, "clean", "-fdq"]);
+      git(["-C", path, "checkout", "-q", "--detach", reviewRef]);
+    } else {
+      git(["-C", go, "worktree", "add", "-q", "--detach", path, reviewRef]);
+      created = true;
+    }
+  } else if (!isWorktree()) {
+    if (exists(join10(runDir(ctx, a.run), "DRAIN"))) {
+      out(ctx, { stop: true, drain: true, error: `run ${String(a.run)} is draining: lane ${slug} must not start` });
+      return;
+    }
+    refuseNewWork(ctx, a.run);
+    if (verify(go, `refs/heads/${br}`)) git(["-C", go, "worktree", "add", "-q", path, br]);
+    else if (remote) git(["-C", go, "worktree", "add", "-q", "--track", "-b", br, path, `origin/${br}`]);
+    else git(["-C", go, "worktree", "add", "-q", "--no-track", "-b", br, path, baseRef]);
+    created = true;
+  }
+  const head = pyStrip(git(["-C", path, "rev-parse", "HEAD"]).stdout);
+  const dirty = git(["-C", path, "status", "--porcelain"]).stdout.split("\n").filter((l) => l).length;
+  const counts = pySplit(git(["-C", path, "rev-list", "--left-right", "--count", `${baseRef}...HEAD`]).stdout);
+  const res = {
+    worktree: path,
+    branch: a.review ? null : br,
+    head,
+    created,
+    dirty_files: dirty,
+    behind_base: Number.parseInt(counts[0], 10),
+    ahead_of_base: Number.parseInt(counts[1], 10)
+  };
+  const st = laneState(ctx, a.run, slug);
+  if (!a.review) {
+    const changes = { worktree: path, branch: br };
+    if (!pyTruthy(st.stage)) changes.stage = "impl";
+    await updateState(ctx, a.run, slug, changes, budget);
+  }
+  if (pyTruthy(ctx.config.worktreeSetup)) {
+    const kind = a.review ? "review" : "impl";
+    const key = a.review ? `setup_ok_${kind}` : "setup_ok";
+    if (created || st[key] !== true) {
+      await updateState(ctx, a.run, slug, { [key]: false }, budget);
+      const setup = await runSetup(ctx, path, a.run, slug, kind, true);
+      res.setup = setup;
+      await updateState(ctx, a.run, slug, { [key]: setup.ok }, budget);
+    }
+  }
+  out(ctx, res);
+}
+function cleanUpdate(ctx, run, approved, head) {
+  const go = ctx.config.needRepo();
+  if (git(["-C", go, "merge-base", "--is-ancestor", approved, head], { check: false }).code) {
+    return [false, `${approved} is not an ancestor of ${head}`];
+  }
+  const base = String(runBase(ctx, run));
+  const baseRef = isLocal(ctx, run) ? base : `origin/${base}`;
+  const log = git(["-C", go, "log", "--first-parent", "--format=%H %P", `${approved}..${head}`]).stdout;
+  for (const ln of log.split("\n").filter((l) => l)) {
+    const [sha, ...parents] = pySplit(ln);
+    if (parents.length !== 2) return [false, `${sha.slice(0, 12)} is not a merge of the base`];
+    if (git(["-C", go, "merge-base", "--is-ancestor", parents[1], baseRef], { check: false }).code) {
+      return [false, `${sha.slice(0, 12)} merges something that is not on ${base}`];
+    }
+    const auto = git(["-C", go, "merge-tree", "--write-tree", "--no-messages", parents[0], parents[1]], { check: false });
+    const tree = pyStrip(git(["-C", go, "rev-parse", `${sha}^{tree}`]).stdout);
+    if (auto.code || pyStrip(auto.stdout.split("\n")[0]) !== tree) {
+      return [false, `${sha.slice(0, 12)} differs from the automatic merge of its parents (a hand-resolved conflict or extra edits)`];
+    }
+  }
+  return [true, ""];
+}
+var SHA_RE = /^[0-9a-f]{7,40}$/;
+function fetchOrigin(ctx, run) {
+  if (!isLocal(ctx, run)) git(["-C", ctx.config.needRepo(), "fetch", "-q", "origin"], { check: false });
+}
+async function cmdHeadCheck(a, ctx) {
+  check(a.lane, SLUG_RE, "lane slug");
+  for (const v of [a.approved, a.head]) {
+    if (!fullmatch(SHA_RE, v ?? "")) throw new CliError("--approved and --head must be commit shas");
+  }
+  if (a.approved === a.head) {
+    out(ctx, { ok: true, same: true });
+    return;
+  }
+  fetchOrigin(ctx, a.run);
+  const [ok, reason] = cleanUpdate(ctx, a.run, a.approved, a.head);
+  out(ctx, ok ? { ok: true, branch_update: true } : { ok, reason });
+}
+function checkedOutBranches(go) {
+  const res = /* @__PURE__ */ new Set();
+  for (const ln of git(["-C", go, "worktree", "list", "--porcelain"]).stdout.split("\n")) {
+    if (ln.startsWith("branch ")) res.add(ln.slice(ln.indexOf(" ") + 1).replace("refs/heads/", ""));
+  }
+  return res;
+}
+async function cmdEnsureBase(a, ctx) {
+  const go = ctx.config.needRepo();
+  const base = runBase(ctx, a.run);
+  const src = String(ctx.config.base);
+  const localMode = isLocal(ctx, a.run);
+  check(base, BRANCH_RE, "base");
+  const b = base;
+  let created = false;
+  if (localMode) {
+    if (!verify(go, `refs/heads/${b}`)) {
+      git(["-C", go, "branch", b, src]);
+      created = true;
+    }
+    if (checkedOutBranches(go).has(b)) {
+      out(ctx, { ok: false, base: b, error: `${b} is checked out in a worktree; local mode merges into a branch nobody has checked out` });
+      return 1;
+    }
+  } else {
+    git(["-C", go, "fetch", "-q", "origin"], { check: false });
+    if (!verify(go, `refs/remotes/origin/${b}`)) {
+      git(["-C", go, "push", "-q", "origin", `refs/remotes/origin/${src}:refs/heads/${b}`]);
+      created = true;
+    }
+  }
+  out(ctx, { ok: true, base: b, from: src, created, mode: runMode(ctx, a.run) });
+}
+async function cmdLocalMerge(a, ctx) {
+  const slug = check(a.lane, SLUG_RE, "lane slug");
+  const go = ctx.config.needRepo();
+  const base = String(runBase(ctx, a.run));
+  const branch = branchOf(ctx, a.run, slug);
+  const budget = new LockBudget();
+  const head = pyStrip(git(["-C", go, "rev-parse", `refs/heads/${branch}`]).stdout);
+  if (pyTruthy(a.head) && head !== a.head) {
+    out(ctx, { status: "head_moved", head });
+    return;
+  }
+  if (checkedOutBranches(go).has(base)) {
+    out(ctx, { status: "merge_blocked", notes: `${base} is checked out in a worktree; local runs land on a branch nobody has checked out (lw ensure-base)` });
+    return;
+  }
+  for (let i = 0; i < 2; i++) {
+    const baseSha = pyStrip(git(["-C", go, "rev-parse", `refs/heads/${base}`]).stdout);
+    const r = git(["-C", go, "merge-tree", "--write-tree", "--name-only", "--no-messages", baseSha, head], { check: false });
+    const lines = r.stdout.split("\n");
+    if (lines.length && lines[lines.length - 1] === "") lines.pop();
+    if (r.code === 1) {
+      out(ctx, { status: "conflict", files: lines.slice(1).filter((l) => l), notes: `${branch} conflicts with ${base}` });
+      return;
+    }
+    if (r.code) throw new CliError(`git merge-tree: ${pyStrip(r.stderr || r.stdout).slice(-300)}`);
+    const tree = lines[0];
+    if (tree === pyStrip(git(["-C", go, "rev-parse", `${baseSha}^{tree}`]).stdout)) {
+      await updateState(ctx, a.run, slug, { status: "merged", merge_sha: baseSha }, budget);
+      out(ctx, { status: "merged", merge_sha: baseSha, noop: true });
+      return;
+    }
+    const msg = pyTruthy(a.message) ? String(a.message) : `${branch} (lane ${slug})`;
+    const commit = pyStrip(git(["-C", go, "commit-tree", tree, "-p", baseSha, "-m", msg]).stdout);
+    if (git(["-C", go, "update-ref", `refs/heads/${base}`, commit, baseSha], { check: false }).code === 0) {
+      await updateState(ctx, a.run, slug, { status: "merged", merge_sha: commit }, budget);
+      out(ctx, { status: "merged", merge_sha: commit });
+      return;
+    }
+  }
+  out(ctx, { status: "retry", notes: `${base} kept moving during the merge` });
+}
+
+// src/cli/github.ts
+import { spawnSync as spawnSync3 } from "node:child_process";
+import { join as join11 } from "node:path";
+import { setTimeout as sleep6 } from "node:timers/promises";
+var GH_TIMEOUT_MS = 12e4;
+var SHOWN = 300;
+var GhError = class extends Error {
+  full;
+  constructor(full) {
+    super(full.slice(-SHOWN));
+    this.name = "GhError";
+    this.full = full;
+  }
+};
+var DataError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "DataError";
+  }
+};
+var isGhFailure = (e) => e instanceof GhError || e instanceof DataError;
+function dig(obj, ...keys) {
+  let cur = obj;
+  for (const k of keys) {
+    if (!isObj(cur) || !Object.hasOwn(cur, k)) throw new DataError(pyRepr(k));
+    cur = cur[k];
+  }
+  return cur;
+}
+function gh(ctx, args) {
+  const cmd = ghCommand(ctx.env);
+  const r = spawnSync3(cmd, args, { encoding: "utf8", timeout: GH_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024, env: ctx.env, stdio: ["ignore", "pipe", "pipe"] });
+  if (r.error) {
+    const code = r.error.code;
+    if (code === "ETIMEDOUT") throw new CliError(`${cmd} ${args.slice(0, 2).join(" ")}: timed out after ${GH_TIMEOUT_MS / 1e3} s`);
+    throw new CliError(`${cmd}: ${r.error.message}`);
+  }
+  if (r.status !== 0) throw new GhError(pyStrip(r.stderr || r.stdout));
+  try {
+    return JSON.parse(r.stdout);
+  } catch (e) {
+    throw new DataError(`gh api: not JSON: ${e.message}`);
+  }
+}
+function ghApi(ctx, path) {
+  return gh(ctx, ["api", path]);
+}
+function ghGraphql(ctx, query, variables) {
+  const args = ["api", "graphql", "-f", `query=${query}`];
+  for (const [k, v] of Object.entries(variables)) {
+    if (v !== null) args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
+  }
+  return gh(ctx, args);
+}
+function ghRepo(ctx) {
+  return String(ctx.config.ghRepo);
+}
+function prState(ctx, pr) {
+  const p = asObj(ghApi(ctx, `repos/${ghRepo(ctx)}/pulls/${pr}`));
+  const merged = pyTruthy(p.merged);
+  const res = {
+    pr,
+    state: p.state ?? null,
+    merged,
+    merge_sha: merged ? p.merge_commit_sha ?? null : "",
+    draft: pyTruthy(p.draft),
+    head: dig(p, "head", "sha"),
+    branch: dig(p, "head", "ref"),
+    mergeable_state: p.mergeable_state ?? null
+  };
+  if (!merged) {
+    const cmp = asObj(ghApi(ctx, `repos/${ghRepo(ctx)}/compare/${String(dig(p, "base", "ref"))}...${String(dig(p, "head", "sha"))}`));
+    res.behind_by = cmp.behind_by ?? null;
+  }
+  return res;
+}
+async function cmdPrState(a, ctx) {
+  try {
+    out(ctx, prState(ctx, a.pr));
+  } catch (e) {
+    if (!isGhFailure(e)) throw e;
+    out(ctx, { error: e.message });
+  }
+}
+var runId = (r) => pyTruthy(r.id) ? Number(r.id) : 0;
+function checkSummary(ctx, head) {
+  const repo = ghRepo(ctx);
+  const runs = [];
+  for (let page = 1; page <= 10; page++) {
+    const d = asObj(ghApi(ctx, `repos/${repo}/commits/${String(head)}/check-runs?per_page=100&page=${page}`));
+    const got = Array.isArray(d.check_runs) ? d.check_runs.map(asObj) : [];
+    runs.push(...got);
+    if (got.length < 100) break;
+  }
+  const sd = asObj(ghApi(ctx, `repos/${repo}/commits/${String(head)}/status?per_page=100`));
+  for (const st of Array.isArray(sd.statuses) ? sd.statuses.map(asObj) : []) {
+    const state = st.state;
+    runs.push({
+      id: pyTruthy(st.id) ? st.id : 0,
+      name: Object.hasOwn(st, "context") ? st.context : "",
+      details_url: pyTruthy(st.target_url) ? st.target_url : "",
+      status: state === "success" || state === "failure" || state === "error" ? "completed" : "in_progress",
+      conclusion: state !== "error" ? state ?? null : "failure"
+    });
+  }
+  const latest = /* @__PURE__ */ new Map();
+  for (const r of runs) {
+    const n = Object.hasOwn(r, "name") ? pyStr(r.name) : "";
+    const prev = latest.get(n);
+    if (prev === void 0 || runId(r) > runId(prev)) latest.set(n, r);
+  }
+  const res = { pending: [], failed: [], passed: [], missing: [] };
+  for (const n of pySorted(latest.keys())) {
+    const r = latest.get(n);
+    if (r.status !== "completed") res.pending.push(n);
+    else if (r.conclusion === "success" || r.conclusion === "neutral" || r.conclusion === "skipped") res.passed.push(n);
+    else {
+      const url = pyTruthy(r.details_url) ? String(r.details_url) : "";
+      const m = /\/actions\/runs\/(\d+)\/job\/(\d+)/.exec(url);
+      res.failed.push({ name: n, conclusion: r.conclusion ?? null, run_id: m ? m[1] : "", job_id: m ? m[2] : "" });
+    }
+  }
+  if (!latest.size) {
+    res.missing = ["(no check runs yet)"];
+    return res;
+  }
+  const names = [...latest.keys()];
+  res.missing = ctx.config.requiredChecks.map(String).filter((c) => !names.some((n) => n === c || n.startsWith(`${c} `)));
+  return res;
+}
+function keepBrokerAlive(ctx, a) {
+  if (pyTruthy(a.broker)) touch(join11(runDir(ctx, a.run), `broker-${String(a.broker)}.alive`));
+}
+async function cmdCiWait(a, ctx) {
+  const deadline = nowSecs() + waitSecs(a.wait);
+  const pollS = ciPollSecs(ctx.env);
+  let errors = 0;
+  for (; ; ) {
+    keepBrokerAlive(ctx, a);
+    let pending;
+    let failed;
+    let missing;
+    try {
+      const s = checkSummary(ctx, a.head);
+      ({ pending, failed, missing } = s);
+      errors = 0;
+      if (failed.length && !pending.length) {
+        out(ctx, { state: "failure", head: a.head, failed, passed: s.passed.length });
+        return;
+      }
+      if (!pending.length && !missing.length) {
+        out(ctx, { state: "success", head: a.head, passed: s.passed.length });
+        return;
+      }
+    } catch (e) {
+      if (!isGhFailure(e)) throw e;
+      errors++;
+      if (errors >= 3) {
+        out(ctx, { state: "error", head: a.head, error: e.message });
+        return;
+      }
+      pending = ["?"];
+      failed = [];
+      missing = [];
+    }
+    if (stopRequested(ctx, a.run)) {
+      out(ctx, { state: "pending", head: a.head, stop: true });
+      return;
+    }
+    if (nowSecs() >= deadline) {
+      out(ctx, { state: "pending", head: a.head, pending, missing, failed_so_far: failed });
+      return;
+    }
+    await sleep6(pollS * 1e3);
+  }
+}
+var THREADS_QUERY = `query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){
+reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated path line
+comments(first:1){nodes{author{login} body url}}}}}}}`;
+var graphqlRefused = (e) => e instanceof GhError && e.full.toLowerCase().includes("graphql");
+function unresolvedThreads(ctx, pr) {
+  const repo = ghRepo(ctx);
+  const slash = repo.indexOf("/");
+  if (slash < 0) throw new DataError("not enough values to unpack (expected 2, got 1)");
+  const [owner, name] = [repo.slice(0, slash), repo.slice(slash + 1)];
+  let nodes = [];
+  try {
+    let cursor = null;
+    for (; ; ) {
+      const d = ghGraphql(ctx, THREADS_QUERY, { o: owner, r: name, n: pr, c: cursor });
+      const rt = asObj(dig(d, "data", "repository", "pullRequest", "reviewThreads"));
+      const got = dig(rt, "nodes");
+      if (Array.isArray(got)) nodes.push(...got);
+      if (!pyTruthy(dig(rt, "pageInfo", "hasNextPage"))) break;
+      cursor = String(dig(rt, "pageInfo", "endCursor"));
+    }
+  } catch (e) {
+    if (!graphqlRefused(e)) throw e;
+    const got = ghApi(ctx, `repos/${repo}/pulls/${pr}/ccr/review_threads`);
+    if (isObj(got)) {
+      const v = pyTruthy(got.threads) ? got.threads : pyTruthy(got.review_threads) ? got.review_threads : [];
+      nodes = Array.isArray(v) ? v : [];
+    } else {
+      nodes = Array.isArray(got) ? got : [];
+    }
+  }
+  const open = [];
+  for (const raw of nodes) {
+    const t = asObj(raw);
+    if (pyTruthy(t.isResolved) || pyTruthy(t.is_resolved) || pyTruthy(t.resolved)) continue;
+    let first = {};
+    if (isObj(t.comments)) {
+      const ns = asObj(t.comments).nodes;
+      first = pyTruthy(ns) && Array.isArray(ns) ? asObj(ns[0]) : {};
+    }
+    const where = `${Object.hasOwn(t, "path") ? pyStr(t.path) : ""}:${pyTruthy(t.line) ? pyStr(t.line) : ""}`;
+    const author = asObj(first.author);
+    open.push({ id: t.id ?? null, where, author: pyTruthy(author.login) ? author.login : "", url: Object.hasOwn(first, "url") ? first.url : "" });
+  }
+  return open;
+}
+
+// src/cli/gates.ts
+var FULL_SHA_RE = /^[0-9a-f]{40}$/;
+var SHA_RE2 = /^[0-9a-f]{7,40}$/;
+function gateSpec(ctx, run, name) {
+  const gates = runGates(ctx, run);
+  const g = gates.find((x) => x.name === name);
+  if (g) return g;
+  throw new CliError(`unknown gate ${pyRepr(name)}; this run's gates: ${gates.map((x) => pyStr(x.name)).join(", ") || "none"}`);
+}
+async function gateCi(a, ctx) {
+  const { pending, failed, passed, missing } = checkSummary(ctx, a.head);
+  if (failed.length && !pending.length) return { state: "fail", failed };
+  if (!pending.length && !missing.length) return { state: "pass", passed: passed.length };
+  return { state: "pending", pending, missing };
+}
+async function gateThreads(a, ctx) {
+  const open = unresolvedThreads(ctx, a.pr);
+  return open.length ? { state: "fail", threads: open } : { state: "pass" };
+}
+async function stopGate(pidFile) {
+  const info = asObj(readJson(pidFile, {}));
+  const pid = info.pid;
+  if (typeof pid === "number" && Number.isInteger(pid) && pid > 1) {
+    const now = signalable(pid) ? procStarted(pid) : null;
+    if (!(now && pyTruthy(info.started) && now !== info.started)) await killSession(pid);
+  }
+  rmSync3(pidFile, { force: true });
+}
+function readLines(p) {
+  try {
+    return pySplitlines(readFileSync7(p, "utf8"));
+  } catch {
+    return [];
+  }
+}
+async function gateLocal(a, ctx, g, start) {
+  const lane2 = a.lane;
+  const head = a.head;
+  const d = join12(laneDir(ctx, a.run, lane2), "gates");
+  mkdirSync9(d, { recursive: true });
+  const key = `${check(g.name, NAME_RE, "gate name")}-${head.slice(0, 12)}`;
+  const resF = join12(d, `${key}.json`);
+  const logF = join12(d, `${key}.log`);
+  const pidF = join12(d, `${key}.pid`);
+  const res = readJson(resF, null);
+  if (res !== null) {
+    const r = asObj(res);
+    if (r.rc === 0) return { state: "pass" };
+    const tail = readLines(logF).slice(-80);
+    const ci = join12(laneDir(ctx, a.run, lane2), "ci");
+    mkdirSync9(ci, { recursive: true });
+    const f = join12(ci, `gate-${key}.md`);
+    const rc = Object.hasOwn(r, "rc") ? pyStr(r.rc) : "None";
+    writeAtomic(f, `# Gate ${pyStr(g.name)} failed at ${head}
+
+Command: \`${pyStr(g.run)}\` (exit ${rc})
+
+\`\`\`
+${tail.join("\n")}
+\`\`\`
+`);
+    return { state: "fail", rc: r.rc ?? null, file: f };
+  }
+  const info = asObj(readJson(pidF, {}));
+  if (pidAlive(info.pid, info.started)) return { state: "pending", running: g.name };
+  if (!start) return { state: "pending", queued: g.name };
+  for (const old of globSorted(d, "*.pid")) {
+    await stopGate(old);
+  }
+  const go = ctx.config.needRepo();
+  const path = join12(worktreesRoot(ctx), `gate-${lane2}`);
+  if (!isLocal(ctx, a.run)) {
+    const branch = branchOf(ctx, a.run, lane2);
+    git(["-C", go, "fetch", "-q", "origin", `${branch}:refs/remotes/origin/${branch}`], { check: false });
+  }
+  if (exists(join12(path, ".git"))) {
+    git(["-C", path, "reset", "-q", "--hard"]);
+    git(["-C", path, "clean", "-fdq"]);
+    git(["-C", path, "checkout", "-q", "--detach", head]);
+  } else {
+    git(["-C", go, "worktree", "add", "-q", "--detach", path, head]);
+  }
+  const rawSetup = Object.hasOwn(g, "setup") ? g.setup : ctx.config.worktreeSetup;
+  const setup = pyTruthy(rawSetup) ? String(rawSetup) : "true";
+  const timeoutMin = Object.hasOwn(g, "timeoutMin") ? Math.trunc(Number(g.timeoutMin)) : 30;
+  const q = shellQuote(resF);
+  const script = `( ${setup} ) && timeout ${timeoutMin}m bash -c ${shellQuote(String(g.run))}; rc=$?; printf '{"rc": %d}' $rc > ${q}.tmp && mv ${q}.tmp ${q}`;
+  const proc = spawnDetached(script, { cwd: path, logFile: logF, env: ctx.env });
+  writeAtomic(pidF, pyJson({ pid: proc.pid, started: procStarted(proc.pid), head, ts: nowSecs() }));
+  return { state: "pending", started: g.name };
+}
+async function gateOwner(a, ctx) {
+  const raw = readJson(join12(laneDir(ctx, a.run, a.lane), "owner-approval.json"), null);
+  const ap = asObj(raw);
+  if (!pyTruthy(raw) || !isObj(raw) || pyTruthy(a.pr) && pyTruthy(ap.pr) && Number(ap.pr) !== Number(a.pr)) {
+    return { state: "awaiting_owner", notes: "no owner approval for this PR" };
+  }
+  if (ap.head === a.head) return { state: "pass", approved: a.head };
+  fetchOrigin(ctx, a.run);
+  const [ok, reason] = cleanUpdate(ctx, a.run, String(ap.head), a.head);
+  if (ok) return { state: "pass", approved: ap.head, branch_update: true };
+  return { state: "awaiting_owner", notes: `the owner approved ${pyStr(ap.head)}; ${String(a.head)} is not that head or a clean branch update of it: ${reason}` };
+}
+var GATE_FNS = {
+  ci: (a, ctx) => gateCi(a, ctx),
+  threads: (a, ctx) => gateThreads(a, ctx),
+  local: gateLocal,
+  "owner-approval": (a, ctx) => gateOwner(a, ctx)
+};
+var onGitHub = (g) => g.kind === "ci" || g.kind === "threads";
+async function cmdGate(a, ctx) {
+  check(a.lane, SLUG_RE, "lane slug");
+  const names = String(a.gates ?? "").split(",").filter((n) => n);
+  if (!SHA_RE2.test(typeof a.head === "string" ? a.head : "")) throw new CliError("--head must be a commit sha (hex)");
+  const specs = names.map((n) => gateSpec(ctx, a.run, n));
+  if (isLocal(ctx, a.run) && specs.some(onGitHub)) throw new CliError("ci and threads gates need GitHub PRs; this run is local");
+  if (a.rerun) {
+    for (const g of specs) {
+      if (g.kind === "local") {
+        const key = join12(laneDir(ctx, a.run, a.lane), "gates", `${pyStr(g.name)}-${a.head.slice(0, 12)}`);
+        await stopGate(`${key}.pid`);
+        rmSync3(`${key}.json`, { force: true });
+      }
+    }
+  }
+  if (specs.some(onGitHub) && !pyTruthy(a.pr) && !isLocal(ctx, a.run)) throw new CliError("--pr is required for ci and threads gates");
+  const deadline = nowSecs() + waitSecs(a.wait);
+  const slow = specs.some(onGitHub);
+  const pollS = slow ? ciPollSecs(ctx.env) : pollSecs(ctx.env);
+  let errors = 0;
+  for (; ; ) {
+    keepBrokerAlive(ctx, a);
+    const results = [];
+    let pending = false;
+    let localBusy = false;
+    try {
+      for (const g of specs) {
+        const fn = GATE_FNS[g.kind];
+        if (!fn) throw new CliError(`gate ${pyRepr(g.name)}: unknown kind ${pyRepr(g.kind)}`);
+        const r0 = await fn(a, ctx, g, !localBusy);
+        localBusy = localBusy || g.kind === "local" && r0.state === "pending";
+        const r = { ...r0, gate: g.name, kind: g.kind };
+        results.push(r);
+        if (r.state === "fail" || r.state === "awaiting_owner") {
+          out(ctx, { state: r.state, gate: g.name, kind: g.kind, head: a.head, result: r, gates: results });
+          return;
+        }
+        pending = pending || r.state === "pending";
+      }
+      errors = 0;
+    } catch (e) {
+      if (!isGhFailure(e)) throw e;
+      errors++;
+      if (errors >= 3) {
+        out(ctx, { state: "error", head: a.head, error: e.message });
+        return;
+      }
+      pending = true;
+    }
+    if (!pending) {
+      out(ctx, { state: "pass", head: a.head, gates: results });
+      return;
+    }
+    if (stopRequested(ctx, a.run)) {
+      out(ctx, { state: "pending", head: a.head, stop: true });
+      return;
+    }
+    if (nowSecs() >= deadline) {
+      out(ctx, { state: "pending", head: a.head, gates: results });
+      return;
+    }
+    await sleep7(Math.min(pollS, Math.max(deadline - nowSecs(), 0.05)) * 1e3);
+  }
+}
+async function cmdOwnerApprove(a, ctx) {
+  const slug = check(a.lane, SLUG_RE, "lane slug");
+  if (!FULL_SHA_RE.test(typeof a.head === "string" ? a.head : "")) throw new CliError("--head must be the full 40-character head sha the owner approved");
+  if (!pyTruthy(a.pr) && !isLocal(ctx, a.run)) throw new CliError("--pr is required: the PR the owner approved");
+  writeAtomic(join12(laneDir(ctx, a.run, slug), "owner-approval.json"), pyJson({ pr: a.pr, head: a.head, ts: nowRounded() }));
+  const rid = `${slug}-owner-${randomUUID3().replaceAll("-", "").slice(0, 8)}`;
+  const req = { id: rid, type: "merge", from: `${slug}/owner`, question: pyJson({ pr: a.pr, head: a.head }), worktree: "", ts: nowRounded() };
+  writeAtomic(join12(reqDir(ctx, a.run, "new"), `${rid}.json`), pyJson(req));
+  await updateState(ctx, a.run, slug, { status: "active", stage: "merge", owner_approved: a.head }, new LockBudget());
+  out(ctx, { approved: true, id: rid, merger_alive: brokerAlive(ctx, a.run, "merge") });
+}
+
+// src/cli/profile.ts
+import { mkdirSync as mkdirSync10, readFileSync as readFileSync8 } from "node:fs";
+import { basename as basename5, dirname as dirname6, isAbsolute as isAbsolute2, join as join13 } from "node:path";
+var isObj3 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+function readText2(path) {
+  try {
+    return readFileSync8(path, "utf8");
   } catch (e) {
     throw new CliError(`cannot read ${path}: ${e.message}`);
   }
@@ -1934,7 +2849,7 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
   const proj = basename5(dir) === ".lanewright" ? dirname6(dir) : dir;
   let raw;
   try {
-    raw = JSON.parse(readText(f));
+    raw = JSON.parse(readText2(f));
   } catch (e) {
     if (e instanceof CliError) throw e;
     throw new CliError(`${f} is not JSON: ${e.message}`);
@@ -1943,7 +2858,7 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
   const inline = (v) => {
     if (typeof v === "string" && v.startsWith("@")) {
       const rel = v.slice(1);
-      return stripNewlines(readText(isAbsolute2(rel) ? rel : `${dir}/${rel}`));
+      return stripNewlines(readText2(isAbsolute2(rel) ? rel : `${dir}/${rel}`));
     }
     if (Array.isArray(v)) return v.map(inline);
     if (isObj3(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, inline(x)]));
@@ -1959,7 +2874,7 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
   if (!fullmatch(REPO_RE, prof.repo)) errs.push("repo must be owner/name of the GitHub repository");
   prof.root = absp(pyTruthy(prof.root) ? prof.root : ".");
   const root = pyStr(prof.root);
-  if (!exists(join9(root, ".git"))) errs.push(`root ${root} is not a git checkout`);
+  if (!exists(join13(root, ".git"))) errs.push(`root ${root} is not a git checkout`);
   prof.worktrees = pyTruthy(absp(prof.worktrees)) ? absp(prof.worktrees) : `${root}-worktrees`;
   prof.state = pyTruthy(absp(prof.state)) ? absp(prof.state) : `${pyStr(prof.worktrees)}/.lanewright`;
   if (pyTruthy(prof.toolsDir)) prof.toolsDir = absp(prof.toolsDir);
@@ -2033,8 +2948,8 @@ async function cmdProfile(a, ctx) {
   }
   if (a.write) {
     const st = prof.state;
-    mkdirSync8(st, { recursive: true });
-    writeAtomic(join9(st, "profile.json"), pyJson(prof, 1));
+    mkdirSync10(st, { recursive: true });
+    writeAtomic(join13(st, "profile.json"), pyJson(prof, 1));
   }
   out(ctx, a.quiet ? { ok: true, state: prof.state, cli: prof.cli } : prof);
   return 0;
@@ -2064,7 +2979,15 @@ var HANDLERS = {
   claim: cmdClaim,
   "release-worker": cmdReleaseWorker,
   agents: cmdAgents,
-  profile: cmdProfile
+  profile: cmdProfile,
+  worktree: cmdWorktree,
+  "pr-state": cmdPrState,
+  "ci-wait": cmdCiWait,
+  gate: cmdGate,
+  "head-check": cmdHeadCheck,
+  "owner-approve": cmdOwnerApprove,
+  "ensure-base": cmdEnsureBase,
+  "local-merge": cmdLocalMerge
 };
 var needsState = (a) => !NO_STATE_COMMANDS.has(a.cmd) && !(a.cmd === "agents" && (!a.install || pyTruthy(a.dir)));
 async function main(argv, opts) {
@@ -2083,6 +3006,7 @@ async function main(argv, opts) {
     if (!handler) throw new CliError(`lw ${a.cmd}: not available in this version of the Node CLI yet`);
     const stopRun = typeof a.run === "string" && a.run ? a.run : null;
     const ctx = { config, stopRun, io, env: opts.env, cwd: opts.cwd, cliPath: opts.cliPath };
+    if (stopRun) adoptSilently(ctx, stopRun);
     return await handler(a, ctx) ?? 0;
   } catch (e) {
     if (e instanceof UsageError) {

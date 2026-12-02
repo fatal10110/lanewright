@@ -5,6 +5,7 @@ import { mkdirSync, rmSync, unlinkSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { NAME_RE, reviewWorktreeName } from '../shared/names.ts'
+import { markAdopted } from './adopt.ts'
 import type { Args } from './args.ts'
 import { exists, globSorted, readJson, resolvePath, touch, writeAtomic } from './fsx.ts'
 import { check, out, runDir, stopRequested } from './io.ts'
@@ -115,8 +116,12 @@ export async function cmdPause(a: Args, ctx: Ctx): Promise<void> {
   out(ctx, { paused: waitSecs(a.secs) })
 }
 
-/** Before relaunching a stopped or drained run: clear its STOP and DRAIN markers. */
+/**
+ * Before relaunching a stopped or drained run: clear its STOP and DRAIN markers. It also adopts the
+ * run: a run the Python CLI started takes new work again once its workflows have stopped.
+ */
 export async function cmdResume(a: Args, ctx: Ctx): Promise<void> {
+  markAdopted(runDir(ctx, a.run))
   const cleared: string[] = []
   for (const name of ['STOP', 'DRAIN']) {
     const f = join(runDir(ctx, a.run), name)
