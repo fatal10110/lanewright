@@ -24,7 +24,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `repo` | required | GitHub `owner/name` the PRs go to |
 | `root` | `.` | the git checkout lane worktrees are cut from (the primary checkout; agents never write in it) |
 | `worktrees` | `<root>-worktrees` | where lane (`wf-<slug>`) and review (`review-<slug>`) worktrees live |
-| `state` | `<worktrees>/.lanewright` | run state: `<state>/<run>/` per run, `<state>/profile.json` |
+| `state` | `<worktrees>/.lanewright` | run state: `<state>/<run>/` per run, `<state>/profile.json`; must be on a local filesystem (the CLI's locks are POSIX `fcntl` locks) |
 | `base` | `main` | the branch lanes start from and merge into |
 | `branch` | `wf/{slug}` | a lane's branch; a lane's own `branch` wins |
 | `branchPattern` | none | a regular expression every lane branch must match in full (`lw validate`). While the CLI moves from Python to Node, write a pattern both dialects read the same way: no named groups (neither `(?P<name>…)` nor `(?<name>…)`; a plain group `(…)` does the same job), no `\A`, `\Z` or `\z`, no inline flags such as `(?i)`, no `(?#…)` comments and no `{,n}` (write `{0,n}`). The Node CLI reads it as a JavaScript RegExp and `lw profile` refuses the Python-only forms by name |
