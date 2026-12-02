@@ -28,7 +28,7 @@ its saved state.
 | --- | --- |
 | `engine/lanes.js` | the Workflow script: lane lifecycle, tracks, waves, merger and helper brokers, built from `src/engine/` (the run context and runtime passed in, `lw` command builders, agents, prompts, lifecycle, roles, brokers) and `src/shared/` (statuses, names, the prompt markers in `protocol.ts`) |
 | `cli/lw.mjs`, `cli/lw-main.mjs` | the mailbox and run-state CLI (lane boxes, request queues, lane claims, barrier, worktrees, gates, PR state, plan validation and graph view, profile resolution), built from `src/cli/` and `src/shared/`; `lw.mjs` is the entry point with the Node version check |
-| `cli/lw.py` | a forwarder that runs `node cli/lw.mjs` with the same arguments, so sessions, profiles and `stopTools` from before 0.2.0 still work (kept for one release: removed in the release after 0.2.0) |
+| `cli/lw.py` | a forwarder that runs `node cli/lw.mjs` with the same arguments, so sessions, profiles and `stopTools` from before 0.2.0 still work (kept for one release: removed in 0.3.0) |
 | `agents/lw-*.md` | slim agent types, one per role: only the tools it uses, a small model and a turn cap for the mechanical roles; `lw agents --install` copies them into a project |
 | `skills/plan/` | the skill that breaks a big piece of work into a dependency-graph plan |
 | `skills/run/` | the skill that launches, monitors and resumes a run |

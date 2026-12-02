@@ -1,4 +1,4 @@
-// Run adoption (docs/refactor-plan.md, "Upgrade path"): decided by evidence, not by a missing marker.
+// Run adoption (docs/history/refactor-plan.md, "Upgrade path"): decided by evidence, not by a missing marker.
 // Only the Python CLI leaves 0-byte `.lock` files in a run (its fcntl locks); this CLI's locks live
 // in SQLite databases named after them (lock.ts), so it never creates one. A run with such files and no
 // `<run>/.lw-runtime` marker was started by the Python CLI: it refuses only the commands that start

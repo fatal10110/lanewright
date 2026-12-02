@@ -8,7 +8,7 @@
 // SQLite holds POSIX fcntl locks, which the kernel drops when the process dies, so a killed holder
 // never leaves a stale lock and nothing here detects or breaks one.
 //
-// Rules this module enforces (docs/refactor-plan.md, "Locks"):
+// Rules this module enforces (docs/history/refactor-plan.md, "Locks"):
 // - Exactly one handle per lock file per process. Closing any descriptor of a file drops all of
 //   the process's fcntl locks on it, so nothing outside this module may name or open a `*.lock.db`
 //   file (tests/cli/lock.test.ts checks src/ for it). A name that does not end in `.lock` is refused.

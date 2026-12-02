@@ -17,7 +17,7 @@ it) and prints it. The printed JSON is the `profile` argument of every Workflow 
 ### Breaking changes in 0.2.0 (the Node CLI)
 
 - The CLI is `cli/lw.mjs` and needs Node.js 22.13 or later; `lw profile` now writes a `cli` that ends
-  in `.mjs`. `cli/lw.py` stays for one release as a forwarder to it (it is removed in the release after 0.2.0).
+  in `.mjs`. `cli/lw.py` stays for one release as a forwarder to it (it is removed in 0.3.0).
 - The engine refuses a profile whose `cli` ends in `.py`: rerun `lw profile --write` with the updated
   plugin and pass the profile it prints.
 - `branchPattern` is a JavaScript `RegExp` (below); the Python-only forms are refused by name.
