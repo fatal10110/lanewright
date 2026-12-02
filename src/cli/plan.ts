@@ -15,7 +15,7 @@ import { CliError } from './errors.ts'
 import { exists, listSorted, readJson } from './fsx.ts'
 import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
-import { asObj, setKeys, statusLine, updateState } from './mailbox.ts'
+import { asObj, setKeys, statusLine, unclaimed, updateState } from './mailbox.ts'
 import { LockBudget, nowRounded, nowSecs, poll, waitSecs } from './wait.ts'
 import { cmpCodePoints, pyEq, pyGet, pyIn, pyRepr, pyStr, pyStrip, pyTruthy } from './pycompat.ts'
 
@@ -254,9 +254,10 @@ export function withTouched(l: Obj, st: Obj): Obj {
   return touched.length ? { ...l, touches: [...(pyGet(l, 'touches', []) as string[]), ...touched] } : l
 }
 
-/** The paths of a lane's recorded `touched` that lie outside its declared touches. */
+/** The paths of a lane's recorded `touched` that lie outside its declared touches (none when it declares none). */
 export function outsideTouches(l: Obj, st: Obj): string[] {
   const declared = (pyGet(l, 'touches', []) as string[]).map(normPath)
+  if (!declared.length) return [] // a lane without declared touches has no outside
   const touched = Array.isArray(st.touched) ? (st.touched as string[]) : []
   return touched.filter((p) => {
     const x = normPath(p)
@@ -479,6 +480,8 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
   const skipped: string[] = []
   // Lanes pending only on an overlap: slug -> the lane they wait on and why (shown by lw status).
   const waits = new Map<string, Obj>()
+  // Lanes pending on deps: slug -> the deps that have not landed yet.
+  const depWaits = new Map<string, string[]>()
   const noteWaits = async (s: string, w: Obj | null) => {
     const prev = asObj(state(s).waits_on)
     if (w) waits.set(s, w)
@@ -509,6 +512,7 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
     }
     if (!ds.every((d) => SATISFIED.has(status(d)))) {
       await noteWaits(s, null)
+      depWaits.set(s, ds.filter((d) => !SATISFIED.has(status(d))))
       pending.push(s)
       continue
     }
@@ -532,7 +536,8 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
       pending.push(s)
       continue
     }
-    const prev = { ...state(s) }
+    // A lane that only waited on an overlap before has no previous state: it starts fresh.
+    const prev = unclaimed(state(s)) ? {} : { ...state(s) }
     await updateState(ctx, a.run, s, {
       claim: { worker: a.worker, epoch: a.epoch, ts: nowRounded(), retried },
       ...(retried || recovered ? { status: 'active' } : {}),
@@ -542,8 +547,22 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
   }
   // Nothing runs and nothing was claimed: a lane that waits only on an open PR's overlap waits for a
   // later epoch (the holder retried and landed), so this epoch ends. It stays pending, never skipped.
-  if (!running.length && pending.every((s) => waits.has(s))) {
-    const waitingOn = pending.map((s) => `${s} waits on ${waits.get(s)!.lane}: ${waits.get(s)!.why}`)
+  // A lane pending on deps that (transitively) wait on an overlap waits with them.
+  const memoWaiting = new Map<string, boolean>()
+  const waiting = (s: string): boolean => {
+    let v = memoWaiting.get(s)
+    if (v === undefined) {
+      memoWaiting.set(s, false) // a dep cycle never counts as waiting
+      const ds = depWaits.get(s)
+      v = waits.has(s) || (ds !== undefined && pending.includes(s) && ds.every((d) => pending.includes(d) && waiting(d)))
+      memoWaiting.set(s, v)
+    }
+    return v
+  }
+  if (!running.length && pending.every(waiting)) {
+    const waitingOn = pending.map((s) => waits.has(s)
+      ? `${s} waits on ${waits.get(s)!.lane}: ${waits.get(s)!.why}`
+      : `${s} waits on ${depWaits.get(s)!.join(', ')} (dep)`)
     return { done: true, skipped, waiting_owner: waitingOwner, ...(waitingOn.length ? { waiting_on: waitingOn } : {}) }
   }
   if (!running.length && draining()) return { done: true, drain: true, skipped, pending }

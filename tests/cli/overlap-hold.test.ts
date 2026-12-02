@@ -125,3 +125,45 @@ test('lw touched records the paths a head changed since it left the base', (t) =
   assert.deepEqual([st.touched, st.touched_head], [['README.md', 'src/x.ts'], head])
   assert.equal(c.raw(['touched', '--run', 'r', '--lane', 'a', '--head', 'HEAD']).status, 1, '--head must be a sha')
 })
+
+test('a lane whose dep waits on an overlap waits with it: the epoch ends done, both stay pending', (t) => {
+  const c = new HoldCase(t)
+  c.plan([lane('a', { touches: ['src/a'] }), lane('b', { touches: ['src/a'] }), lane('c', { deps: ['b'] }), lane('e', { deps: ['c'] })])
+  c.put('a', { status: 'ready', pr: 7, claim: { worker: 'w9', epoch: '0', done: true } })
+  assert.deepEqual(c.claim('w1'), {
+    done: true, skipped: [], waiting_owner: [],
+    waiting_on: ['b waits on a: touches src/a ~ src/a', 'c waits on b (dep)', 'e waits on c (dep)'],
+  }, 'nothing runs: the chain waits for a later epoch instead of claiming forever')
+  assert.equal(c.st('b').status, undefined, 'b stays pending, never skipped')
+  assert.equal(c.st('c').status, undefined, 'c stays pending, never skipped')
+})
+
+test('a lane pending on a dep that does not wait on an overlap still makes the worker wait', (t) => {
+  const c = new HoldCase(t)
+  c.plan([lane('a', { touches: ['src/a'] }), lane('b', { touches: ['src/a'] }), lane('d'), lane('c', { deps: ['b', 'd'] })])
+  c.put('a', { status: 'ready', pr: 7, claim: { worker: 'w9', epoch: '0', done: true } })
+  assert.equal(c.claim('w1').lane, 'd')
+  assert.deepEqual(c.claim('w2'), { wait: true }, 'd runs: c waits for it')
+})
+
+test('a never-claimed lane that waits on an overlap has no status line and starts fresh', (t) => {
+  const c = new HoldCase(t)
+  c.plan([lane('a', { touches: ['src/a'] }), lane('b', { touches: ['src/a'] })])
+  c.put('a', { status: 'ready', pr: 7, claim: { worker: 'w9', epoch: '0', done: true } })
+  c.claim('w1')
+  const s = c.cli(['status', '--run', 'r'])
+  assert.deepEqual(s.lines, ['a|ready||7|'], 'b is not shown as an active lane')
+  assert.deepEqual(s.waits_on, { b: 'a: touches src/a ~ src/a' })
+  c.cli(['state', '--run', 'r', '--lane', 'a', '--set', 'status=merged'])
+  const r = c.claim('w1', '--epoch', '1')
+  assert.equal(r.lane, 'b')
+  assert.equal(r.prev_line, '', 'b has no previous state to resume')
+})
+
+test('outside_touches is reported only for a lane that declares touches', (t) => {
+  const c = new HoldCase(t)
+  c.plan([lane('a', { touches: ['src/a'] }), lane('n')])
+  c.put('a', { status: 'active', touched: ['src/a/x.ts', 'README.md'], claim: { worker: 'w1', epoch: '1' } })
+  c.put('n', { status: 'active', touched: ['README.md'], claim: { worker: 'w2', epoch: '1' } })
+  assert.deepEqual(c.cli(['status', '--run', 'r']).outside_touches, { a: ['README.md'] })
+})

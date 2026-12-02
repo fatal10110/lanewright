@@ -162,6 +162,19 @@ export function allStates(ctx: Ctx, run: unknown): [string, Obj][] {
   return res
 }
 
+/**
+ * A lane no worker ever claimed: its state holds only what lw claim records for a lane that waits
+ * on an overlap (waits_on). It is not under way, so it has no status line (and no previous state).
+ */
+export function unclaimed(st: Obj): boolean {
+  return Object.keys(st).every((k) => k === 'lane' || k === 'updated' || k === 'waits_on')
+}
+
+/** The status lines of the lanes that began (claimed at least once). */
+export function statusLines(states: ReadonlyArray<[string, Obj]>): string[] {
+  return states.filter(([, v]) => !unclaimed(v)).map(([k, v]) => statusLine(k, v))
+}
+
 /** slug|status|stage|pr|round, the compact line agents read. */
 export function statusLine(slug: string, st: Obj): string {
   return [slug, pyGet(st, 'status', 'active'), pyGet(st, 'stage', ''), pyGet(st, 'pr', ''), pyGet(st, 'round', '')]
@@ -176,7 +189,7 @@ export function statusLine(slug: string, st: Obj): string {
  */
 export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
   const states = allStates(ctx, a.run)
-  const res: Obj = { lines: states.map(([k, v]) => statusLine(k, v)) }
+  const res: Obj = { lines: statusLines(states) }
   const by = new Map(planLanes(runPlan(ctx, a.run)).filter(isObj).map((l) => [l.slug, l]))
   const stateOf = new Map(states)
   const waitsOn: Obj = {}

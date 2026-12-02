@@ -236,21 +236,28 @@ export function world(cap: number, scen: any) {
     const overlap = (a: any, b: any) => (a.hot || []).some((h: string) => (b.hot || []).includes(h))
       || paths(a).some(x => paths(b).some(y => x === y || x.startsWith(y + '/') || y.startsWith(x + '/')))
     // An unmerged lane with a PR holds its touches whether it runs or not (two holders: plan order).
-    const holds = (l: any) => !['merged', 'no_change'].includes(st(l.slug)) && !running.includes(l) && !!(state[l.slug] || {}).pr
+    const holds = (l: any) => !['merged', 'no_change'].includes(st(l.slug)) && !running.includes(l) && !!((state[l.slug] || {}).pr || (state[l.slug] || {}).head)
     const waits: string[] = []
+    const waiting = new Set<string>() // lanes pending on an overlap, or on deps that wait on one
+    const depPending: any[] = []
     for (const l of lanes) {
       const deps: string[] = l.deps || []
       const recovered = st(l.slug) === 'skipped' && !deps.some(dead)
       if (claimed[l.slug] || ['merged', 'no_change', 'skipped', 'unresolved', 'failed', 'awaiting_owner', 'ready', 'merge_blocked'].includes(st(l.slug)) && !(scen.$retry || []).includes(l.slug) && !recovered) continue
       if (deps.some(dead)) { set(l.slug, { status: 'skipped' }); skipped.push(l.slug); continue }
-      if (!deps.every(d => ['merged', 'no_change'].includes(st(d)))) continue
+      if (!deps.every(d => ['merged', 'no_change'].includes(st(d)))) { depPending.push(l); continue }
       const blocker = [...running, ...lanes.filter(h => h !== l && holds(h) && !(holds(l) && lanes.indexOf(l) < lanes.indexOf(h)))].find(r => overlap(l, r))
-      if (blocker) { waits.push(`${l.slug} waits on ${blocker.slug}`); continue }
+      if (blocker) { waits.push(`${l.slug} waits on ${blocker.slug}`); waiting.add(l.slug); continue }
       claimed[l.slug] = 'run'
       const prev = state[l.slug]
       return { lane: l.slug, prev_line: prev ? `${l.slug}|${prev.status || 'active'}|${prev.stage || ''}|${prev.pr || ''}|${prev.round || ''}` : '', retried: (scen.$retry || []).includes(l.slug), skipped }
     }
     // Nothing runs: a lane that waits only on an open PR's overlap waits for a later epoch.
+    // A lane pending on deps that (transitively) wait on an overlap waits with them (plan order is dep order).
+    for (const l of depPending) {
+      const open = (l.deps || []).filter((d: string) => !['merged', 'no_change'].includes(st(d)))
+      if (open.every((d: string) => waiting.has(d))) { waiting.add(l.slug); waits.push(`${l.slug} waits on ${open.join(', ')} (dep)`) }
+    }
     if (!running.length && lanes.filter(l => !claimed[l.slug] && !st(l.slug)).length <= waits.length) return { done: true, skipped, ...(waits.length ? { waiting_on: waits } : {}) }
     await tick(3)
     return { wait: true, skipped }

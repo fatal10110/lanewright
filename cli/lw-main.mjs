@@ -1258,6 +1258,7 @@ function withTouched(l, st) {
 }
 function outsideTouches(l, st) {
   const declared = pyGet(l, "touches", []).map(normPath);
+  if (!declared.length) return [];
   const touched = Array.isArray(st.touched) ? st.touched : [];
   return touched.filter((p) => {
     const x = normPath(p);
@@ -1432,6 +1433,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
   const waitingOwner = [];
   const skipped = [];
   const waits = /* @__PURE__ */ new Map();
+  const depWaits = /* @__PURE__ */ new Map();
   const noteWaits = async (s, w) => {
     const prev = asObj(state(s).waits_on);
     if (w) waits.set(s, w);
@@ -1461,6 +1463,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
     }
     if (!ds.every((d) => SATISFIED.has(status(d)))) {
       await noteWaits(s, null);
+      depWaits.set(s, ds.filter((d) => !SATISFIED.has(status(d))));
       pending.push(s);
       continue;
     }
@@ -1482,7 +1485,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
       pending.push(s);
       continue;
     }
-    const prev = { ...state(s) };
+    const prev = unclaimed(state(s)) ? {} : { ...state(s) };
     await updateState(ctx, a.run, s, {
       claim: { worker: a.worker, epoch: a.epoch, ts: nowRounded(), retried },
       ...retried || recovered ? { status: "active" } : {},
@@ -1490,8 +1493,19 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
     }, budget);
     return claimAnswer(s, prev, retried, { skipped });
   }
-  if (!running.length && pending.every((s) => waits.has(s))) {
-    const waitingOn = pending.map((s) => `${s} waits on ${waits.get(s).lane}: ${waits.get(s).why}`);
+  const memoWaiting = /* @__PURE__ */ new Map();
+  const waiting = (s) => {
+    let v = memoWaiting.get(s);
+    if (v === void 0) {
+      memoWaiting.set(s, false);
+      const ds = depWaits.get(s);
+      v = waits.has(s) || ds !== void 0 && pending.includes(s) && ds.every((d) => pending.includes(d) && waiting(d));
+      memoWaiting.set(s, v);
+    }
+    return v;
+  };
+  if (!running.length && pending.every(waiting)) {
+    const waitingOn = pending.map((s) => waits.has(s) ? `${s} waits on ${waits.get(s).lane}: ${waits.get(s).why}` : `${s} waits on ${depWaits.get(s).join(", ")} (dep)`);
     return { done: true, skipped, waiting_owner: waitingOwner, ...waitingOn.length ? { waiting_on: waitingOn } : {} };
   }
   if (!running.length && draining()) return { done: true, drain: true, skipped, pending };
@@ -1648,12 +1662,18 @@ function allStates(ctx, run) {
   }
   return res;
 }
+function unclaimed(st) {
+  return Object.keys(st).every((k) => k === "lane" || k === "updated" || k === "waits_on");
+}
+function statusLines(states) {
+  return states.filter(([, v]) => !unclaimed(v)).map(([k, v]) => statusLine(k, v));
+}
 function statusLine(slug, st) {
   return [slug, pyGet(st, "status", "active"), pyGet(st, "stage", ""), pyGet(st, "pr", ""), pyGet(st, "round", "")].map((x) => x === null || x === void 0 ? "" : pyStr(x)).join("|");
 }
 async function cmdStatus(a, ctx) {
   const states = allStates(ctx, a.run);
-  const res = { lines: states.map(([k, v]) => statusLine(k, v)) };
+  const res = { lines: statusLines(states) };
   const by = new Map(planLanes(runPlan(ctx, a.run)).filter(isObj2).map((l) => [l.slug, l]));
   const stateOf = new Map(states);
   const waitsOn = {};
@@ -1795,7 +1815,7 @@ async function cmdBarrier(a, ctx) {
   const deadline = nowSecs() + waitSecs(a.wait);
   for (; ; ) {
     if (tracks.every((t) => exists(done(t)))) {
-      out(ctx, { passed: true, lines: allStates(ctx, a.run).map(([k, v]) => statusLine(k, v)) });
+      out(ctx, { passed: true, lines: statusLines(allStates(ctx, a.run)) });
       return;
     }
     if (stopRequested(ctx, a.run)) {

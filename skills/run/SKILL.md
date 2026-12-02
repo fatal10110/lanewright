@@ -166,9 +166,10 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
 
 ## Step 4: monitor, stop, resume
 
-- `lw status --run <run>` prints `slug|status|stage|pr|round` per lane, `waits_on` (the lane a
-  pending lane waits on, and the overlap) and `outside_touches` (paths a lane changed outside its
-  declared `touches`). Each lane directory
+- `lw status --run <run>` prints `slug|status|stage|pr|round` per lane that began, `waits_on` (the
+  lane a pending lane waits on, and the overlap) and `outside_touches` (paths a lane that declares
+  `touches` changed outside them). A lane whose deps wait on an overlap waits with them: the epoch
+  ends with both in the claim's `waiting_on`. Each lane directory
   (`<state>/<run>/lanes/<slug>/`) holds `brief.md`, `worklog.md`, `reviews/r<N>.md`, `ci/c<N>.md`
   and the mailboxes.
 - Terminal statuses: `merged`, `ready` (pr-only: clean and gated, PR open), `awaiting_owner`
