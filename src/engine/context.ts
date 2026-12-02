@@ -1,7 +1,7 @@
 // The run context: the arguments and the resolved profile, read once per run by buildContext, plus
 // the run's mutable state. Nothing here is a module binding: main() builds one RunContext per
 // Workflow run and passes it down, so a prompt function is a pure function of (ctx, lane, ...).
-import { DEFAULT_BRANCH, INTEGRATE_MODES, REPO_RE, SLUG_RE, AGENT_ROLES, NAME_RE, fullmatch, laneBranch, laneWorktreeName, normalizeGates, reviewWorktreeName } from '../shared/names.ts'
+import { DEFAULT_BRANCH, INTEGRATE_MODES, MAX_WAIT, REPO_RE, SLUG_RE, AGENT_ROLES, NAME_RE, fullmatch, laneBranch, laneWorktreeName, normalizeGates, reviewWorktreeName } from '../shared/names.ts'
 import { resolveLaneModels, whenMatches } from '../shared/models.ts'
 import type { Runtime } from './runtime.ts'
 import { sem, type Sem } from './sync.ts'
@@ -35,6 +35,7 @@ export interface RunConfig {
   LANES: number
   MAX_ROUNDS: number
   REVIEW_CI_FIXES: boolean
+  WAIT_SECS: number
   WAIT_CALLS: number
   TAKE_CALLS: number
   MAX_IDLE_MIN: number
@@ -95,6 +96,12 @@ function wholeNumber(v: unknown, min: number): number | undefined {
   return typeof v === 'number' && Number.isInteger(v) && v >= min ? v : undefined
 }
 
+/** `v` when it is a whole number from 1 to the CLI's MAX_WAIT (570), else undefined. */
+function waitSeconds(v: unknown): number | undefined {
+  const n = wholeNumber(v, 1)
+  return n !== undefined && n <= MAX_WAIT ? n : undefined
+}
+
 /** The run's configuration from the Workflow args; throws on arguments the run cannot use. */
 export function buildConfig(args: any, log: Runtime['log']): RunConfig {
   const A = args || {}
@@ -105,8 +112,13 @@ export function buildConfig(args: any, log: Runtime['log']): RunConfig {
   // claim lanes from (lw claim). Workers stand in for tracks in the brokers' end condition.
   const GRAPH = Array.isArray(PLAN.lanes)
   const SLOTS = A.slots || 2
+  // Seconds per wait the prompts ask for (recv, take, claim, barrier, gate, answer-wait). Subagents'
+  // prompt cache lives 5 minutes, so a wait under 300 s keeps it warm; the arg wins over the profile.
+  const WAIT_SECS = waitSeconds(A.waitSecs) ?? waitSeconds(P.waitSecs) ?? 270
+  // One coordination or take agent polls for about 57 minutes (6 waits of 570 s, 12 of 270 s).
+  const POLLS = Math.max(1, Math.floor(3420 / WAIT_SECS))
   const c: any = {
-    A, P, PLAN, ROLE, GRAPH, SLOTS,
+    A, P, PLAN, ROLE, GRAPH, SLOTS, WAIT_SECS,
     T: P.text || {},
     ROOT: P.root,
     GH_REPO: P.repo,
@@ -126,8 +138,8 @@ export function buildConfig(args: any, log: Runtime['log']): RunConfig {
     MAX_ROUNDS: A.maxRounds || 8,
     REVIEW_CI_FIXES: A.reviewCiFixes !== false,
     // lw-coord's turn cap (40) bounds one agent's polls: a few turns go to the output and a first drain.
-    WAIT_CALLS: Math.min(A.waitCalls || 6, 30),
-    TAKE_CALLS: Math.min(A.takeCalls || 6, 30),
+    WAIT_CALLS: Math.min(A.waitCalls || POLLS, 30),
+    TAKE_CALLS: Math.min(A.takeCalls || POLLS, 30),
     MAX_IDLE_MIN: A.maxIdleMin || 240,
     // Before the first push the implementation agent is working, not idle: it gets its own budget.
     MAX_IMPL_MIN: A.maxImplMin || 720,
@@ -236,6 +248,9 @@ export const laneGates = (c: RunConfig, L: any) => c.GATES.filter((g: any) => !g
 export const needsOwner = (c: RunConfig, L: any) => laneGates(c, L).some((n: any) => c.GATES.find((g: any) => g.name === n).kind === 'owner-approval')
 export const skill = (c: RunConfig, key: any) => (c.P.skills || {})[key]
 export const skillRef = (c: RunConfig, name: any, overrides: any) => `the project skill \`${name}\` (Read ${c.SKILL_DIR}/${name}/SKILL.md with the Read tool and follow it${overrides ? ', with the LANE OVERRIDES below' : ''}; paths it names resolve from ${c.SKILL_DIR}/${name}/)`
+// Once per prompt that hands the agent project skills: skills are written for ordinary sessions, whose
+// MCP tools no lane agent has (agents/ lists only the tools each step uses).
+export const SKILL_MCP = `Project skills may name MCP tools, and you have none: do a step that names one (\`mcp__<server>__<tool>\`) with the matching CLI instead, \`gh api\` (REST) for GitHub.`
 export const commitTrailer = (c: RunConfig, model: any, L: any) => fill(c, ((c.P.commitTrailers || {})[model || ''] || c.P.commitTrailer || ''), L)
 export const issuesText = (L: any) => ([] as any[]).concat((L.issues || []).map((i: any) => '#' + i), (L.tasks || []).length ? [`${L.tasks.length} task(s)`] : []).join(', ')
 export const tasksBlock = (L: any) => (L.tasks || []).length ? `\nTASKS (this lane's work items; each is part of the PR):\n${L.tasks.map((t: any, i: any) => `${i + 1}. ${t}`).join('\n')}\n` : ''

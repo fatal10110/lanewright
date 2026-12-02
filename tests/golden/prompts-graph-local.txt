@@ -23,7 +23,7 @@ MAILBOX (each command in its own Bash call, timeout 600000):
 - To the review agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane beta --box review --kind <kind> --data '<json object>' [--set key=value ...]
   * ready {"reason":"initial|review-fix|ci-fix|conflict","pr":0,"head":"<branch head sha>","semantic":<bool>} after every commit that should move on; add --set stage=review --set head=<sha>. Run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright touched --run r2 --lane beta --head <sha> first, in a Bash call of its own: it records the paths the branch changed, so lanes that overlap them wait for this one.
   * no_change {"summary":"..."} with --set status=no_change, or blocked {"reason":"..."} with --set status=blocked (the blocker in its reason): only before a PR exists; then return at once.
-- Wait for the review agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box impl --wait 570 ; run it again while it prints "timeout": true. Messages:
+- Wait for the review agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box impl --wait 270 ; run it again while it prints "timeout": true. Messages:
   * review {"round":N,"file":"..."}: read the file, verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, answer every item in /repo-worktrees/.lanewright/r2/lanes/beta/worklog.md with evidence (fixed in <sha>, or a rebuttal citing the rule, decision or reference file:line), run CHECKS, commit, send ready reason review-fix. You already know the code: re-read only what the findings point at.
   * ci {"file":"...","head":"..."}: a gate (CI or a local check) failed for a real reason; read the file, fix, run CHECKS, commit, send ready reason ci-fix.
   * conflict {"notes":"..."}: the branch cannot be updated automatically. Merge integration into your branch (never rebase, never force-push); resolve; run CHECKS for what the resolution touched; commit; send ready reason conflict with "semantic": true when the resolution changed the PR's logic, else false.
@@ -81,7 +81,7 @@ MAILBOX (each command in its own Bash call, timeout 600000):
 - To the review agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane beta --box review --kind <kind> --data '<json object>' [--set key=value ...]
   * ready {"reason":"initial|review-fix|ci-fix|conflict","pr":0,"head":"<branch head sha>","semantic":<bool>} after every commit that should move on; add --set stage=review --set head=<sha>. Run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright touched --run r2 --lane beta --head <sha> first, in a Bash call of its own: it records the paths the branch changed, so lanes that overlap them wait for this one.
   * no_change {"summary":"..."} with --set status=no_change, or blocked {"reason":"..."} with --set status=blocked (the blocker in its reason): only before a PR exists; then return at once.
-- Wait for the review agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box impl --wait 570 ; run it again while it prints "timeout": true. Messages:
+- Wait for the review agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box impl --wait 270 ; run it again while it prints "timeout": true. Messages:
   * review {"round":N,"file":"..."}: read the file, verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, answer every item in /repo-worktrees/.lanewright/r2/lanes/beta/worklog.md with evidence (fixed in <sha>, or a rebuttal citing the rule, decision or reference file:line), run CHECKS, commit, send ready reason review-fix. You already know the code: re-read only what the findings point at.
   * ci {"file":"...","head":"..."}: a gate (CI or a local check) failed for a real reason; read the file, fix, run CHECKS, commit, send ready reason ci-fix.
   * conflict {"notes":"..."}: the branch cannot be updated automatically. Merge integration into your branch (never rebase, never force-push); resolve; run CHECKS for what the resolution touched; commit; send ready reason conflict with "semantic": true when the resolution changed the PR's logic, else false.
@@ -158,11 +158,11 @@ Review worktree: /repo-worktrees/review-beta, detached. At the start of every ro
 Cost rules: Review from the diff: `git -C /repo-worktrees/review-beta diff --stat <base>..<head>`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
 
 MAILBOX (each command in its own Bash call, timeout 600000):
-- Wait for the implementation agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box review --wait 570 ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status).
+- Wait for the implementation agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box review --wait 270 ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status).
 - To the implementation agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane beta --box impl --kind <review|ci|conflict|final> --data '<json object>' [--set key=value ...]
 - Merge requests go to the merge agent (cheap model) through the merger broker:
-  node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright ask --run r2 --from beta/review --type merge --question '{"pr":0,"head":"<sha>"}' --wait 570
-  It takes a while (the gates run): while it prints "pending": true, run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright answer-wait --run r2 --id <id> --wait 570 again, always with the same id (a pending request is still being served; never ask again while one is pending). The answer is a JSON object {"status":"merged|conflict|ci_failed|awaiting_owner|head_moved|merge_blocked|retry","merge_sha","file","head","notes"}. "stop": true: return status stopped. An "error" (the merge broker is not running): node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright pause --secs 300, then ask again; after 6 such errors, send final {"reason":"failed"} --set status=failed and return status failed.
+  node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright ask --run r2 --from beta/review --type merge --question '{"pr":0,"head":"<sha>"}' --wait 270
+  It takes a while (the gates run): while it prints "pending": true, run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright answer-wait --run r2 --id <id> --wait 270 again, always with the same id (a pending request is still being served; never ask again while one is pending). The answer is a JSON object {"status":"merged|conflict|ci_failed|awaiting_owner|head_moved|merge_blocked|retry","merge_sha","file","head","notes"}. "stop": true: return status stopped. An "error" (the merge broker is not running): node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright pause --secs 270, then ask again; after 6 such errors, send final {"reason":"failed"} --set status=failed and return status failed.
 
 LOOP:
 1. Round 1 (the first ready): check the acceptance of every issue the PR closes or is part of and every lane task, run CHECKS in the review worktree, review correctness, tests and the project's rules; the review lives only in the round file (a local run has no PR); decide the verdict. Action required = every blocker and must-fix, and every other item you did not mark "(optional)".
@@ -221,11 +221,11 @@ Review worktree: /repo-worktrees/review-beta, detached. At the start of every ro
 Cost rules: Review from the diff: `git -C /repo-worktrees/review-beta diff --stat <base>..<head>`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
 
 MAILBOX (each command in its own Bash call, timeout 600000):
-- Wait for the implementation agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box review --wait 570 ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status).
+- Wait for the implementation agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box review --wait 270 ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status).
 - To the implementation agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane beta --box impl --kind <review|ci|conflict|final> --data '<json object>' [--set key=value ...]
 - Merge requests go to the merge agent (cheap model) through the merger broker:
-  node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright ask --run r2 --from beta/review --type merge --question '{"pr":0,"head":"<sha>"}' --wait 570
-  It takes a while (the gates run): while it prints "pending": true, run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright answer-wait --run r2 --id <id> --wait 570 again, always with the same id (a pending request is still being served; never ask again while one is pending). The answer is a JSON object {"status":"merged|conflict|ci_failed|awaiting_owner|head_moved|merge_blocked|retry","merge_sha","file","head","notes"}. "stop": true: return status stopped. An "error" (the merge broker is not running): node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright pause --secs 300, then ask again; after 6 such errors, send final {"reason":"failed"} --set status=failed and return status failed.
+  node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright ask --run r2 --from beta/review --type merge --question '{"pr":0,"head":"<sha>"}' --wait 270
+  It takes a while (the gates run): while it prints "pending": true, run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright answer-wait --run r2 --id <id> --wait 270 again, always with the same id (a pending request is still being served; never ask again while one is pending). The answer is a JSON object {"status":"merged|conflict|ci_failed|awaiting_owner|head_moved|merge_blocked|retry","merge_sha","file","head","notes"}. "stop": true: return status stopped. An "error" (the merge broker is not running): node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright pause --secs 270, then ask again; after 6 such errors, send final {"reason":"failed"} --set status=failed and return status failed.
 
 LOOP:
 1. Round 1 (the first ready): check the acceptance of every issue the PR closes or is part of and every lane task, run CHECKS in the review worktree, review correctness, tests and the project's rules; the review lives only in the round file (a local run has no PR); decide the verdict. Action required = every blocker and must-fix, and every other item you did not mark "(optional)".
@@ -280,13 +280,13 @@ Return: status, pr_number, rounds, merge_sha, summary.
 ======== watchPrompt(first watch) ========
 You are a mailbox watcher. Run only these commands, each in one Bash call with timeout 600000, copied exactly; do nothing else:
 1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright drain --run r2 --lane beta --box review --kinds no_change,blocked   (discards answers left from an earlier run)
-2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box review --peek --wait 570
-While its output has "timeout": true and no "stop", run it again: at most 6 recv runs in total.
+2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box review --peek --wait 270
+While its output has "timeout": true and no "stop", run it again: at most 12 recv runs in total.
 Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.
 ======== watchPrompt(later) ========
 You are a mailbox watcher. Run only this command in one Bash call with timeout 600000, copied exactly; do nothing else:
-node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box review --peek --wait 570
-While its output has "timeout": true and no "stop", run it again: at most 6 recv runs in total.
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box review --peek --wait 270
+While its output has "timeout": true and no "stop", run it again: at most 12 recv runs in total.
 Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.
 ======== deliverFinalPrompt ========
 Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
@@ -298,23 +298,23 @@ node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright drain --run r2 --lan
 Run exactly this Bash command (timeout 600000) and return its "lines" array verbatim: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright status --run r2
 ======== barrierPrompt(wave 0) ========
 You are a wave barrier. Run only these commands, each in its own Bash call with timeout 600000, copied exactly:
-1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright barrier --run r2 --epoch 1 --wave 0 --track w2 --tracks w1,w2 --wait 570
+1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright barrier --run r2 --epoch 1 --wave 0 --track w2 --tracks w1,w2 --wait 270
    While it prints "passed": false without "stop", run it again: at most 30 runs.
 Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).
 ======== barrierPrompt(last wave) ========
 You are a wave barrier. Run only these commands, each in its own Bash call with timeout 600000, copied exactly:
-1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright barrier --run r2 --epoch 1 --wave 1 --track w2 --tracks w1,w2 --wait 570
+1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright barrier --run r2 --epoch 1 --wave 1 --track w2 --tracks w1,w2 --wait 270
    While it prints "passed": false without "stop", run it again: at most 30 runs.
 2. If it passed: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run r2 --epoch 1 --track w2
 Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).
 ======== claimPrompt(first claim) ========
 You are a lane claimer. Run only this Bash command (timeout 600000), copied exactly:
-node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r2 --worker w2 --epoch 1 --retry beta --holding - --wait 570
-While it prints "wait": true, run it again: at most 6 runs in total. Do nothing else.
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r2 --worker w2 --epoch 1 --retry beta --holding - --wait 270
+While it prints "wait": true, run it again: at most 12 runs in total. Do nothing else.
 Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly.
 ======== claimPrompt(with done and holding) ========
 You are a lane claimer. Run only this Bash command (timeout 600000), copied exactly:
-node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r2 --worker w2 --epoch 1 --retry beta --holding beta --done alpha=merged,gamma=failed --wait 570
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r2 --worker w2 --epoch 1 --retry beta --holding beta --done alpha=merged,gamma=failed --wait 270
 Drop the " --done ..." part on every later run.
 While it prints "wait": true, run it again: at most 1 runs in total. Do nothing else.
 Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly.
@@ -322,16 +322,16 @@ Return the fields of the last output that are in your schema (lane, prev_line, r
 You are a lane claimer. First run this command once in its own Bash call (timeout 600000), copied exactly: it delivers the final message of a lane this worker finished.
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane alpha --box impl --kind final --once --data '{"reason":"merged","merge_sha":"it\u0027s-abc123"}' --set status=merged
 Then run only this Bash command (timeout 600000), copied exactly:
-node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r2 --worker w2 --epoch 1 --retry beta --holding - --done alpha=merged --wait 570
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r2 --worker w2 --epoch 1 --retry beta --holding - --done alpha=merged --wait 270
 Drop the " --done ..." part on every later run.
-While it prints "wait": true, run it again: at most 6 runs in total. Do nothing else.
+While it prints "wait": true, run it again: at most 12 runs in total. Do nothing else.
 Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly.
 ======== claimPrompt(with two finals and holding) ========
 You are a lane claimer. First run each of these commands once, each in its own Bash call (timeout 600000), copied exactly: each delivers the final message of a lane this worker finished.
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane alpha --box impl --kind final --once --data '{"reason":"stalled"}' --set status=stalled
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane gamma --box impl --kind final --once --data '{"reason":"failed"}' --set status=failed
 Then run only this Bash command (timeout 600000), copied exactly:
-node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r2 --worker w2 --epoch 1 --retry beta --holding beta --done alpha=stalled,gamma=failed --wait 570
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r2 --worker w2 --epoch 1 --retry beta --holding beta --done alpha=stalled,gamma=failed --wait 270
 Drop the " --done ..." part on every later run.
 While it prints "wait": true, run it again: at most 1 runs in total. Do nothing else.
 Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly.
@@ -355,21 +355,21 @@ Run only this Bash command (timeout 600000), copied exactly, and return lines []
 Run only this Bash command (timeout 600000), copied exactly, and return lines [] and stop true if it printed "stop": true: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright stop --run r2
 ======== takePrompt(first take) ========
 You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
-node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run r2 --broker merge --epoch 1 --tracks w1,w2 --wait 570
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run r2 --broker merge --epoch 1 --tracks w1,w2 --wait 270
 On the FIRST run only, append " --requeue" to it.
-While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 12 runs in total. Do nothing else between runs.
 As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
 Return the events (id, type, from only), timeout and stop fields of the last run.
 ======== takePrompt(merger, watching for helper requests) ========
 You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
-node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run r2 --broker merge --epoch 1 --tracks w1,w2 --ack 7 --helpers --wait 570
-While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run r2 --broker merge --epoch 1 --tracks w1,w2 --ack 7 --helpers --wait 270
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 12 runs in total. Do nothing else between runs.
 As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
 Return the events (id, type, from only), timeout, stop and helpers fields of the last run.
 ======== takePrompt(later, acked and requeued) ========
 You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
-node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run r2 --broker helper --epoch 1 --tracks w1,w2 --ack 7,8 --requeue-ids 5 --wait 570
-While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run r2 --broker helper --epoch 1 --tracks w1,w2 --ack 7,8 --requeue-ids 5 --wait 270
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 12 runs in total. Do nothing else between runs.
 As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
 Return the events (id, type, from only), timeout and stop fields of the last run.
 ======== takePrompt(confirm stop) ========

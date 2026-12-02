@@ -46,7 +46,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `worktreeSetupWait` | 480 | seconds (1 to 540) one `lw worktree` call waits for the setup (`LW_SETUP_TIMEOUT` overrides it); a longer setup reports `pending` and the next call waits for it again |
 | `paths` | `{}` | named paths, made absolute, usable as `{{name}}` in every text |
 | `toolsDir` | none | the project's own agent tools, `{{tools}}` in texts |
-| `skills` | `{}` | `dir` (the skills directory), `implement`, `review`, `fixComments`: skill names the agents Read and follow; leave one out and the agent gets generic steps |
+| `skills` | `{}` | `dir` (the skills directory), `implement`, `review`, `fixComments`: skill names the agents Read and follow; leave one out and the agent gets generic steps. A skill that names MCP tools works as is: no agent has MCP tools, so a prompt that hands one a skill tells it to do such a step with the matching CLI (`gh api`, REST, for GitHub), and the profile need not translate them. `implOverrides`/`reviewOverrides` remain for anything else a skill says that a lane must not do |
 | `models` | `{}` | model per role: `impl`, `review`, `brief`, `merge`, `coord`, `deliver`, `scout`, `runner`. A role not named runs on its agent type's model: the session model for `impl` and `review`, a small model for the mechanical roles and a mid-size one for `brief` (see Agents below) |
 | `laneModels` | `[]` | rules that pick a lane's `implModel`, `implEffort`, `reviewModel`, `reviewEffort` by its labels, slug or any lane field (below) |
 | `agentTypes` | plugin types | agent type (or list of candidates) per role. `[]` or `null` opts that role into the default subagent, which carries every tool: without it, a role whose types are all missing stops the run before any lane starts |
@@ -56,6 +56,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `prFooter` | none | the line PR bodies end with |
 | `checkpointCalls` | 60 | a whole number of at least 1: an implementation agent hands over to a fresh agent (writes its worklog, returns `checkpoint`, and the next agent starts from the `RESUME:` prompt) after about this many tool calls. The engine cannot see an agent's token count, so tool calls stand in for its context size: a lower value means shorter contexts and more handovers. The `checkpointCalls` run arg wins |
 | `maxCheckpoints` | 6 | a whole number of at least 0: handovers per lane; once they are spent the next agent is told none are left and finishes the lane. `0` never hands over. The `maxCheckpoints` run arg wins |
+| `waitSecs` | 270 | a whole number of seconds from 1 to 570 (the CLI's longest `--wait`): the wait every prompt asks for (`recv`, `take`, `claim`, `barrier`, `gate`, `answer-wait`, and the pause after a merge broker error). Workflow subagents' prompt cache lives 5 minutes, so a wait under 300 s keeps it warm; a longer one makes the next turn rewrite the agent's whole context. The default `waitCalls` and `takeCalls` scale with it so one polling agent still covers about 57 minutes (12 waits at 270 s, 6 at 570 s). The `waitSecs` run arg wins |
 | `text` | `{}` | prompt fragments (below) |
 
 ## Lane models
@@ -237,4 +238,4 @@ workflows wind down) and fails with the install hint before any lane starts, unl
 sets that role's `agentTypes` to `[]`. After installing, start a new session, `lw resume` and
 relaunch. `lw agents` lists the types and their settings; `lw agents --install` copies them into a
 project and never overwrites a copy edited there unless given `--force`. The polling run args
-(`waitCalls`, `takeCalls`) are capped at 30 to stay under `lw-coord`'s turn cap.
+(`waitCalls`, `takeCalls`; by default 3420 / `waitSecs`, 12 at 270 s) are capped at 30 to stay under `lw-coord`'s turn cap.

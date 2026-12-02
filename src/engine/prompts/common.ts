@@ -18,7 +18,7 @@ Cheap helper agents: you cannot spawn subagents, so a broker workflow runs them 
   EOF_ASK
 Types:
 ${c.HELPER_NAMES.map((n: any) => `- ${n}: ${fill(c, c.HELPERS_DEF[n].describe)}${c.HELPERS_DEF[n].perLane ? ` At most ${c.HELPERS_DEF[n].perLane} per lane: put everything in one question.` : ''}`).join('\n')}
-The call prints {"answer": ...}, or {"pending": true, "id": ...} (keep waiting with \`${lw.answerWait(c, { id: '<id>', wait: 570 })}\`, or work on and check later with --wait 0), or {"error": ...} (broker down: do it inline), or {"stop": true} (the run is stopping: wrap up as your stop rule says). Add --nowait to fire a request and keep working. Answer inline when a search or a targeted read settles it in a few calls. Verify a helper's evidence paths before relying on them.
+The call prints {"answer": ...}, or {"pending": true, "id": ...} (keep waiting with \`${lw.answerWait(c, { id: '<id>', wait: c.WAIT_SECS })}\`, or work on and check later with --wait 0), or {"error": ...} (broker down: do it inline), or {"stop": true} (the run is stopping: wrap up as your stop rule says). Add --nowait to fire a request and keep working. Answer inline when a search or a targeted read settles it in a few calls. Verify a helper's evidence paths before relying on them.
 ` : ''
 
 export const ENV = (c: RunConfig, L: any) => `

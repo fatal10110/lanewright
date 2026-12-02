@@ -2,7 +2,7 @@
 // check it; `--write` stores the result as <state>/profile.json for every later command.
 import { mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
-import { AGENT_ROLES, DEFAULT_BRANCH, GATE_KINDS, HELPER_ROLES, INTEGRATE_MODES, NAME_RE, REPO_RE, fullmatch, normalizeGates } from '../shared/names.ts'
+import { AGENT_ROLES, DEFAULT_BRANCH, GATE_KINDS, HELPER_ROLES, INTEGRATE_MODES, MAX_WAIT, NAME_RE, REPO_RE, fullmatch, normalizeGates } from '../shared/names.ts'
 import type { GateSpec } from '../shared/names.ts'
 import { EFFORTS, LANE_MODEL_FIELDS } from '../shared/models.ts'
 import type { Args } from './args.ts'
@@ -84,6 +84,10 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
   const w = prof.worktreeSetupWait
   if (w !== null && w !== undefined && !(typeof w === 'number' && w >= 1 && w <= 540)) {
     errs.push("worktreeSetupWait must be a number of seconds from 1 to 540 (agents' Bash calls end at 600)")
+  }
+  const ws = prof.waitSecs
+  if (ws !== null && ws !== undefined && !(typeof ws === 'number' && Number.isInteger(ws) && ws >= 1 && ws <= MAX_WAIT)) {
+    errs.push(`waitSecs must be a whole number of seconds from 1 to ${MAX_WAIT} (the CLI's longest wait)`)
   }
   for (const [k, min] of [['checkpointCalls', 1], ['maxCheckpoints', 0]] as const) {
     const v = prof[k]

@@ -29,7 +29,7 @@ export async function deliverFinal(ctx: RunContext, slug: string, data: any) {
 // (the implementation agent's run) instead of sending it and waiting; the worker's next coordinator
 // agent delivers it.
 export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any, deferFinal = false) {
-  const { BRIEF, M, MAX_CHECKPOINTS, MAX_IMPL_MIN, MAX_ROUNDS, RESTARTS, WAIT_CALLS, rt: { log } } = ctx
+  const { BRIEF, M, MAX_CHECKPOINTS, MAX_IMPL_MIN, MAX_ROUNDS, RESTARTS, WAIT_CALLS, WAIT_SECS, rt: { log } } = ctx
   const slug = L.slug
   const history: any = []
   const resuming = prev && !DONE_BEFORE.includes(prev.status) && prev.stage ? prev : null
@@ -140,7 +140,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
       continue
     }
     watchFails = 0
-    idleMin += WAIT_CALLS * 9.5
+    idleMin += WAIT_CALLS * WAIT_SECS / 60
     if (idleMin > MAX_IMPL_MIN) return endWith({ reason: 'stalled' }, () => ({ slug, status: 'stalled', history, impl: done.impl }))
   }
 
