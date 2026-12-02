@@ -2,8 +2,8 @@
 import { BRANCH, LANE_DIR, fill, issuesText, laneGates, type RunConfig } from '../context.ts'
 import { lw } from '../lw.ts'
 
-// One take agent polls up to TAKE_CALLS times (~9.5 min each) before it returns, so an idle broker
-// pays one agent's context per ~TAKE_CALLS x 9.5 min instead of one per poll. --ack names the ids the
+// One take agent polls up to TAKE_CALLS times (WAIT_SECS each) before it returns, so an idle broker
+// pays one agent's context per TAKE_CALLS x WAIT_SECS instead of one per poll. --ack names the ids the
 // workflow received from the last take that returned events; any other id that take delivered was
 // lost by its poller and is served again. `once` is the single short take that confirms a STOP.
 // `retake`: the ids this broker received but could not answer, put back with --requeue-ids.
@@ -16,7 +16,7 @@ export function takePrompt(c: RunConfig, broker: any, first: any, once: any, ack
     ack: first ? undefined : ((acked || []).join(',') || '-'),
     requeueIds: retake.length ? retake : undefined,
     helpers: !once && helpers,
-    wait: once ? 5 : 570,
+    wait: once ? 5 : c.WAIT_SECS,
   })
   if (once) return `You are a request poller. Run only this Bash command (timeout 600000), copied exactly, exactly once:
 ${cmd}
@@ -60,7 +60,7 @@ export function mergePrompt(c: RunConfig, ev: any, L: any, how = 'merge') {
   const landed = landing === 'pr-only' ? 'ready' : 'merged'
   const ownerNote = how === 'owner' ? `
 This request came from the owner's approval (${slug}/owner): no lane agent waits on your answer, so you record the outcome yourself. ${landed === 'ready' ? `If you answer ready, also run ${lw.state(c, { lane: slug, set: ['status=ready', 'head=<head>'] })} : the lane is finished, its PR stays open, gated and approved. ` : ''}If you answer anything but ${landed}, also run ${lw.state(c, { lane: slug, set: ['status=awaiting_owner', '"notes=<status>: <notes>"'] })} so the lane shows what is left (a fix, then a new approval).` : ''
-  const gateCmd = lw.gate(c, { lane: slug, pr: LOCAL ? undefined : '<n>', head: '<head>', gates, broker: 'merge', wait: 570 })
+  const gateCmd = lw.gate(c, { lane: slug, pr: LOCAL ? undefined : '<n>', head: '<head>', gates, broker: 'merge', wait: c.WAIT_SECS })
   const gateStep = gates.length
     ? `Gates (${gates.join(', ')}): ${gateCmd} ; while it prints state pending, run it again (at most 12 runs, about two hours; longer: answer retry). state error: run it once more, then answer retry. On state pass go on. Otherwise, by the failing gate's kind (field "kind"; its name is "gate", details in "result"):
    - kind owner-approval (state awaiting_owner): the lane needs the owner's approval of this head and has none: answer awaiting_owner with the gate's notes.

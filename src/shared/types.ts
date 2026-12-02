@@ -54,6 +54,8 @@ export interface Profile {
   checkpointCalls?: number
   /** Handovers per lane (default 6); the run arg wins. */
   maxCheckpoints?: number
+  /** Seconds per wait the prompts ask for (default 270, 1 to 570); the run arg wins. */
+  waitSecs?: number
   cli: string
   profileFile: string
   [key: string]: unknown
