@@ -53,6 +53,17 @@ test('a lane that reached a status other than active is reported once', (t) => {
   assert.deepEqual(c.watch().changes.map((x: Json) => [x.lane, x.status]), [['a', 'stalled']])
 })
 
+test('a lane that goes back to active and returns to the same status is reported again', (t) => {
+  const c = new WatchCase(t)
+  c.plan('a')
+  c.put('a', { status: 'merge_blocked' })
+  assert.deepEqual(c.watch().changes.map((x: Json) => x.status), ['merge_blocked'])
+  c.put('a', { status: 'active' })
+  assert.deepEqual(c.watch(), { changes: [], ended: false, timeout: true })
+  c.put('a', { status: 'merge_blocked' })
+  assert.deepEqual(c.watch().changes.map((x: Json) => x.status), ['merge_blocked'])
+})
+
 test('an active lane is reported when it gets its first PR, not for later rounds', (t) => {
   const c = new WatchCase(t)
   c.plan('a')

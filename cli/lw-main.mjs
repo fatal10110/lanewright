@@ -3289,9 +3289,11 @@ async function cmdWatch(a, ctx) {
   for (; ; ) {
     const found = await budget.with(join16(runDir(ctx, a.run), "watch.lock"), () => {
       const states = allStates(ctx, a.run);
-      const { changes, next } = diff(states, asObj(readJson(cursorFile, {})));
+      const cursor = asObj(readJson(cursorFile, {}));
+      const { changes, next } = diff(states, cursor);
       const ended = runEnded(ctx, a.run, new Map(states));
-      if (changes.length) writeAtomic(cursorFile, pyJson(pySortKeys(next), 1));
+      const stored = pyJson(pySortKeys(next), 1);
+      if (stored !== pyJson(pySortKeys(cursor), 1)) writeAtomic(cursorFile, stored);
       return { changes, ended };
     });
     const stopping = stopRequested(ctx, a.run);

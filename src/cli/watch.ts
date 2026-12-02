@@ -76,9 +76,13 @@ export async function cmdWatch(a: Args, ctx: Ctx): Promise<void> {
   for (;;) {
     const found = await budget.with(join(runDir(ctx, a.run), 'watch.lock'), () => {
       const states = allStates(ctx, a.run)
-      const { changes, next } = diff(states, asObj(readJson(cursorFile, {})))
+      const cursor = asObj(readJson(cursorFile, {}))
+      const { changes, next } = diff(states, cursor)
       const ended = runEnded(ctx, a.run, new Map(states))
-      if (changes.length) writeAtomic(cursorFile, pyJson(pySortKeys(next), 1))
+      // Store every difference, not only the reported ones: a lane that went back to active (or whose
+      // wait cleared) must be reported when it comes back to the same status.
+      const stored = pyJson(pySortKeys(next), 1)
+      if (stored !== pyJson(pySortKeys(cursor), 1)) writeAtomic(cursorFile, stored)
       return { changes, ended }
     })
     const stopping = stopRequested(ctx, a.run)

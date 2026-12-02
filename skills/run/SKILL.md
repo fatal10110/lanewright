@@ -195,8 +195,9 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   reported twice, so the first call reports every lane already past active. After launching,
   run it with Bash `run_in_background` (timeout 600000). Each time it exits, tell the user
   each change in one line (lane, status, PR, what it needs: for example `merge_blocked`, see
-  below), then re-arm it, unless `ended` or `stop` is true or the run was stopped. A `timeout`
-  needs no report: just re-arm.
+  below), then re-arm it, unless `ended` or `stop` is true, the run was stopped, or every
+  Workflow you launched for the run has returned (a track-mode run or a run without a plan file
+  never reports `ended`). A `timeout` needs no report: just re-arm.
 - Terminal statuses: `merged`, `ready` (pr-only: clean and gated, PR open), `awaiting_owner`
   (clean; waits for the owner, below), `no_change`, `blocked`, `unresolved` (findings after `maxRounds`;
   PR stays open; `retry` resumes it at its last review with a fresh round budget), `stalled` (idle
