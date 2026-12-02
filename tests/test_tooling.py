@@ -49,7 +49,7 @@ class CheckEngineTest(ToolingCase):
 
     def test_engine_with_date_now_fails(self):
         src = (ROOT / 'engine' / 'lanes.js').read_text()
-        src = src.replace('\nreturn await trackMain()', '\nconst t = Date.now()\nreturn await trackMain()')
+        src = src.replace('\nreturn await __lw.main(', '\nconst t = Date.now()\nreturn await __lw.main(')
         self.assertIn('Date.now()', src)
         path = self.write('lanes.js', src)
         r = node('scripts/check-engine.mjs', str(path))

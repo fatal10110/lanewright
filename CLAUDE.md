@@ -31,3 +31,7 @@ lanewright is a Claude Code plugin: a Workflow script (`engine/lanes.js`), its f
   `python3 -m unittest discover -s tests` against the Python reference (`tests/reference/lw_py.py`)
   and again with `LW_CLI="node cli/lw.mjs"`, and the TypeScript tests under `tests/cli/`.
   A new behavior gets a simulation scenario (engine) or a test (CLI).
+- The engine's source is `src/engine/`; `engine/lanes.js` is built from it. `tests/golden/` holds the
+  prompts the engine sends in each simulation scenario (`tests/cli/engine-golden.test.ts` checks them).
+  A change that alters a prompt on purpose rewrites them with `node scripts/capture-golden.mjs` in the
+  same change.

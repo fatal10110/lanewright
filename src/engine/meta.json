@@ -1,0 +1,27 @@
+{
+  "name": "lanewright",
+  "description": "lanewright lane runner: per lane (one PR) a long-lived implementation agent and a long-lived review agent loop through a file mailbox until the PR is clean and merged; merger and helper roles run the cheap merge and helper agents",
+  "whenToUse": "Run by the lanewright run skill: one Workflow per track (role track), one merger and one helper broker over the same plan and profile",
+  "phases": [
+    {
+      "title": "Implement",
+      "detail": "lane brief, then a long-lived implementation agent per PR; fixes every review, CI and conflict round"
+    },
+    {
+      "title": "Review",
+      "detail": "long-lived review agent per PR; delta re-reviews; requests the merge"
+    },
+    {
+      "title": "Merge",
+      "detail": "merger: head check, branch update, CI wait, squash merge"
+    },
+    {
+      "title": "Coordinate",
+      "detail": "first-push watch, final delivery, wave barrier, status"
+    },
+    {
+      "title": "Helpers",
+      "detail": "helper broker: the helper agents the profile defines"
+    }
+  ]
+}
