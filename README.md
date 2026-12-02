@@ -28,14 +28,14 @@ its saved state.
 | --- | --- |
 | `engine/lanes.js` | the Workflow script: lane lifecycle, tracks, waves, merger and helper brokers |
 | `cli/lw.mjs`, `cli/lw-main.mjs` | the mailbox and run-state CLI (lane boxes, request queues, lane claims, barrier, worktrees, gates, PR state, plan validation and graph view, profile resolution), built from `src/cli/` and `src/shared/`; `lw.mjs` is the entry point with the Node version check |
-| `cli/lw.py` | a forwarder that runs `node cli/lw.mjs` with the same arguments, so sessions, profiles and `stopTools` from before 0.2.0 still work (kept for one release) |
+| `cli/lw.py` | a forwarder that runs `node cli/lw.mjs` with the same arguments, so sessions, profiles and `stopTools` from before 0.2.0 still work (kept for one release: removed in the release after 0.2.0) |
 | `agents/lw-*.md` | slim agent types, one per role: only the tools it uses, a small model and a turn cap for the mechanical roles; `lw agents --install` copies them into a project |
 | `skills/plan/` | the skill that breaks a big piece of work into a dependency-graph plan |
 | `skills/run/` | the skill that launches, monitors and resumes a run |
 | `docs/profile.md` | the project profile reference |
 | `examples/` | example plans (dependency graph, waves), the acis_golang profile, and a gated profile (local verify, threads, owner approval) |
 | `sim/lanes_sim.mjs` | offline simulation of the engine with fake agents |
-| `tests/` | CLI tests: mailbox and brokers (`test_lw.py`), gates and integration modes (`test_gates.py`), graph plans and claims (`test_graph.py`), run adoption and the rollback check (`test_adoption.py`), a long GraphQL refusal (`test_threads_refusal.py`); the forwarder (`test_forwarder.py`); `_cli.py` runs the CLI under test (`LW_CLI`); `reference/lw_py.py` is the Python implementation, kept for the tests only; `cli/*.test.ts` unit-test the Node CLI; `cli/ported/*.test.ts` are the TypeScript ports of every Python test (same scenarios and assertions; `cli/ported/helpers.ts` runs the CLI under test and writes the fake `gh`) |
+| `tests/` | CLI tests: `cli/*.test.ts` unit-test the Node CLI; `cli/ported/*.test.ts` run it as a separate process: mailbox and brokers (`lw.test.ts`), gates and integration modes (`gates.test.ts`), graph plans and claims (`graph.test.ts`), run adoption (`adoption.test.ts`), a long GraphQL refusal (`threads-refusal.test.ts`), the forwarder (`forwarder.test.ts`); `cli/ported/helpers.ts` runs the CLI under test (`LW_CLI`) and writes the fake `gh` |
 
 ## Using it in a project
 
@@ -53,7 +53,7 @@ its saved state.
 
 ## Development
 
-After any change to the engine or the CLI (Node 22.13 or later, Python 3):
+After any change to the engine or the CLI (Node 22.13 or later):
 
 ```bash
 npm ci && npm run check
@@ -62,24 +62,13 @@ npm ci && npm run check
 `npm run check` type-checks the TypeScript sources, rebuilds the generated files from `src/`
 (`scripts/build.mjs`) and fails if they differ from what is committed, checks the engine against
 the Workflow sandbox (`scripts/check-engine.mjs`), then runs the simulation
-(`node sim/lanes_sim.mjs`), the Python tests (`python3 -m unittest discover -s tests`, once against
-the Python reference and once against the Node CLI) and the TypeScript tests under `tests/cli/`. CI runs the same on Node 22.13 and 24.
+(`node sim/lanes_sim.mjs`) and the TypeScript tests under `tests/cli/`. CI runs the same on Node 22.13 and 24.
 
-The CLI tests run the command in `LW_CLI` (default `python3 tests/reference/lw_py.py`, the Python
-reference implementation; a relative path in it is taken from the repository root), so the same
-tests check the Node CLI:
+The tests under `tests/cli/ported/` run the command in `LW_CLI` (default `node cli/lw.mjs`; a
+relative path in it is taken from the repository root):
 
 ```bash
-python3 -m unittest discover -s tests                         # the Python reference
-LW_CLI="node cli/lw.mjs" python3 -m unittest discover -s tests  # the Node CLI
-```
-
-The TypeScript ports under `tests/cli/ported/` read the same `LW_CLI`, with `node cli/lw.mjs` as
-their default:
-
-```bash
-node --import tsx --test tests/cli/ported/*.test.ts                                        # the Node CLI
-LW_CLI="python3 tests/reference/lw_py.py" node --import tsx --test tests/cli/ported/*.test.ts  # the Python reference
+node --import tsx --test tests/cli/ported/*.test.ts
 ```
 
 The Node CLI keeps the Python CLI's output contract: one JSON object on stdout on success

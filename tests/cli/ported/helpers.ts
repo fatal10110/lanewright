@@ -1,9 +1,8 @@
-// Shared by the ported CLI scenario tests (Phase 2b, #13): the TypeScript counterpart of
-// tests/_cli.py plus the setUp helpers the Python test classes share (a temp dir, git, a fake gh,
-// /proc scans). The scenarios spawn the CLI as a separate process, as the Python tests do.
+// Shared by the CLI scenario tests (Phase 2b, #13): running the CLI under test plus the setup
+// helpers the scenarios share (a temp dir, git, a fake gh, /proc scans). The scenarios spawn the CLI
+// as a separate process.
 //
-// `LW_CLI` names the command that runs the CLI (default `node cli/lw.mjs`; `LW_CLI="python3
-// tests/reference/lw_py.py"` runs the same tests against the Python reference). It is split like a
+// `LW_CLI` names the command that runs the CLI (default `node cli/lw.mjs`). It is split like a
 // shell word list; a token naming a file relative to the repository root becomes that file's
 // absolute path. `CLI_PATH` is the CLI's own file: the last such token, or, when `LW_CLI` is a
 // single command found on PATH, that command; otherwise null.
