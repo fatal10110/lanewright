@@ -336,6 +336,12 @@ On the FIRST run only, append " --requeue" to it.
 While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
 As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
 Return the events (id, type, from only), timeout and stop fields of the last run.
+======== takePrompt(merger, watching for helper requests) ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run r2 --broker merge --epoch 1 --tracks w1,w2 --ack 7 --helpers --wait 570
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
+Return the events (id, type, from only), timeout, stop and helpers fields of the last run.
 ======== takePrompt(later, acked and requeued) ========
 You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run r2 --broker helper --epoch 1 --tracks w1,w2 --ack 7,8 --requeue-ids 5 --wait 570

@@ -101,6 +101,7 @@ export function prompts(c: RunConfig, L: any): Array<[string, string]> {
     ['stopPrompt(preflight)', stopPrompt(c, false)],
     ['stopPrompt(broker)', stopPrompt(c, true)],
     ['takePrompt(first take)', takePrompt(c, 'merge', true, false, [], [])],
+    ['takePrompt(merger, watching for helper requests)', takePrompt(c, 'merge', false, false, ['7'], [], true)],
     ['takePrompt(later, acked and requeued)', takePrompt(c, 'helper', false, false, ['7', '8'], ['5'])],
     ['takePrompt(confirm stop)', takePrompt(c, 'merge', false, true, [], [])],
     ['helperPrompt(describe)', helperPrompt(c, { id: 'q1', type: 'lookup', from: `${L.slug}/impl` })],
