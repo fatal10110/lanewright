@@ -271,6 +271,7 @@ const CLAIM_SCHEMA = {
     skipped: { type: 'array', items: { type: 'string' } }, waiting_owner: { type: 'array', items: { type: 'string' } },
   },
 }
+const WRITTEN_SCHEMA = { type: 'object', properties: { written: { type: 'boolean' } }, required: ['written'] }
 const TAKE_SCHEMA = {
   type: 'object',
   properties: {
@@ -493,7 +494,7 @@ Your final message is delivered verbatim to the requester: lead with the answer,
 
 function deliverPrompt(id, text) {
   const path = `${RUNDIR}/answers/${id}.md`
-  return `Deliver a helper answer. Use the Write tool to create ${path}.tmp with exactly the text between the markers (not the markers), then run (Bash) mv ${path}.tmp ${path} . Do nothing else.
+  return `Deliver a helper answer. Use the Write tool to create ${path}.tmp with exactly the text between the markers (not the markers), then run (Bash) mv ${path}.tmp ${path} . Do nothing else. Return written: true only if the mv succeeded.
 <<<ANSWER
 ${text}
 ANSWER>>>`
@@ -895,12 +896,11 @@ const RETAKE = new Set()
 // A deliver agent, tried twice; a request whose answer still could not be written is taken again.
 async function deliverAnswer(id, text, phaseName) {
   for (let i = 0; i < 2; i++) {
-    try {
-      await agentAs('deliver', deliverPrompt(id, text), { label: `deliver:${id}`, phase: phaseName, model: M.deliver, effort: 'low' })
-      return
-    } catch (e) {
-      log(`answer for ${id} failed: ${String(e).slice(0, 200)}`)
-    }
+    // Written only when the agent says its mv succeeded: an agent that died, hit its turn cap or
+    // failed the move did not write the answer.
+    const r = await agentAs('deliver', deliverPrompt(id, text), { label: `deliver:${id}`, phase: phaseName, model: M.deliver, effort: 'low', schema: WRITTEN_SCHEMA })
+      .catch(e => { log(`answer for ${id} failed: ${String(e).slice(0, 200)}`); return null })
+    if (r && r.written) return
   }
   RETAKE.add(String(id))
 }
@@ -917,17 +917,21 @@ async function serve(broker, phaseName, onEvents) {
   let requeued = false
   let acked = [] // ids of the last take that returned events; a take without events changes nothing
   let takeFails = 0
-  for (let i = 0; i < 900; i++) {
+  for (let i = 0; i < 900 + takeFails; i++) {
     const retaking = [...RETAKE]
     let t = await agentAs('coord', takePrompt(broker, !requeued, false, acked), { label: 'take', phase: phaseName, model: M.coord, effort: 'low', schema: TAKE_SCHEMA })
       .catch(e => { log(`${broker} broker: take failed: ${String(e).slice(0, 200)}`); return null })
     if (!t) {
       // An outage: the queue keeps every request while no take runs, so try again. After many
       // failures in a row, stop the run so lanes end stopped (resumable), not failed on a dead broker.
-      if (++takeFails >= 30) {
+      // The broker ends only once the stop is confirmed (a stop agent that ran); while agents keep
+      // failing it serves on, so lanes never wait on a broker that left without a STOP marker.
+      if (++takeFails % 30 === 0) {
         log(`${broker} broker: the take step failed ${takeFails} times in a row; stopping the run (lw resume, then relaunch)`)
-        await agentAs('coord', `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${MB} stop --run ${RUN}`, { label: 'stop', phase: phaseName, effort: 'low', schema: LINES_SCHEMA }).catch(() => null)
-        return
+        const s = await agentAs('coord', `Run only this Bash command (timeout 600000), copied exactly, and return lines [] and stop true if it printed "stop": true: ${MB} stop --run ${RUN}`, { label: 'stop', phase: phaseName, effort: 'low', schema: LINES_SCHEMA }).catch(() => null)
+        if (s && s.stop) return
+        // Every agent has been failing for a very long time: nothing in this run can work any more.
+        if (takeFails >= 3000) { log(`${broker} broker: no agent could run for ${takeFails} tries; giving up`); return }
       }
       continue
     }
@@ -973,6 +977,7 @@ async function helperMain() {
   phase('Helpers')
   const pending = []
   const perLane = {}
+  const counted = new Set()
   const served = []
   const deliver = (id, text) => deliverAnswer(id, text, 'Helpers')
   const helperRun = ev => {
@@ -999,7 +1004,8 @@ async function helperMain() {
     for (const ev of events) {
       const lane = String(ev.from).split('/')[0]
       const limit = (HELPERS_DEF[ev.type] || {}).perLane
-      if (limit) {
+      if (limit && !counted.has(String(ev.id))) {
+        counted.add(String(ev.id)) // a request served again (its answer could not be written) counts once
         const k = lane + '/' + ev.type
         perLane[k] = (perLane[k] || 0) + 1
         if (perLane[k] > limit) {

@@ -118,7 +118,10 @@ function world(cap, scen) {
     const slug = (rest || '').split('#')[0]
     if (kind === 'status') return { lines: scen.$status || [] }
     if (kind === 'probe') return 'OK'
-    if (kind === 'stop') { scen.$runStopped = true; return { lines: [] } }
+    if (kind === 'stop') {
+      if (scen.$stopFails > 0) { scen.$stopFails--; throw new Error('stop crashed') }
+      scen.$runStopped = true; return { lines: [], stop: true }
+    }
     if (kind === 'release' || kind === 'finish') { (scen.$coord ||= []).push(kind + ' ' + (prompt.match(/--worker (\S+)|--track (\S+)/) || []).slice(1).join('')); return { lines: [] } }
     if (kind === 'claim') return fakeClaim(prompt)
     if (kind === 'drain') {
@@ -154,7 +157,10 @@ function world(cap, scen) {
       return evs ? { events: evs, stop: false } : { events: [], stop: true }
     }
     if (kind === 'merge') { (scen.$mergePrompts ||= []).push(prompt); return { status: 'merged', answered: !/lane "nope"/.test(prompt), notes: '' } }
-    if (kind === 'deliver') { (scen.$delivered ||= []).push(prompt); return 'ok' }
+    if (kind === 'deliver') {
+      if (scen.$deliverUnwritten > 0) { scen.$deliverUnwritten--; return { written: false } }
+      ;(scen.$delivered ||= []).push(prompt); return { written: true }
+    }
     return 'answer for ' + label
   }
   const models = []
@@ -865,6 +871,19 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   const lm = await run({ run: 'sim', role: 'merger', plan: one }, long)
   assert.ok(long.$runStopped, 'a long outage stops the run (resumable)')
   assert.equal(lm.res.handled.length, 0)
+  // The broker leaves only on a confirmed stop: a stop agent that fails in the same outage is retried.
+  const still = { $takeFails: 70, $stopFails: 1, $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  await run({ run: 'sim', role: 'merger', plan: one }, still)
+  assert.ok(still.$runStopped, 'the second stop attempt, 30 failures later, stops the run')
+  // A deliver agent that did not write the answer (turn cap, failed mv) counts as failed too.
+  const uw = { $throwOnce: ['merge:a'], $deliverUnwritten: 2, $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }], [{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  const um = await run({ run: 'sim', role: 'merger', plan: one }, uw)
+  assert.ok(um.w.takes[1].includes('--requeue-ids m1'))
+  // A re-served helper request counts once against its perLane limit.
+  const pl = { $deliverUnwritten: 2, $take: [[{ id: 'h1', type: 'res', from: 'a/impl' }], [{ id: 'h1', type: 'res', from: 'a/impl' }]] }
+  await run({ run: 'sim', role: 'helper', plan: one, profile: { helpers: { res: { describe: 'r', perLane: 1 } } } }, pl)
+  assert.ok(!(pl.$delivered || []).some(d => d.includes('DENIED')), 'the second serve of the same request is not denied')
+  assert.ok((pl.$delivered || []).some(d => d.includes('answer for res:a/impl')))
   const cs = { $throwOnce: ['take:confirm-stop'], $take: [[], [{ id: 'm1', type: 'merge', from: 'a/review' }]] }
   cs.$take[0].$reply = { events: [], stop: true }
   const cm = await run({ run: 'sim', role: 'merger', plan: one }, cs)
