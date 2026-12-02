@@ -28,13 +28,14 @@ its saved state.
 | --- | --- |
 | `engine/lanes.js` | the Workflow script: lane lifecycle, tracks, waves, merger and helper brokers |
 | `cli/lw.py` | the mailbox and run-state CLI: lane boxes, request queues, lane claims, barrier, worktrees, gates, PR state, plan validation and graph view, profile resolution |
+| `src/cli/`, `src/shared/` | the Node CLI the Python one is being ported to (`docs/refactor-plan.md`), built to `cli/lw.mjs` (entry point, Node version check) and `cli/lw-main.mjs`; so far `profile`, `validate`, `graph` and `stopcheck` |
 | `agents/lw-*.md` | slim agent types, one per role, each with only the tools it uses |
 | `skills/plan/` | the skill that breaks a big piece of work into a dependency-graph plan |
 | `skills/run/` | the skill that launches, monitors and resumes a run |
 | `docs/profile.md` | the project profile reference |
 | `examples/` | example plans (dependency graph, waves), the acis_golang profile, and a gated profile (local verify, threads, owner approval) |
 | `sim/lanes_sim.mjs` | offline simulation of the engine with fake agents |
-| `tests/` | CLI tests: mailbox and brokers (`test_lw.py`), gates and integration modes (`test_gates.py`), graph plans and claims (`test_graph.py`); `_cli.py` runs the CLI under test (`LW_CLI`) |
+| `tests/` | CLI tests: mailbox and brokers (`test_lw.py`), gates and integration modes (`test_gates.py`), graph plans and claims (`test_graph.py`); `_cli.py` runs the CLI under test (`LW_CLI`); `cli/*.test.ts` unit-test the Node CLI; `node_subset.txt` lists the Python tests the Node CLI passes |
 
 ## Using it in a project
 
@@ -70,6 +71,17 @@ is taken from the repository root), so they can check another implementation of 
 ```bash
 LW_CLI="python3 cli/lw.py" python3 -m unittest discover -s tests
 ```
+
+CI also runs the tests listed in `tests/node_subset.txt` against the Node CLI:
+
+```bash
+LW_CLI="node cli/lw.mjs" python3 -m unittest $(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' tests/node_subset.txt)
+```
+
+The Node CLI keeps the Python CLI's output contract: one JSON object on stdout on success
+(`json.dumps` formatting, so `"stop": true` reads the same), plain text on stderr and exit 1 on an
+error, exit 2 on a usage error, and `stopcheck`'s banner with exit 3. Its options must be spelled
+in full: argparse's abbreviations (`--la` for `--lane`) are not accepted.
 
 The engine is plain JavaScript run by the Workflow tool. It has no filesystem access and no
 `Date.now()` or `Math.random()`; everything that touches disk goes through `cli/lw.py`.
