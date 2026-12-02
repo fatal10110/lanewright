@@ -14,8 +14,8 @@ description: >
 
 # lanewright: run
 
-`engine/lanes.js` is the Workflow script; `cli/lw.py` is the file mailbox every agent talks
-through. Both live in this plugin, two directories above this file (`<plugin>` below). Everything
+`engine/lanes.js` is the Workflow script; `cli/lw.mjs` (Node.js 22.13 or later) is the file mailbox
+every agent talks through (`cli/lw.py` only forwards to it, for sessions and tools from before 0.2.0). Both live in this plugin, two directories above this file (`<plugin>` below). Everything
 project-specific comes from the project's profile, `.lanewright/profile.json` (reference:
 `<plugin>/docs/profile.md`).
 
@@ -56,12 +56,12 @@ The project needs `.lanewright/profile.json`. If it has none, write one with the
 `models`, `text.checks` and `text.env`). Then resolve it:
 
 ```bash
-python3 <plugin>/cli/lw.py profile --write --file <project>/.lanewright/profile.json
+node <plugin>/cli/lw.mjs profile --write --file <project>/.lanewright/profile.json
 ```
 
 It prints the resolved profile (prompt fragments inlined, paths absolute, `state` and `cli` set)
 and writes it to `<state>/profile.json`. Keep the printed JSON: it is the `profile` argument of
-every Workflow below. Every `lw` command below is `python3 <plugin>/cli/lw.py --state <state> ...`
+every Workflow below. Every `lw` command below is `node <plugin>/cli/lw.mjs --state <state> ...`
 (written `lw` here).
 
 Check the agent types before the first launch: your agent list must show `lanewright:lw-coord`,
@@ -116,6 +116,7 @@ launching unless they approved it already.
 
 ## Step 2: preflight
 
+- `node --version` prints v22.13 or later (the CLI's minimum; `lw` refuses an older Node).
 - The project's own preflight, if its profile `text.preflight` names one (databases, tool builds).
 - No leftover `wf-<slug>` worktree or lane branch from another run uses a planned slug (a fresh
   lane reuses and inspects an existing worktree).
@@ -175,6 +176,17 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
 - **Resume** after a restart, stop, drain or usage limit: `lw resume --run <run>` (clears STOP and
   DRAIN), then launch the same Workflows with a **new `epoch`**. Never use `resumeFromRunId`. Finished lanes are
   skipped; active lanes get replacement agents that rebuild from the worklog, reviews and PR.
+- **Upgrading the plugin under a run** (for example 0.1.x, the Python CLI, to 0.2.0, the Node CLI):
+  `lw stop --run <run> --drain`, wait until every workflow of the run has ended, update the plugin,
+  run `lw profile --write` again with the updated plugin, `lw resume --run <run>`, then relaunch with
+  a **new `epoch`** and the newly printed profile. The new profile matters: the old one's `cli` names
+  the old version's `lw.py`, and the engine refuses a `cli` ending in `.py`. The resume is required:
+  a drained run relaunched without it starts nothing (`worktree` refuses and `claim` returns drain),
+  and a run the Python CLI started refuses new work until `lw resume` adopts it. This holds however
+  the plugin updates: a marketplace install puts the new version in a new directory beside the old
+  one (Claude Code removes the old one about 14 days later), and a plugin loaded in place
+  (`--plugin-dir`, a local-path marketplace) changes under the running agents, whose
+  `python3 .../cli/lw.py` calls then reach the Node CLI through the forwarder.
 - A dead merger or helper is relaunched alone with the same `epoch`; its first take re-serves
   what the dead one took. A crashed worker or track is relaunched alone with the same `epoch`: a
   worker first releases the lanes its dead instance claimed and resumes them.

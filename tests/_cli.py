@@ -1,6 +1,7 @@
 """The CLI under test, shared by every test module.
 
-`LW_CLI` names the command that runs the CLI (default `python3 cli/lw.py`). It is split
+`LW_CLI` names the command that runs the CLI (default `python3 tests/reference/lw_py.py`, the
+Python reference implementation; `LW_CLI="node cli/lw.mjs"` runs the same tests against Node). It is split
 with `shlex.split`; a token naming a file relative to the repository root becomes that
 file's absolute path, so the tests can run the CLI from any working directory.
 `CLI_PATH` is the CLI's own file: the last such token, or, when `LW_CLI` is a single
@@ -13,7 +14,7 @@ import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CLI = "python3 cli/lw.py"
+DEFAULT_CLI = "python3 tests/reference/lw_py.py"
 
 
 def _resolve(token):

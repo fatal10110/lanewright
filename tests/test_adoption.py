@@ -100,7 +100,7 @@ class RollbackTest(Base):
     def test_the_python_cli_reads_a_state_dir_the_node_cli_wrote(self):
         rd = self.new_run()
         node = ["node", str(REPO_ROOT / "cli" / "lw.mjs")]
-        py = [sys.executable, str(REPO_ROOT / "cli" / "lw.py")]
+        py = [sys.executable, str(REPO_ROOT / "tests" / "reference" / "lw_py.py")]
 
         def run(cli, *args):
             r = subprocess.run([*cli, *args], env=self.env, capture_output=True, text=True)
