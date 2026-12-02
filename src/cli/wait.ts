@@ -29,7 +29,7 @@ export async function poll(env: Env): Promise<void> {
 const LOCK_FLOOR_MS = 5_000
 
 /**
- * The lock wait budget of one call (docs/refactor-plan.md, "Locks"): its --wait, at least 60 s (a
+ * The lock wait budget of one call (docs/history/refactor-plan.md, "Locks"): its --wait, at least 60 s (a
  * command with no --wait, or --wait 0, still waits for a busy lock), counted from the call's start
  * and never past MAX_WAIT; each acquisition gets what is left, but at least LOCK_FLOOR_MS. A call
  * therefore ends within MAX_WAIT + 5 s, inside the Bash tool's 600 s timeout.

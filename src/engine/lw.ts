@@ -40,8 +40,8 @@ export const lw = {
     line(c, 'ask', { from: o.from, type: o.type, worktree: o.worktree, question: o.question, wait: o.wait }),
   answerWait: (c: Base, o: { id: string, wait: number }) => line(c, 'answer-wait', { id: o.id, wait: o.wait }),
   answer: (c: Base, o: { id: string, text: string }) => line(c, 'answer', { id: o.id, text: o.text }),
-  take: (c: Base, o: { broker: string, epoch: string, tracks: readonly string[], ack?: string, requeueIds?: readonly string[], wait: number }) =>
-    line(c, 'take', { broker: o.broker, epoch: o.epoch, tracks: o.tracks, ack: o.ack, requeueIds: o.requeueIds, wait: o.wait }),
+  take: (c: Base, o: { broker: string, epoch: string, tracks: readonly string[], ack?: string, requeueIds?: readonly string[], helpers?: boolean, wait: number }) =>
+    line(c, 'take', { broker: o.broker, epoch: o.epoch, tracks: o.tracks, ack: o.ack, requeueIds: o.requeueIds, helpers: o.helpers, wait: o.wait }),
   barrier: (c: Base, o: { epoch: string, wave: number, track: string, tracks: readonly string[], wait: number }) =>
     line(c, 'barrier', { epoch: o.epoch, wave: o.wave, track: o.track, tracks: o.tracks, wait: o.wait }),
   finishTrack: (c: Base, o: { epoch: string, track: string }) => line(c, 'finish-track', { epoch: o.epoch, track: o.track }),
