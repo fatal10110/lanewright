@@ -45,6 +45,35 @@ test('lw profile refuses malformed laneModels rules', () => {
   assert.deepEqual(laneModelsErrors([{ implModel: 'm' }, { implEffort: 'max' }]), [])
 })
 
+test('lw profile: escalate is a boolean rule field', () => {
+  assert.deepEqual(laneModelsErrors([{ when: { labels: 'x' }, implModel: 'm', escalate: true }, { implModel: 'm', escalate: false }]), [])
+  assert.deepEqual(laneModelsErrors([{ escalate: true }]), [], 'escalate alone: retried lanes leave models.impl for the session model')
+  assert.deepEqual(laneModelsErrors([{ implModel: 'm', escalate: 'yes' }]), ['laneModels[0]: escalate must be true or false'])
+  assert.deepEqual(laneModelsErrors([{ escalate: false }]), ['laneModels[0]: sets none of implModel, implEffort, reviewModel, reviewEffort'])
+  assert.deepEqual(laneModelsErrors([{ implModel: 'm', escalation: true }]), ["laneModels[0]: unknown field 'escalation'"])
+  const rules = [{ when: { labels: 'x' }, implModel: 'm', escalate: true }]
+  const [prof, errs] = resolveProfile('.lanewright/profile.json', '/cli', project('esc', { repo: 'acme/app', laneModels: rules }))
+  assert.deepEqual(errs, [])
+  assert.deepEqual(prof.laneModels, rules)
+})
+
+test('resolveLaneModels: escalate drops the rule\'s implModel for a lane retried after failed or stalled', () => {
+  const rules = [{ when: { labels: '^q$' }, implModel: 'r', implEffort: 'high', reviewModel: 'rv', escalate: true }, { implModel: 'plain' }]
+  const models = { impl: 'd-impl', review: 'd-review' }
+  const q = { slug: 'a', labels: ['q'] }
+  const first = { implModel: 'r', implEffort: 'high', reviewModel: 'rv', reviewEffort: null }
+  assert.deepEqual(resolveLaneModels(q, rules, models), first, 'first run: the rule\'s model')
+  for (const st of ['failed', 'stalled']) {
+    assert.deepEqual(resolveLaneModels(q, rules, models, st), { ...first, implModel: null }, `retried from ${st}: the session model, effort kept`)
+  }
+  for (const st of ['unresolved', 'merge_blocked', 'blocked', 'stopped', 'ready', '', null, undefined]) {
+    assert.deepEqual(resolveLaneModels(q, rules, models, st), first, `retried from ${st}: no escalation`)
+  }
+  assert.equal(resolveLaneModels({ ...q, implModel: 'own' }, rules, models, 'failed').implModel, 'own', 'the lane\'s own model stays')
+  assert.equal(resolveLaneModels({ slug: 'b' }, rules, models, 'failed').implModel, 'plain', 'a rule without escalate stays')
+  assert.equal(resolveLaneModels({ slug: 'b' }, [{ escalate: true }], models, 'failed').implModel, null, 'escalate alone drops models.impl')
+})
+
 test('resolveLaneModels: lane field, then the first matching rule, then models', () => {
   const rules = [{ when: { labels: '^quest$' }, implModel: 'r1', implEffort: 'high' }, { when: { labels: 'quest' }, implModel: 'r2', reviewModel: 'r2' }]
   const models = { impl: 'd-impl', review: 'd-review' }
