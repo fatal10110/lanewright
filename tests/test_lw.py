@@ -2,14 +2,16 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "cli" / "lw.py"
+if __package__:
+    from ._cli import CLI_PATH, REPO_ROOT, cli_run
+else:
+    from _cli import CLI_PATH, REPO_ROOT, cli_run
 
 PROFILE = {
     "repo": "acme/widgets",
@@ -41,8 +43,7 @@ class LwTest(unittest.TestCase):
         (self.state / "profile.json").write_text(json.dumps(prof))
 
     def run_cli(self, *args, stdin=None, check=True, cwd=None):
-        r = subprocess.run([sys.executable, str(SCRIPT), *args], input=stdin, text=True,
-                           capture_output=True, env=self.env, cwd=cwd)
+        r = cli_run(*args, input=stdin, env=self.env, cwd=cwd)
         if check and r.returncode:
             self.fail(f"{args}: {r.stderr or r.stdout}")
         return json.loads(r.stdout) if r.stdout.strip() else None
@@ -108,8 +109,7 @@ class LwTest(unittest.TestCase):
 
     def test_helper_types_come_from_the_profile(self):
         self.run_cli("take", "--run", "r", "--wait", "0")
-        r = subprocess.run([sys.executable, str(SCRIPT), "ask", "--run", "r", "--from", "a/impl", "--type", "java-lookup",
-                            "--question", "x"], capture_output=True, text=True, env=self.env)
+        r = cli_run("ask", "--run", "r", "--from", "a/impl", "--type", "java-lookup", "--question", "x", env=self.env)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("lookup, researcher, runner, scout, merge", r.stderr)
 
@@ -278,13 +278,13 @@ class LwTest(unittest.TestCase):
                      ["state", "--run", "r", "--lane", "A b"],
                      ["state", "--run", "../x", "--lane", "a"],
                      ["ask", "--run", "r", "--from", "a;b/impl", "--type", "runner", "--question", "x"]):
-            r = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, env=self.env)
+            r = cli_run(*args, env=self.env)
             self.assertNotEqual(r.returncode, 0, args)
 
     def test_state_dir_is_required(self):
         env = dict(self.env)
         env.pop("LW_STATE")
-        r = subprocess.run([sys.executable, str(SCRIPT), "status", "--run", "r"], capture_output=True, text=True, env=env)
+        r = cli_run("status", "--run", "r", env=env)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--state", r.stderr)
 
@@ -320,7 +320,7 @@ class LwTest(unittest.TestCase):
         self.assertEqual(prof["state"], f"{proj.resolve()}-worktrees/.lanewright")
         self.assertEqual((prof["base"], prof["branch"]), ("main", "wf/{slug}"))
         self.assertEqual(prof["text"]["checks"], "Run `make test-one`.")
-        self.assertEqual(prof["cli"], str(SCRIPT))
+        self.assertEqual(prof["cli"], str(CLI_PATH))
         self.assertEqual(prof["paths"]["ref"], str(proj.resolve().parent / "ref"))
         self.assertEqual(json.loads((Path(prof["state"]) / "profile.json").read_text())["repo"], "acme/widgets")
 
@@ -357,7 +357,7 @@ class LwTest(unittest.TestCase):
         self.assertNotIn("setup", self.run_cli("worktree", "--run", "r", "--lane", "a", "--review"))
         self.run_cli("stop", "--run", "r")
         self.assertTrue(self.run_cli("state", "--run", "r", "--lane", "a")["stop"])
-        r = subprocess.run([sys.executable, str(SCRIPT), "stopcheck", str(path)], capture_output=True, text=True, env=self.env)
+        r = cli_run("stopcheck", str(path), env=self.env)
         self.assertEqual(r.returncode, 3)
         self.assertIn("### STOP", r.stdout)
         self.run_cli("worktree", "--run", "r", "--lane", "a", "--remove")
@@ -374,7 +374,7 @@ class LwTest(unittest.TestCase):
         self.assertTrue(self.run_cli("worktree", "--run", "r", "--lane", "b")["drain"])
 
     def test_example_profiles_resolve(self):
-        examples = SCRIPT.parents[1] / "examples"
+        examples = REPO_ROOT / "examples"
         for prof_file in sorted(examples.glob("*/profile.json")):
             proj = Path(self.tmp.name) / prof_file.parent.name
             shutil.copytree(prof_file.parent, proj / ".lanewright")

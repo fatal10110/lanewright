@@ -34,7 +34,7 @@ its saved state.
 | `docs/profile.md` | the project profile reference |
 | `examples/` | example plans (dependency graph, waves), the acis_golang profile, and a gated profile (local verify, threads, owner approval) |
 | `sim/lanes_sim.mjs` | offline simulation of the engine with fake agents |
-| `tests/` | CLI tests: mailbox and brokers (`test_lw.py`), gates and integration modes (`test_gates.py`), graph plans and claims (`test_graph.py`) |
+| `tests/` | CLI tests: mailbox and brokers (`test_lw.py`), gates and integration modes (`test_gates.py`), graph plans and claims (`test_graph.py`); `_cli.py` runs the CLI under test (`LW_CLI`) |
 
 ## Using it in a project
 
@@ -57,6 +57,13 @@ After any change to the engine or the CLI:
 ```bash
 node sim/lanes_sim.mjs
 python3 -m unittest discover -s tests
+```
+
+The CLI tests run the command in `LW_CLI` (default `python3 cli/lw.py`; a relative path in it
+is taken from the repository root), so they can check another implementation of the CLI:
+
+```bash
+LW_CLI="python3 cli/lw.py" python3 -m unittest discover -s tests
 ```
 
 The engine is plain JavaScript run by the Workflow tool. It has no filesystem access and no

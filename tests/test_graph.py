@@ -1,15 +1,16 @@
 """Dependency-graph plans: validation, levels and conflicts, and workers claiming lanes."""
 import json
 import os
-import subprocess
-import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "cli" / "lw.py"
+if __package__:
+    from ._cli import REPO_ROOT, cli_run
+else:
+    from _cli import REPO_ROOT, cli_run
 
 
 def lane(slug, **kw):
@@ -28,7 +29,7 @@ class GraphTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def cli(self, *args, check=True):
-        r = subprocess.run([sys.executable, str(SCRIPT), *args], text=True, capture_output=True, env=self.env)
+        r = cli_run(*args, env=self.env)
         if check and r.returncode:
             self.fail(f"{args}: {r.stderr or r.stdout}")
         return json.loads(r.stdout) if r.stdout.strip() else None
@@ -134,7 +135,7 @@ class GraphTest(unittest.TestCase):
             p = Path(self.tmp.name) / "bad.json"
             p.write_text(json.dumps(plan))
             for cmd in ("validate", "graph"):
-                r = subprocess.run([sys.executable, str(SCRIPT), cmd, str(p)], capture_output=True, text=True, env=self.env)
+                r = cli_run(cmd, str(p), env=self.env)
                 self.assertNotIn("Traceback", r.stderr, cmd)
                 got = json.loads(r.stdout)
                 self.assertFalse(got["ok"])
@@ -214,7 +215,7 @@ class GraphTest(unittest.TestCase):
         self.assertIsNone(self.cli("state", "--run", "r", "--lane", "b").get("claim"))
 
     def test_example_graph_plan(self):
-        plan = SCRIPT.parents[1] / "examples" / "plan.graph.json"
+        plan = REPO_ROOT / "examples" / "plan.graph.json"
         self.assertTrue(self.cli("validate", str(plan))["ok"])
         g = self.cli("graph", str(plan))
         self.assertEqual(g["levels"], [["retry-policy", "metrics"], ["retry-client"], ["retry-metrics", "retry-docs"]])
@@ -279,8 +280,7 @@ class GraphTest(unittest.TestCase):
 
     def test_claim_needs_a_graph_plan(self):
         (self.state / "r" / "plan.json").write_text(json.dumps({"tracks": ["A"], "waves": []}))
-        r = subprocess.run([sys.executable, str(SCRIPT), "claim", "--run", "r", "--worker", "w1", "--wait", "0"],
-                           capture_output=True, text=True, env=self.env)
+        r = cli_run("claim", "--run", "r", "--worker", "w1", "--wait", "0", env=self.env)
         self.assertIn("not a dependency-graph plan", r.stderr)
 
 
