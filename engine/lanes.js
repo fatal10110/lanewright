@@ -149,6 +149,7 @@ var __lw = (() => {
   };
 
   // src/shared/names.ts
+  var MAX_WAIT = 570;
   function fullRe(source, flags = "") {
     return new RegExp(`^(?:${source})$`, flags);
   }
@@ -234,6 +235,10 @@ var __lw = (() => {
   function wholeNumber(v, min) {
     return typeof v === "number" && Number.isInteger(v) && v >= min ? v : void 0;
   }
+  function waitSeconds(v) {
+    const n = wholeNumber(v, 1);
+    return n !== void 0 && n <= MAX_WAIT ? n : void 0;
+  }
   function buildConfig(args, log) {
     const A = args || {};
     const P = A.profile || {};
@@ -241,6 +246,8 @@ var __lw = (() => {
     const ROLE = A.role === "broker" ? "helper" : A.role || (Array.isArray(PLAN.lanes) ? "worker" : "track");
     const GRAPH = Array.isArray(PLAN.lanes);
     const SLOTS = A.slots || 2;
+    const WAIT_SECS = waitSeconds(A.waitSecs) ?? waitSeconds(P.waitSecs) ?? 270;
+    const POLLS = Math.max(1, Math.floor(3420 / WAIT_SECS));
     const c = {
       A,
       P,
@@ -248,6 +255,7 @@ var __lw = (() => {
       ROLE,
       GRAPH,
       SLOTS,
+      WAIT_SECS,
       T: P.text || {},
       ROOT: P.root,
       GH_REPO: P.repo,
@@ -267,8 +275,8 @@ var __lw = (() => {
       MAX_ROUNDS: A.maxRounds || 8,
       REVIEW_CI_FIXES: A.reviewCiFixes !== false,
       // lw-coord's turn cap (40) bounds one agent's polls: a few turns go to the output and a first drain.
-      WAIT_CALLS: Math.min(A.waitCalls || 6, 30),
-      TAKE_CALLS: Math.min(A.takeCalls || 6, 30),
+      WAIT_CALLS: Math.min(A.waitCalls || POLLS, 30),
+      TAKE_CALLS: Math.min(A.takeCalls || POLLS, 30),
       MAX_IDLE_MIN: A.maxIdleMin || 240,
       // Before the first push the implementation agent is working, not idle: it gets its own budget.
       MAX_IMPL_MIN: A.maxImplMin || 720,
@@ -414,7 +422,7 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
       ack: first ? void 0 : (acked || []).join(",") || "-",
       requeueIds: retake.length ? retake : void 0,
       helpers: !once && helpers,
-      wait: once ? 5 : 570
+      wait: once ? 5 : c.WAIT_SECS
     });
     if (once) return `You are a request poller. Run only this Bash command (timeout 600000), copied exactly, exactly once:
 ${cmd}
@@ -452,8 +460,9 @@ ANSWER>>>`;
     const landed = landing === "pr-only" ? "ready" : "merged";
     const ownerNote = how === "owner" ? `
 This request came from the owner's approval (${slug}/owner): no lane agent waits on your answer, so you record the outcome yourself. ${landed === "ready" ? `If you answer ready, also run ${lw.state(c, { lane: slug, set: ["status=ready", "head=<head>"] })} : the lane is finished, its PR stays open, gated and approved. ` : ""}If you answer anything but ${landed}, also run ${lw.state(c, { lane: slug, set: ["status=awaiting_owner", '"notes=<status>: <notes>"'] })} so the lane shows what is left (a fix, then a new approval).` : "";
-    const gateCmd = lw.gate(c, { lane: slug, pr: LOCAL ? void 0 : "<n>", head: "<head>", gates, broker: "merge", wait: 570 });
-    const gateStep = gates.length ? `Gates (${gates.join(", ")}): ${gateCmd} ; while it prints state pending, run it again (at most 12 runs, about two hours; longer: answer retry). state error: run it once more, then answer retry. On state pass go on. Otherwise, by the failing gate's kind (field "kind"; its name is "gate", details in "result"):
+    const gateCmd = lw.gate(c, { lane: slug, pr: LOCAL ? void 0 : "<n>", head: "<head>", gates, broker: "merge", wait: c.WAIT_SECS });
+    const gateRuns = Math.min(120, Math.ceil(6840 / c.WAIT_SECS));
+    const gateStep = gates.length ? `Gates (${gates.join(", ")}): ${gateCmd} ; while it prints state pending, run it again (at most ${gateRuns} runs, about ${Math.round(gateRuns * c.WAIT_SECS / 60)} min; longer: answer retry). state error: run it once more, then answer retry. On state pass go on. Otherwise, by the failing gate's kind (field "kind"; its name is "gate", details in "result"):
    - kind owner-approval (state awaiting_owner): the lane needs the owner's approval of this head and has none: answer awaiting_owner with the gate's notes.
    - kind local: a local check failed. If its file (result.file) shows an infrastructure failure (the setup failed, a timeout, a missing tool) and you have not rerun it yet, run the gate command once more with --rerun added. Otherwise answer ci_failed with file = result.file and head = the head.
    - kind threads: answer threads_open with notes = each open thread's where and url.
@@ -483,7 +492,7 @@ Return: status, answered (true once the answer command printed "written": true),
   function watchPrompt(c, L, drain) {
     return `You are a mailbox watcher. Run only ${drain ? "these commands, each" : "this command"} in one Bash call with timeout 600000, copied exactly; do nothing else:
 ${drain ? `1. ${lw.drain(c, { lane: L.slug, box: "review", kinds: ["no_change", "blocked"] })}   (discards answers left from an earlier run)
-2. ` : ""}${lw.recv(c, { lane: L.slug, box: "review", peek: true, wait: 570 })}
+2. ` : ""}${lw.recv(c, { lane: L.slug, box: "review", peek: true, wait: c.WAIT_SECS })}
 While its output has "timeout": true and no "stop", run it again: at most ${c.WAIT_CALLS} recv runs in total.
 Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.`;
   }
@@ -501,7 +510,7 @@ ${lw.drain(c, { lane: L.slug, box: "impl", kinds: ["final"], history: true })} ;
   }
   function barrierPrompt(c, wi, finish) {
     return `You are a wave barrier. Run only these commands, each in its own Bash call with timeout 600000, copied exactly:
-1. ${lw.barrier(c, { epoch: c.EPOCH, wave: wi, track: c.TRACK, tracks: c.TRACKS, wait: 570 })}
+1. ${lw.barrier(c, { epoch: c.EPOCH, wave: wi, track: c.TRACK, tracks: c.TRACKS, wait: c.WAIT_SECS })}
    While it prints "passed": false without "stop", run it again: at most 30 runs.
 ${finish ? `2. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}
 ` : ""}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).`;
@@ -512,7 +521,7 @@ ${finish ? `2. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRAC
 ${finals.map((f) => finalLine(c, f)).join("\n")}
 Then run` : "Run";
     return `You are a lane claimer. ${first} only this Bash command (timeout 600000), copied exactly:
-${lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry, holding: (holding || []).join(",") || "-", done: done.length ? done : void 0, wait: 570 })}
+${lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry, holding: (holding || []).join(",") || "-", done: done.length ? done : void 0, wait: c.WAIT_SECS })}
 ${done.length ? 'Drop the " --done ..." part on every later run.\n' : ""}While it prints "wait": true, run it again: at most ${calls} runs in total. Do nothing else.
 Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly.`;
   }
@@ -745,7 +754,7 @@ Cheap helper agents: you cannot spawn subagents, so a broker workflow runs them 
   EOF_ASK
 Types:
 ${c.HELPER_NAMES.map((n) => `- ${n}: ${fill(c, c.HELPERS_DEF[n].describe)}${c.HELPERS_DEF[n].perLane ? ` At most ${c.HELPERS_DEF[n].perLane} per lane: put everything in one question.` : ""}`).join("\n")}
-The call prints {"answer": ...}, or {"pending": true, "id": ...} (keep waiting with \`${lw.answerWait(c, { id: "<id>", wait: 570 })}\`, or work on and check later with --wait 0), or {"error": ...} (broker down: do it inline), or {"stop": true} (the run is stopping: wrap up as your stop rule says). Add --nowait to fire a request and keep working. Answer inline when a search or a targeted read settles it in a few calls. Verify a helper's evidence paths before relying on them.
+The call prints {"answer": ...}, or {"pending": true, "id": ...} (keep waiting with \`${lw.answerWait(c, { id: "<id>", wait: c.WAIT_SECS })}\`, or work on and check later with --wait 0), or {"error": ...} (broker down: do it inline), or {"stop": true} (the run is stopping: wrap up as your stop rule says). Add --nowait to fire a request and keep working. Answer inline when a search or a targeted read settles it in a few calls. Verify a helper's evidence paths before relying on them.
 ` : "";
   var ENV = (c, L) => `
 Environment rules (all agents):
@@ -808,7 +817,7 @@ MAILBOX (each command in its own Bash call, timeout 600000):
 - To the review agent: ${lw.send(c, { lane: L.slug, box: "review", kind: "<kind>", data: "'<json object>'" })} [--set key=value ...]
   * ready {"reason":"initial|review-fix|ci-fix|conflict","pr":${LOCAL ? "0" : "<n>"},"head":"<${LOCAL ? "branch head" : "pushed"} sha>","semantic":<bool>} after every ${LOCAL ? "commit" : "push"} that should move on; add --set stage=review${LOCAL ? "" : " --set pr=<n>"} --set head=<sha>. Run ${lw.touched(c, { lane: L.slug, head: "<sha>" })} first, in a Bash call of its own: it records the paths the branch changed, so lanes that overlap them wait for this one.
   * no_change {"summary":"..."} with --set status=no_change, or blocked {"reason":"..."} with --set status=blocked (${LOCAL ? "the blocker in its reason" : "after commenting the blocker on the issue"}): only before a PR exists; then return at once.
-- Wait for the review agent: ${lw.recv(c, { lane: L.slug, box: "impl", wait: 570 })} ; run it again while it prints "timeout": true.${LOCAL ? "" : ` Before working on a review, ci or conflict message, run git -C ${LWT(c, L)} pull --no-rebase origin ${BRANCH(c, L)} : the merge agent may have pushed a branch-update merge commit, and your push must stay a fast-forward (not for final: a merged branch is already deleted).`} Messages:
+- Wait for the review agent: ${lw.recv(c, { lane: L.slug, box: "impl", wait: c.WAIT_SECS })} ; run it again while it prints "timeout": true.${LOCAL ? "" : ` Before working on a review, ci or conflict message, run git -C ${LWT(c, L)} pull --no-rebase origin ${BRANCH(c, L)} : the merge agent may have pushed a branch-update merge commit, and your push must stay a fast-forward (not for final: a merged branch is already deleted).`} Messages:
   * review {"round":N,"file":"..."}: ${LOCAL ? `read the file, verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, answer every item in ${D}/worklog.md with evidence (fixed in <sha>, or a rebuttal citing the rule, decision or reference file:line), run CHECKS, commit, send ready reason review-fix.` : `read the file (and the PR's unresolved threads), then ${fixer ? `follow ${skillRef(c, fixer, true)}: ` : ""}verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, reply on every thread with evidence (fixed-in SHA, or a rebuttal citing the rule, decision or reference file:line), resolve fixed threads, file follow-ups for valid out-of-scope items, run CHECKS, push (never force-push), send ready reason review-fix.`} You already know the code: re-read only what the findings point at.
   * ci {"file":"...","head":"..."}: a gate (CI or a local check) failed for a real reason; read the file, fix, run CHECKS, ${LOCAL ? "commit" : "push"}, send ready reason ci-fix.
   * conflict {"notes":"..."}: the branch cannot be updated automatically. ${LOCAL ? `Merge ${BASE}` : `git fetch origin; merge origin/${BASE}`} into your branch (never rebase, never force-push); resolve; run CHECKS for what the resolution touched; ${LOCAL ? "commit" : "push"}; send ready reason conflict with "semantic": true when the resolution changed the PR's logic, else false.${T.conflict ? " " + fill(c, T.conflict, L) : ""}
@@ -863,11 +872,11 @@ Review worktree: ${RW}, detached. At the start of every round run ${lw.worktree(
 Cost rules: ${reviewer ? `Read the review skill's SKILL.md ONCE (round 1) with the Read tool and keep its checklist in your notes; never re-read or \`cat\` it again, and never chain it to another command. ` : ""}Review from the diff: \`git -C ${RW} diff --stat <base>..<head>\`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
 
 MAILBOX (each command in its own Bash call, timeout 600000):
-- Wait for the implementation agent: ${lw.recv(c, { lane: L.slug, box: "review", wait: 570 })} ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status).
+- Wait for the implementation agent: ${lw.recv(c, { lane: L.slug, box: "review", wait: c.WAIT_SECS })} ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status).
 - To the implementation agent: ${lw.send(c, { lane: L.slug, box: "impl", kind: "<review|ci|conflict|final>", data: "'<json object>'" })} [--set key=value ...]
 - ${owner ? `This lane lands only on the owner's explicit approval, so your request never merges: the merge agent runs the lane's other gates on the head and answers ready when they pass (step 4 says what follows). ` : ""}Merge requests go to the merge agent (cheap model) through the merger broker:
-  ${lw.ask(c, { from: `${L.slug}/review`, type: "merge", question: `'{"pr":${LOCAL ? 0 : "<n>"},"head":"<sha>"}'`, wait: 570 })}
-  It takes a while (the gates run): while it prints "pending": true, run ${lw.answerWait(c, { id: "<id>", wait: 570 })} again, always with the same id (a pending request is still being served; never ask again while one is pending). The answer is a JSON object {"status":"${ANSWERS(c, L)}","merge_sha","file","head","notes"}. "stop": true: return status stopped. An "error" (the merge broker is not running): ${lw.pause(c, { secs: 300 })}, then ask again; after 6 such errors, send final {"reason":"failed"} --set status=failed and return status failed.
+  ${lw.ask(c, { from: `${L.slug}/review`, type: "merge", question: `'{"pr":${LOCAL ? 0 : "<n>"},"head":"<sha>"}'`, wait: c.WAIT_SECS })}
+  It takes a while (the gates run): while it prints "pending": true, run ${lw.answerWait(c, { id: "<id>", wait: c.WAIT_SECS })} again, always with the same id (a pending request is still being served; never ask again while one is pending). The answer is a JSON object {"status":"${ANSWERS(c, L)}","merge_sha","file","head","notes"}. "stop": true: return status stopped. An "error" (the merge broker is not running): ${lw.pause(c, { secs: c.WAIT_SECS })}, then ask again; after 6 such errors, send final {"reason":"failed"} --set status=failed and return status failed.
 
 LOOP:
 1. Round 1 (the first ready): ${reviewer ? `load ${skillRef(c, reviewer, true)} and follow it end to end: ` : ""}check the acceptance of every issue the PR closes or is part of and every lane task, run CHECKS in the review worktree, review correctness, tests and the project's rules; ${LOCAL ? "the review lives only in the round file (a local run has no PR)" : "post one GitHub review with inline comments"}; decide the verdict. Action required = every blocker and must-fix, and every other item you did not mark "(optional)".${T.review ? "\n" + fill(c, T.review, L) : ""}
@@ -928,7 +937,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     await agentAs(ctx, "coord", deliverFinalPrompt(ctx, { slug }, data), { label: `final:${slug}`, phase: "Coordinate", model: ctx.M.coord, effort: "low" });
   }
   async function lifecycle(ctx, L, prev, retried, deferFinal = false) {
-    const { BRIEF, M, MAX_CHECKPOINTS, MAX_IMPL_MIN, MAX_ROUNDS, RESTARTS, WAIT_CALLS, rt: { log } } = ctx;
+    const { BRIEF, M, MAX_CHECKPOINTS, MAX_IMPL_MIN, MAX_ROUNDS, RESTARTS, WAIT_CALLS, WAIT_SECS, rt: { log } } = ctx;
     const slug = L.slug;
     const history = [];
     const resuming = prev && !DONE_BEFORE.includes(prev.status) && prev.stage ? prev : null;
@@ -1040,7 +1049,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         continue;
       }
       watchFails = 0;
-      idleMin += WAIT_CALLS * 9.5;
+      idleMin += WAIT_CALLS * WAIT_SECS / 60;
       if (idleMin > MAX_IMPL_MIN) return endWith({ reason: "stalled" }, () => ({ slug, status: "stalled", history, impl: done.impl }));
     }
     log(`${slug}: first push ready; review agent starting`);

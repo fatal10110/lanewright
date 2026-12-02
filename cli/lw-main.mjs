@@ -3143,6 +3143,10 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
   if (w !== null && w !== void 0 && !(typeof w === "number" && w >= 1 && w <= 540)) {
     errs.push("worktreeSetupWait must be a number of seconds from 1 to 540 (agents' Bash calls end at 600)");
   }
+  const ws = prof.waitSecs;
+  if (ws !== null && ws !== void 0 && !(typeof ws === "number" && Number.isInteger(ws) && ws >= 1 && ws <= MAX_WAIT)) {
+    errs.push(`waitSecs must be a whole number of seconds from 1 to ${MAX_WAIT} (the CLI's longest wait)`);
+  }
   for (const [k, min] of [["checkpointCalls", 1], ["maxCheckpoints", 0]]) {
     const v = prof[k];
     if (v !== null && v !== void 0 && !(typeof v === "number" && Number.isInteger(v) && v >= min)) {

@@ -129,6 +129,7 @@ export function world(cap: number, scen: any) {
 
   async function body(prompt: string, opts: any): Promise<any> {
     const label: string = opts.label || ''
+    if (scen.$allPrompts) scen.$allPrompts.push(prompt)
     labels.push(label)
     const [kind, rest] = label.split(':')
     const slug = (rest || '').split('#')[0]

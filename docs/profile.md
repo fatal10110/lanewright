@@ -56,6 +56,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `prFooter` | none | the line PR bodies end with |
 | `checkpointCalls` | 60 | a whole number of at least 1: an implementation agent hands over to a fresh agent (writes its worklog, returns `checkpoint`, and the next agent starts from the `RESUME:` prompt) after about this many tool calls. The engine cannot see an agent's token count, so tool calls stand in for its context size: a lower value means shorter contexts and more handovers. The `checkpointCalls` run arg wins |
 | `maxCheckpoints` | 6 | a whole number of at least 0: handovers per lane; once they are spent the next agent is told none are left and finishes the lane. `0` never hands over. The `maxCheckpoints` run arg wins |
+| `waitSecs` | 270 | a whole number of seconds from 1 to 570 (the CLI's longest `--wait`): the wait every prompt asks for (`recv`, `take`, `claim`, `barrier`, `gate`, `answer-wait`, and the pause after a merge broker error). Workflow subagents' prompt cache lives 5 minutes, so a wait under 300 s keeps it warm; a longer one makes the next turn rewrite the agent's whole context. The default `waitCalls` and `takeCalls` scale with it so one polling agent still covers about 57 minutes (12 waits at 270 s, 6 at 570 s). The `waitSecs` run arg wins |
 | `text` | `{}` | prompt fragments (below) |
 
 ## Lane models
@@ -237,4 +238,4 @@ workflows wind down) and fails with the install hint before any lane starts, unl
 sets that role's `agentTypes` to `[]`. After installing, start a new session, `lw resume` and
 relaunch. `lw agents` lists the types and their settings; `lw agents --install` copies them into a
 project and never overwrites a copy edited there unless given `--force`. The polling run args
-(`waitCalls`, `takeCalls`) are capped at 30 to stay under `lw-coord`'s turn cap.
+(`waitCalls`, `takeCalls`; by default 3420 / `waitSecs`, 12 at 270 s) are capped at 30 to stay under `lw-coord`'s turn cap.
