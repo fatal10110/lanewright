@@ -1,7 +1,7 @@
 // Golden prompts: every prompt function of the engine called with fixed inputs, one file per run
 // shape in tests/golden/. The prompts are pure functions of (run config, lane, ...), so the output
 // is the same on every run; tests/cli/engine-golden.test.ts compares it with the files, and
-// `node scripts/capture-golden.mjs` rewrites them after a deliberate prompt change.
+// `node --import tsx scripts/capture-golden.ts` rewrites them after a deliberate prompt change.
 import { buildConfig, type RunConfig } from '../../src/engine/context.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from '../../src/engine/prompts/lane.ts'
 import { deliverPrompt, helperPrompt, mergePrompt, takePrompt } from '../../src/engine/prompts/broker.ts'

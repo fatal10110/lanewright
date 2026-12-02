@@ -3,7 +3,7 @@
 // the same words inside prompt strings, comments or property names are not flagged.
 // The engine tsconfig enforces the same rules on the TypeScript sources; this checks the output.
 //
-// Usage: node scripts/check-engine.mjs [file]   (file defaults to engine/lanes.js)
+// Usage: node --import tsx scripts/check-engine.ts [file]   (file defaults to engine/lanes.js)
 import ts from 'typescript'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -14,10 +14,11 @@ const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const FORBIDDEN_GLOBALS = new Set(['Date', 'performance', 'crypto', 'setTimeout', 'process'])
 
 // An identifier in one of these positions names a property, not a variable.
-function isPropertyName(id) {
+function isPropertyName(id: ts.Identifier): boolean {
   const p = id.parent
   if (!p) return false
-  if (ts.isPropertyAccessExpression(p) || ts.isQualifiedName(p)) return p.name === id || p.right === id
+  if (ts.isPropertyAccessExpression(p)) return p.name === id
+  if (ts.isQualifiedName(p)) return p.right === id
   if (ts.isPropertyAssignment(p) || ts.isMethodDeclaration(p) || ts.isPropertyDeclaration(p)
     || ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p) || ts.isPropertySignature(p)) return p.name === id
   if (ts.isBindingElement(p)) return p.propertyName === id
@@ -26,7 +27,7 @@ function isPropertyName(id) {
 }
 
 // A pure literal: strings, numbers, booleans, null, and arrays and objects of them.
-function literalProblem(node) {
+function literalProblem(node: ts.Node): ts.Node | null {
   switch (node.kind) {
     case ts.SyntaxKind.StringLiteral:
     case ts.SyntaxKind.NoSubstitutionTemplateLiteral:
@@ -35,15 +36,17 @@ function literalProblem(node) {
     case ts.SyntaxKind.FalseKeyword:
     case ts.SyntaxKind.NullKeyword:
       return null
-    case ts.SyntaxKind.PrefixUnaryExpression:
-      return node.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(node.operand) ? null : node
+    case ts.SyntaxKind.PrefixUnaryExpression: {
+      const u = node as ts.PrefixUnaryExpression
+      return u.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(u.operand) ? null : node
+    }
     case ts.SyntaxKind.ParenthesizedExpression:
-      return literalProblem(node.expression)
+      return literalProblem((node as ts.ParenthesizedExpression).expression)
     case ts.SyntaxKind.ArrayLiteralExpression:
-      for (const e of node.elements) { const bad = literalProblem(e); if (bad) return bad }
+      for (const e of (node as ts.ArrayLiteralExpression).elements) { const bad = literalProblem(e); if (bad) return bad }
       return null
     case ts.SyntaxKind.ObjectLiteralExpression:
-      for (const p of node.properties) {
+      for (const p of (node as ts.ObjectLiteralExpression).properties) {
         if (!ts.isPropertyAssignment(p)) return p
         if (!(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) || ts.isNumericLiteral(p.name))) return p.name
         const bad = literalProblem(p.initializer)
@@ -55,19 +58,19 @@ function literalProblem(node) {
   }
 }
 
-export function checkEngine(source, fileName = 'engine/lanes.js') {
+export function checkEngine(source: string, fileName: string = 'engine/lanes.js'): string[] {
   const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
-  const problems = []
-  const at = (node) => {
+  const problems: string[] = []
+  const at = (node: ts.Node): string => {
     const { line, character } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
     return `${fileName}:${line + 1}:${character + 1}`
   }
-  for (const d of sf.parseDiagnostics ?? []) {
+  for (const d of (sf as unknown as { parseDiagnostics?: ts.DiagnosticWithLocation[] }).parseDiagnostics ?? []) {
     const { line, character } = sf.getLineAndCharacterOfPosition(d.start ?? 0)
     problems.push(`${fileName}:${line + 1}:${character + 1}: syntax error: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`)
   }
 
-  const metas = []
+  const metas: { st: ts.VariableStatement; decl: ts.VariableDeclaration }[] = []
   for (const st of sf.statements) {
     if (!ts.isVariableStatement(st)) continue
     if (!st.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue
@@ -78,7 +81,7 @@ export function checkEngine(source, fileName = 'engine/lanes.js') {
   if (metas.length !== 1) {
     problems.push(`${fileName}: expected exactly one \`export const meta\`, found ${metas.length}`)
   } else {
-    const { st, decl } = metas[0]
+    const { st, decl } = metas[0]!
     if (!(st.declarationList.flags & ts.NodeFlags.Const)) problems.push(`${at(st)}: meta must be declared with const`)
     if (!decl.initializer) problems.push(`${at(decl)}: meta has no value`)
     else {
@@ -87,7 +90,7 @@ export function checkEngine(source, fileName = 'engine/lanes.js') {
     }
   }
 
-  const visit = (node) => {
+  const visit = (node: ts.Node): void => {
     if (ts.isIdentifier(node) && FORBIDDEN_GLOBALS.has(node.text) && !isPropertyName(node)) {
       problems.push(`${at(node)}: forbidden in the engine: ${node.text}`)
     } else if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))

@@ -34,14 +34,14 @@ lanewright is a Claude Code plugin: a Workflow script (`engine/lanes.js`), its f
   npm ci && npm run check
   ```
   `npm run check` runs, in order: the type-check of every `tsconfig.json`, the build
-  (`scripts/build.mjs`), a check that the generated files (`engine/lanes.js`, `cli/lw.mjs`,
+  (`scripts/build.ts`), a check that the generated files (`engine/lanes.js`, `cli/lw.mjs`,
   `cli/lw-main.mjs`, each once its `src/` source exists) match what is committed,
-  `scripts/check-engine.mjs` (the Workflow sandbox rules above), the simulation (`npm run sim`), and
+  `scripts/check-engine.ts` (the Workflow sandbox rules above), the simulation (`npm run sim`), and
   the TypeScript tests under `tests/cli/`.
   A new behavior gets a simulation scenario (engine: a new `sim/scenarios/<nn>-<name>.test.ts` on a
   fresh world from `sim/harness.ts`) or a test (CLI).
 - The engine's source is `src/engine/`; `engine/lanes.js` is built from it. `tests/golden/` holds the
   text of every prompt function called with fixed inputs (`tests/cli/golden-prompts.ts`, three run
   shapes; `tests/cli/engine-golden.test.ts` checks them). A change that alters a prompt on purpose
-  rewrites them with `node scripts/capture-golden.mjs` in the same change, and its PR explains the
+  rewrites them with `node --import tsx scripts/capture-golden.ts` in the same change, and its PR explains the
   diff.
