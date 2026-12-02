@@ -187,18 +187,20 @@ var __lw = (() => {
   }
 
   // src/shared/models.ts
+  var ESCALATE_FROM = ["failed", "stalled"];
   function whenMatches(when, lane) {
     return Object.entries(when || {}).every(([k, re]) => {
       const v = lane[k];
       return v !== void 0 && [].concat(v).some((x) => new RegExp(String(re)).test(String(x)));
     });
   }
-  function resolveLaneModels(lane, rules, models) {
+  function resolveLaneModels(lane, rules, models, retriedFrom) {
     const rule = (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane)) || {};
     const M = models || {};
     const pick = (k, dflt) => lane[k] || rule[k] || dflt || null;
+    const escalated = rule.escalate === true && !lane.implModel && ESCALATE_FROM.includes(retriedFrom || "");
     return {
-      implModel: pick("implModel", M.impl),
+      implModel: escalated ? null : pick("implModel", M.impl),
       implEffort: pick("implEffort", null),
       reviewModel: pick("reviewModel", M.review),
       reviewEffort: pick("reviewEffort", null)
@@ -339,7 +341,7 @@ var __lw = (() => {
     return String(text).replace(/\{\{(\w+)\}\}/g, (m, k) => k in ctx ? String(ctx[k]) : m);
   }
   var matches = whenMatches;
-  var laneModels = (c, L) => resolveLaneModels(L, c.P.laneModels, c.M);
+  var laneModels = (c, L) => resolveLaneModels(L, c.P.laneModels, c.M, L.retriedFrom);
   function laneText(c, L) {
     return (c.T.lanes || []).filter((e) => matches(e.when, L)).map((e) => fill(c, e.text, L)).join("\n");
   }
@@ -803,7 +805,7 @@ MAILBOX (each command in its own Bash call, timeout 600000):
   * review {"round":N,"file":"..."}: ${LOCAL ? `read the file, verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, answer every item in ${D}/worklog.md with evidence (fixed in <sha>, or a rebuttal citing the rule, decision or reference file:line), run CHECKS, commit, send ready reason review-fix.` : `read the file (and the PR's unresolved threads), then ${fixer ? `follow ${skillRef(c, fixer, true)}: ` : ""}verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, reply on every thread with evidence (fixed-in SHA, or a rebuttal citing the rule, decision or reference file:line), resolve fixed threads, file follow-ups for valid out-of-scope items, run CHECKS, push (never force-push), send ready reason review-fix.`} You already know the code: re-read only what the findings point at.
   * ci {"file":"...","head":"..."}: a gate (CI or a local check) failed for a real reason; read the file, fix, run CHECKS, ${LOCAL ? "commit" : "push"}, send ready reason ci-fix.
   * conflict {"notes":"..."}: the branch cannot be updated automatically. ${LOCAL ? `Merge ${BASE}` : `git fetch origin; merge origin/${BASE}`} into your branch (never rebase, never force-push); resolve; run CHECKS for what the resolution touched; ${LOCAL ? "commit" : "push"}; send ready reason conflict with "semantic": true when the resolution changed the PR's logic, else false.${T.conflict ? " " + fill(c, T.conflict, L) : ""}
-  * final {"reason":"merged|ready|awaiting_owner|unresolved|stalled|merge_blocked|failed|stopped"}: if merged, run ${lw.worktree(c, { lane: L.slug, remove: true })} (worktree and local branch); otherwise keep both. Update the worklog and return your result with status = the final reason.
+  * final {"reason":"merged|ready|awaiting_owner|unresolved|stalled|merge_blocked|failed|stopped"}: if merged, run ${lw.worktree(c, { lane: L.slug, remove: true })} (removes the lane, review and gate worktrees and the local branch); otherwise keep them. Update the worklog and return your result with status = the final reason.
   * A message identical to one you already handled (same kind and round/file): ignore it.
   * recv printing "stop": true: the run is stopping; update the worklog and return status stopped.
 - If recv times out for ${MAX_IDLE_MIN} consecutive minutes (since the last message you received), update the worklog and return status idle_exit.
@@ -1120,6 +1122,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
           return { slug: L.slug, status: "skipped", notes: "deps not merged: " + bad.join(", ") };
         }
         const retryPrev = prev && retrying ? Object.assign({}, prev, { status: "active" }) : prev;
+        if (prev && retrying) L.retriedFrom = prev.status;
         const notStarted = { slug: L.slug, status: "stopped", notes: "run stopping: lane not started" };
         if (ctx.STOPPING) return notStarted;
         return withHot(ctx, L.hot || [], () => laneSem(() => ctx.STOPPING ? notStarted : lifecycle(ctx, L, retryPrev, retrying)));
@@ -1198,8 +1201,11 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
           const L = c.lane && LANE_BY[c.lane];
           if (L) {
             const prev = parseLines([c.prev_line || ""])[L.slug];
-            if (prev && c.retried) prev.status = "active";
             const lane = Object.assign({ wave: "-" }, L);
+            if (prev && c.retried) {
+              lane.retriedFrom = prev.status;
+              prev.status = "active";
+            }
             active.set(L.slug, lifecycle(ctx, lane, prev, !!c.retried, true).catch((e) => ({ slug: L.slug, status: "failed", notes: String(e) })).then((r) => {
               active.delete(L.slug);
               results.push(r);

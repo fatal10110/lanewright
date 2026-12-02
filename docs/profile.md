@@ -34,7 +34,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | --- | --- | --- |
 | `repo` | required | GitHub `owner/name` the PRs go to |
 | `root` | `.` | the git checkout lane worktrees are cut from (the primary checkout; agents never write in it) |
-| `worktrees` | `<root>-worktrees` | where lane (`wf-<slug>`) and review (`review-<slug>`) worktrees live |
+| `worktrees` | `<root>-worktrees` | where lane (`wf-<slug>`), review (`review-<slug>`) and local-gate (`gate-<lane>`) worktrees live; `lw worktree <lane> --remove` removes all three |
 | `state` | `<worktrees>/.lanewright` | run state: `<state>/<run>/` per run, `<state>/profile.json`; must be on a local filesystem (the CLI locks with SQLite exclusive transactions, which take POSIX `fcntl` locks) |
 | `base` | `main` | the branch lanes start from and merge into |
 | `branch` | `wf/{slug}` | a lane's branch; a lane's own `branch` wins |
@@ -62,11 +62,12 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 every lane of every plan. Each rule has an optional `when` (lane field name to regular expression,
 the same matching as gates and lane texts below: every listed field must match, a list field such as
 `labels` matches when any item does, no `when` matches every lane) and any of `implModel`,
-`implEffort`, `reviewModel`, `reviewEffort` (efforts: `low`, `medium`, `high`, `xhigh`, `max`).
+`implEffort`, `reviewModel`, `reviewEffort` (efforts: `low`, `medium`, `high`, `xhigh`, `max`) and
+`escalate` (below).
 
 ```json
 "laneModels": [
-  {"when": {"labels": "^(quest|scenario|tests)$"}, "implModel": "sonnet", "implEffort": "high"}
+  {"when": {"labels": "^(quest|scenario|tests)$"}, "implModel": "sonnet", "implEffort": "high", "escalate": true}
 ]
 ```
 
@@ -81,6 +82,14 @@ So a lane that sets `implModel` keeps it but still takes the rule's `implEffort`
 `lw profile` checks the rules (known fields, efforts, regular expressions that compile), `lw graph`
 prints the model and effort every lane will run on, and `commitTrailers` picks the trailer of the
 model chosen here.
+
+`"escalate": true` gives a lane a stronger second try: when the run retries the lane (`args.retry`)
+and its saved status is `failed` or `stalled`, its implementation agent runs on the session model
+(no model option) instead of the rule's model or `models.impl`, for every agent of that lane in that
+run (restarts and checkpoint continuations too). The first run, a lane retried from any other status
+(`unresolved`, `merge_blocked`, ...) and a lane that names its own `implModel` stay as above; the
+efforts and the review agent do not change, and the commit trailer is `commitTrailer` (the session
+model has no alias in `commitTrailers`). `lw graph` shows the first-run models.
 
 ## Gates
 

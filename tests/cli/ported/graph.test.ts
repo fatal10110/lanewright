@@ -252,7 +252,11 @@ test('a retried dep that fails again ends the run', (t) => {
   c.cli(['state', '--run', 'r', '--lane', 'c', '--set', 'status=skipped'])
   const got = c.claim('w1', '--epoch', '2', '--retry', 'b,c')
   assert.deepEqual([got.lane, got.retried], ['b', true])
-  assert.equal(got.prev_line.split('|')[1], 'active', 'a retried lane resumes as active')
+  assert.equal(got.prev_line.split('|')[1], 'failed', 'prev_line keeps the saved status (the engine resumes it as active)')
+  assert.equal(c.status('b'), 'active', 'the claim sets a retried lane active')
+  const again = c.claim('w1', '--epoch', '2', '--retry', 'b,c', '--holding', '-')
+  assert.deepEqual([again.lane, again.reclaimed, again.retried, again.prev_line.split('|')[1]], ['b', true, true, 'failed'],
+    'a reclaimed retried lane still shows the status it was retried from')
   assert.deepEqual(c.claim('w2', '--epoch', '2', '--retry', 'b,c'), { wait: true }, 'c waits for the retried b')
   const r = c.claim('w1', '--epoch', '2', '--retry', 'b,c', '--done', 'b=failed')
   assert.deepEqual([r.done, r.skipped], [true, ['c']], 'b failed again: c is skipped, the run ends')

@@ -409,9 +409,9 @@ async function recordDone(a: Args, ctx: Ctx, budget: LockBudget): Promise<void> 
 }
 
 function claimAnswer(s: string, prev: Obj, retried: boolean, extra: Obj): Obj {
-  // A retried (or recovered) lane resumes as active, whatever status it ended with before.
-  const shown = retried && pyTruthy(prev) ? { ...prev, status: 'active' } : prev
-  return { lane: s, prev, prev_line: pyTruthy(shown) ? statusLine(s, shown) : '', retried, skipped: [], ...extra }
+  // prev_line keeps the saved status, also of a retried lane: the engine resumes a retried lane as
+  // active itself, and a laneModels rule with escalate reads the status it was retried from.
+  return { lane: s, prev, prev_line: pyTruthy(prev) ? statusLine(s, prev) : '', retried, skipped: [], ...extra }
 }
 
 /**
@@ -471,7 +471,9 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
   // way to the workflow): offer it again before anything else.
   for (const s of running) {
     if (pyEq(claim(s).worker, a.worker) && !holding.has(s)) {
-      return claimAnswer(s, { ...state(s) }, pyTruthy(claim(s).retried), { reclaimed: true })
+      // The claim set a retried lane active: show the status it was retried from, as the first answer did.
+      const from = claim(s).retried_from
+      return claimAnswer(s, { ...state(s), ...(pyTruthy(from) ? { status: from } : {}) }, pyTruthy(claim(s).retried), { reclaimed: true })
     }
   }
   const draining = () => exists(join(runDir(ctx, a.run), 'DRAIN'))
@@ -539,7 +541,7 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
     // A lane that only waited on an overlap before has no previous state: it starts fresh.
     const prev = unclaimed(state(s)) ? {} : { ...state(s) }
     await updateState(ctx, a.run, s, {
-      claim: { worker: a.worker, epoch: a.epoch, ts: nowRounded(), retried },
+      claim: { worker: a.worker, epoch: a.epoch, ts: nowRounded(), retried, ...(retried && st ? { retried_from: st } : {}) },
       ...(retried || recovered ? { status: 'active' } : {}),
       ...(pyTruthy(state(s).waits_on) ? { waits_on: null } : {}),
     }, budget)

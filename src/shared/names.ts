@@ -40,12 +40,15 @@ export function laneBranch(template: string, slug: string): string {
   return template.split('{slug}').join(slug)
 }
 
-/** The lane worktree's directory name, and its review worktree's. */
+/** The lane worktree's directory name, its review worktree's, and the CLI-made gate worktree's. */
 export function laneWorktreeName(slug: string): string {
   return `wf-${slug}`
 }
 export function reviewWorktreeName(slug: string): string {
   return `review-${slug}`
+}
+export function gateWorktreeName(lane: string): string {
+  return `gate-${lane}`
 }
 
 export type GateSpec = { kind?: unknown, name?: unknown, [k: string]: unknown }

@@ -8,6 +8,11 @@ export const LANE_MODEL_FIELDS = ['implModel', 'implEffort', 'reviewModel', 'rev
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 export type LaneModelField = typeof LANE_MODEL_FIELDS[number]
 export type LaneModels = Record<LaneModelField, string | null>
+/**
+ * The saved statuses a retried lane escalates from: a `laneModels` rule with `escalate: true` runs
+ * the implementation agent of a lane retried after one of these on the session model.
+ */
+export const ESCALATE_FROM: readonly string[] = ['failed', 'stalled']
 
 /**
  * `when` matches a lane when every listed lane field (milestone, slug, labels, any field) matches its
@@ -24,13 +29,18 @@ export function whenMatches(when: unknown, lane: any): boolean {
  * A lane's models and efforts, field by field: the lane's own field, else the FIRST `laneModels` rule
  * whose `when` matches the lane, else `models.impl` / `models.review` (models only; efforts have no
  * role default). null: the agent type's own model, or the session's effort.
+ *
+ * `retriedFrom`: the saved status of a lane this run retries. When it is failed or stalled and the
+ * matching rule sets `escalate: true`, implModel is null (the session model) unless the lane names
+ * its own; the efforts and the review model stay.
  */
-export function resolveLaneModels(lane: any, rules: unknown, models: any): LaneModels {
+export function resolveLaneModels(lane: any, rules: unknown, models: any, retriedFrom?: string | null): LaneModels {
   const rule: any = (Array.isArray(rules) ? rules : []).find((r: any) => r && typeof r === 'object' && whenMatches(r.when, lane)) || {}
   const M = models || {}
   const pick = (k: LaneModelField, dflt: unknown) => (lane[k] || rule[k] || dflt || null) as string | null
+  const escalated = rule.escalate === true && !lane.implModel && ESCALATE_FROM.includes(retriedFrom || '')
   return {
-    implModel: pick('implModel', M.impl),
+    implModel: escalated ? null : pick('implModel', M.impl),
     implEffort: pick('implEffort', null),
     reviewModel: pick('reviewModel', M.review),
     reviewEffort: pick('reviewEffort', null),
