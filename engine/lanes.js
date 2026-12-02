@@ -105,6 +105,7 @@ const FINAL = ['merged', 'unresolved', 'stalled', 'merge_blocked', 'failed', 'st
 
 if (!RUN) throw new Error('args.run is required')
 if (!ROOT || !String(ROOT).startsWith('/') || !WT || !STATE || !TOOL) throw new Error('args.profile must be the resolved profile that `lw profile` prints (root, worktrees, state and cli are missing)')
+if (/\.py$/.test(String(TOOL))) throw new Error(`profile.cli ${TOOL} is the Python CLI, which this engine no longer runs: rerun \`lw profile --write\` with the updated plugin (node <plugin>/cli/lw.mjs profile --write) and pass the profile it prints`)
 if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(GH_REPO || '')) throw new Error('profile.repo must be owner/name')
 if (!['squash', 'pr-only', 'local'].includes(MODE)) throw new Error('integrate must be squash, pr-only or local')
 if (!['track', 'worker', 'merger', 'helper'].includes(ROLE)) throw new Error('args.role must be track, worker, merger or helper')
@@ -119,7 +120,7 @@ for (const L of GRAPH ? PLAN.lanes : (PLAN.waves || []).flatMap(w => w.lanes || 
 if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(RUN) || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(EPOCH)) throw new Error('args.run and args.epoch must be simple names')
 if (LANES * 2 > SLOTS) log(`warning: ${LANES} lanes need ${LANES * 2} agent slots but slots=${SLOTS}; lanes will stall on the concurrency cap`)
 
-const MB = `python3 ${TOOL} --state ${STATE}`
+const MB = `node ${TOOL} --state ${STATE}`
 const LANE_DIR = slug => `${RUNDIR}/lanes/${slug}`
 const ALL_LANES = GRAPH ? PLAN.lanes : (PLAN.waves || []).flatMap(w => w.lanes || [])
 const LANE_BY = Object.fromEntries(ALL_LANES.map(l => [l.slug, l]))
@@ -193,7 +194,7 @@ ${fill(T.env, L)}
 - Cost model: every tool call re-sends your WHOLE context (often 100k+ tokens), so the number of calls matters far more than their size. Put every lookup you need right now into ONE call, and never spend a call on something another call can carry.
 - Output caps (every output stays in your context and is re-read on every later turn): searches always bounded by path and glob, with \`-m 5\` and \`| head -60\`; git diff of named files or \`--stat\` first; test output through \`| tail -40\`; a known range with the Read tool (offset + limit), at most 80 lines; never print a generated file, a golden or a whole test file.
 - Batching: before you look anything up, list every lookup the next step needs and fetch them all in ONE call. Two single-lookup calls in a row is a mistake; so is a lookup the lane brief already answers.
-- Editing: the Edit tool needs a Read of that file first (a cat/sed view does not count): Read the range, then Edit. For several mechanical edits at once a python heredoc in one call is fine.
+- Editing: the Edit tool needs a Read of that file first (a cat/sed view does not count): Read the range, then Edit. For several mechanical edits at once a heredoc script in one call is fine.
 - Waiting: never use sleep loops; wait only through the ${MB} commands named in your instructions, each in one Bash call with timeout 600000.
 ${LOCAL ? '- This run is local: write nothing to GitHub (no comments, issues or closes). List follow-ups in your result and the worklog instead.' : `- Follow-up issues: dedupe with \`gh api -X GET search/issues -f q='repo:${GH_REPO} is:issue <terms>' --jq '.items[]|{number,title,state}'\` and amend a matching issue instead of duplicating.`}
 - Where an issue offers several options, choose the one the project's rules or references settle, else the conservative one, and record it in ${DECISIONS}.

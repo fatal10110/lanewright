@@ -13,7 +13,7 @@ description: >
 
 The output is a **dependency-graph plan** that the `run` skill executes with worker workflows.
 `<plugin>` is two directories above this file; `lw` is
-`python3 <plugin>/cli/lw.py --state <state>`, where `<state>` comes from `lw profile --write`
+`node <plugin>/cli/lw.mjs --state <state>`, where `<state>` comes from `lw profile --write`
 (the `run` skill, Step 0). The project needs a profile first.
 
 ```json

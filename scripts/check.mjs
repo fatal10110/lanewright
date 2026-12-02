@@ -1,6 +1,7 @@
 // `npm run check`: the whole verify, in order, stopping at the first failure.
 //   1 type-check  2 build  3 generated files fresh  4 check-engine  5 simulation
-//   6 Python unittests  7 TypeScript tests under tests/cli (only when there are any)
+//   6 Python unittests against the reference CLI  7 the same against the Node CLI
+//   8 TypeScript tests under tests/cli (only when there are any)
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
@@ -59,6 +60,7 @@ const steps = [
   ['check-engine', () => run(process.execPath, ['scripts/check-engine.mjs'])],
   ['simulation', () => run(process.execPath, ['sim/lanes_sim.mjs'])],
   ['python tests', () => run('python3', ['-m', 'unittest', 'discover', '-s', 'tests'])],
+  ['python tests (Node CLI)', () => run('python3', ['-m', 'unittest', 'discover', '-s', 'tests'], { env: { ...process.env, LW_CLI: 'node cli/lw.mjs' } })],
   ['ts tests', tsTests],
 ]
 

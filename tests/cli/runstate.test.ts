@@ -1,6 +1,6 @@
 // The run state commands (Phase 1b): the lock sites under contention, the lock budget, and the
-// CLI paths the Python tests do not reach. Behavior parity is checked by the Python tests listed
-// in tests/node_subset.txt.
+// CLI paths the Python tests do not reach. Behavior parity is checked by the Python tests, run
+// against the Node CLI with LW_CLI="node cli/lw.mjs".
 import './quiet-sqlite.ts'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
