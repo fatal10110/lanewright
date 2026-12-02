@@ -36,8 +36,8 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `paths` | `{}` | named paths, made absolute, usable as `{{name}}` in every text |
 | `toolsDir` | none | the project's own agent tools, `{{tools}}` in texts |
 | `skills` | `{}` | `dir` (the skills directory), `implement`, `review`, `fixComments`: skill names the agents Read and follow; leave one out and the agent gets generic steps |
-| `models` | `{}` | model per role: `impl`, `review`, `brief`, `merge`, `coord`, `deliver`, `scout`, `runner`. A role not named runs on the session model, so name cheap models for `merge`, `coord`, `deliver`, `scout`, `runner` and `brief` |
-| `agentTypes` | plugin types | agent type per role; `null` runs that role on the default subagent |
+| `models` | `{}` | model per role: `impl`, `review`, `brief`, `merge`, `coord`, `deliver`, `scout`, `runner`. A role not named runs on its agent type's model: the session model for `impl` and `review`, a small model for the mechanical roles and a mid-size one for `brief` (see Agents below) |
+| `agentTypes` | plugin types | agent type (or list of candidates) per role. `[]` or `null` opts that role into the default subagent, which carries every tool: without it, a role whose types are all missing stops the run before any lane starts |
 | `helpers` | `{}` | helper agents lanes can ask for (below) |
 | `commitTrailer` | none | the line implementation agents end commit messages with |
 | `commitTrailers` | `{}` | trailer per model alias, for lanes that run on another model (`implModel`) |
@@ -125,9 +125,14 @@ Each helper:
 
 - `describe` (required): the line lanes see in their helper list.
 - `task`: the helper's instructions; default: answer the question read-only.
-- `agentType`: run as this project agent; `role`: run as the plugin's slim `lw-<role>` type
-  (`scout`, `runner`); neither: the default subagent.
-- `model`, `effort`: override; a `role` helper defaults to `models.<role>`.
+- `agentType`: run as this project agent (give it a `tools` list in its frontmatter: a project
+  agent without one gets every tool). If it is missing from the session, the lane gets an error
+  answer, never a default subagent. `role`: run as the plugin's slim `lw-<role>` type (`scout`,
+  `runner`); neither: `lw-scout` (read-only, small model, 25 turns, file:line reports). A helper
+  that researches across many files or the web needs more than that: give it a project
+  `agentType` with its own tools, model and turn cap. `agentType` wins over `role`.
+- `model`, `effort`: override; a helper without `agentType` defaults to `models.<role>` (`scout`
+  when it names no role), else to its agent type's model.
 - `perLane`: requests allowed per lane (for expensive helpers).
 
 ## Texts
@@ -150,3 +155,28 @@ lane prompts `{{slug}}`, `{{branch}}`, `{{worktree}}`, `{{review_worktree}}`, `{
 | `stopTools` | project tools that also print STOP for a stopping run (they call `lw stopcheck <path>`) |
 | `preflight` | what the run skill checks before launching (databases, builds) |
 | `lanes` | `[{"when": {"milestone": "^M9\\b"}, "text": "…"}]`: text for the lanes whose fields match every regex |
+
+## Agents
+
+Every agent a run starts is a slim agent type from `agents/` (as `lanewright:lw-<role>` when the
+plugin is installed, `lw-<role>` when `lw agents --install` copied them into the project). Each
+lists only the tools its step uses, so no agent pays for the session's MCP tools, skill listing or
+deferred-tool list, and none can spawn agents:
+
+| Type | Tools | Model | Turn cap |
+| --- | --- | --- | --- |
+| `lw-impl` | Bash, Read, Edit, Write | session | none (long-lived, checkpoints) |
+| `lw-review` | Bash, Read, Write | session | none (long-lived) |
+| `lw-brief` | Bash, Read, Write | mid-size | 60 |
+| `lw-merge` | Bash, Read | small | 150 |
+| `lw-coord` | Bash | small | 40 |
+| `lw-deliver` | Write, Bash | small | 5 |
+| `lw-scout`, `lw-runner` | Bash, Read | small | 25, 20 |
+
+`models` in the profile (or `args.models`) overrides the model per role. Each workflow first runs a
+one-word probe agent per role it uses: when a type is missing it runs `lw stop` (so the other
+workflows wind down) and fails with the install hint before any lane starts, unless the profile
+sets that role's `agentTypes` to `[]`. After installing, start a new session, `lw resume` and
+relaunch. `lw agents` lists the types and their settings; `lw agents --install` copies them into a
+project and never overwrites a copy edited there unless given `--force`. The polling run args
+(`waitCalls`, `takeCalls`) are capped at 30 to stay under `lw-coord`'s turn cap.

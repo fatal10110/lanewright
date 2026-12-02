@@ -7,8 +7,13 @@ lanewright is a Claude Code plugin: a Workflow script (`engine/lanes.js`), its f
   test commands and review rules belong in a project's profile (`docs/profile.md`). If a project
   needs something the profile cannot express, add a profile field, document it in
   `docs/profile.md`, and cover it in the simulation or the tests.
-- **No model names or IDs** in the engine, the CLI, the agents or the docs' defaults: a role that a
-  profile does not name runs on the session model. Example profiles may name model aliases.
+- **No model IDs anywhere, and no model names in the engine or the CLI.** A role the profile does
+  not name runs on its agent type's model: the agent files in `agents/` may name a model alias
+  (`haiku`, `sonnet`) as the cheap default for a mechanical role, or `inherit`. Example profiles may
+  name aliases.
+- **Token budget.** Every workflow agent runs as a slim type from `agents/`: only the tools its step
+  uses, never `Agent` or MCP tools, a turn cap for short-lived roles. The engine never falls back to
+  the default subagent (every tool) unless the profile opts a role in; keep it that way.
 - The engine runs on the Workflow tool: no filesystem access, no `Date.now()`, no
   `Math.random()`, `export const meta` must stay a pure literal. Everything that touches disk
   goes through `cli/lw.py`, whose every output is one JSON object.

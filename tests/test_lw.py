@@ -165,6 +165,17 @@ class LwTest(unittest.TestCase):
         self.run_cli("answer", "--run", "r", "--id", m3["id"], "--text", "{}")
         self.assertEqual(self.run_cli("take", "--run", "r", "--broker", "merge", "--ack", "-", "--wait", "0")["events"], [])
 
+    def test_requeue_ids_serves_an_unanswered_request_again(self):
+        self.run_cli("take", "--run", "r", "--broker", "merge", "--wait", "0")
+        m1 = self.run_cli("ask", "--run", "r", "--from", "a/review", "--type", "merge", "--question", "{}", "--nowait")
+        m2 = self.run_cli("ask", "--run", "r", "--from", "b/review", "--type", "merge", "--question", "{}", "--nowait")
+        self.run_cli("take", "--run", "r", "--broker", "merge", "--wait", "0")
+        # Both were received (acked), but no answer could be written for m1; m2 was answered.
+        self.run_cli("answer", "--run", "r", "--id", m2["id"], "--text", "{}")
+        got = self.run_cli("take", "--run", "r", "--broker", "merge", "--ack", f"{m1['id']},{m2['id']}",
+                           "--requeue-ids", f"{m1['id']},{m2['id']}", "--wait", "0")
+        self.assertEqual(([e["id"] for e in got["events"]], got["requeued"]), ([m1["id"]], 1), "an answered request is never re-served")
+
     def test_requeue_skips_ended_lanes_and_old_requests(self):
         self.run_cli("take", "--run", "r", "--broker", "helper", "--wait", "0")
         old = self.run_cli("ask", "--run", "r", "--from", "a/impl", "--type", "runner", "--question", "x", "--nowait")
@@ -505,6 +516,55 @@ class LwTest(unittest.TestCase):
         self.env["LW_SETUP_TIMEOUT"] = "10"
         self.assertTrue(self.run_cli("worktree", "--run", "r", "--lane", "a")["setup"]["ok"])
         self.assertEqual((Path(prof["worktrees"]) / "runs").read_text(), "run\n", "waited for, not started twice")
+
+    def test_agents_lists_slim_types_and_installs_them(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "agents"], capture_output=True, text=True, env={k: v for k, v in self.env.items() if k != "LW_STATE"})
+        rows = {x["name"]: x for x in json.loads(r.stdout)["agents"]}
+        self.assertEqual(set(rows), {"lw-" + x for x in ("brief", "coord", "deliver", "impl", "merge", "review", "runner", "scout")})
+        self.assertEqual(rows["lw-coord"]["tools"], "Bash", "a coordination step gets Bash only")
+        for name in ("lw-coord", "lw-deliver", "lw-merge", "lw-runner", "lw-scout", "lw-brief"):
+            self.assertNotIn(rows[name]["model"], (None, "inherit"), name + " runs on a cheap model by default")
+            self.assertTrue(rows[name]["maxTurns"], name + " has a turn cap")
+        for name in ("lw-impl", "lw-review"):
+            self.assertEqual(rows[name]["model"], "inherit")
+        for x in rows.values():
+            self.assertNotIn("Agent", x["tools"].split(", "), "no agent spawns agents")
+            self.assertFalse(any(t.startswith("mcp__") for t in x["tools"].split(", ")), "no MCP tools")
+        dest = Path(self.tmp.name) / "agents"
+        got = self.run_cli("agents", "--install", "--dir", str(dest))
+        self.assertEqual(len(got["installed"]), 8)
+        self.assertEqual((dest / "lw-coord.md").read_text(), (SCRIPT.parents[1] / "agents" / "lw-coord.md").read_text())
+        self.assertEqual(len(self.run_cli("agents", "--install", "--dir", str(dest))["unchanged"]), 8)
+        # A copy edited in the project (say a higher turn cap) is kept unless --force.
+        (dest / "lw-coord.md").write_text("edited\n")
+        got = self.run_cli("agents", "--install", "--dir", str(dest))
+        self.assertEqual((got["kept"], (dest / "lw-coord.md").read_text()), (["lw-coord"], "edited\n"))
+        self.assertIn("--force", got["note"])
+        self.assertEqual(self.run_cli("agents", "--install", "--dir", str(dest), "--force")["updated"], ["lw-coord"])
+        # A copy an older lanewright installed, never edited since, is updated without --force.
+        rec = json.loads((dest / ".lanewright-agents.json").read_text())
+        (dest / "lw-merge.md").write_text("old shipped\n")
+        rec["lw-merge.md"] = __import__("hashlib").sha256(b"old shipped\n").hexdigest()
+        (dest / ".lanewright-agents.json").write_text(json.dumps(rec))
+        self.assertEqual(self.run_cli("agents", "--install", "--dir", str(dest))["updated"], ["lw-merge"])
+
+    def test_profile_checks_helper_roles_and_agent_types(self):
+        proj = self.make_project()
+        (proj / ".lanewright" / "profile.json").write_text(json.dumps({
+            "repo": "acme/widgets", "helpers": {"x": {"describe": "d", "role": "impl"}}, "agentTypes": {"coord": 5, "nope": "t"}}))
+        errs = self.run_cli("profile", cwd=proj, check=False)["errors"]
+        self.assertTrue(any(e.startswith("agentTypes maps a role") for e in errs), errs)
+        (proj / ".lanewright" / "profile.json").write_text(json.dumps({"repo": "acme/widgets", "agentTypes": {"impl": ""}}))
+        self.assertTrue(any(e.startswith("agentTypes maps a role") for e in self.run_cli("profile", cwd=proj, check=False)["errors"]),
+                        "an empty name is not a silent opt-in to every tool")
+        (proj / ".lanewright" / "profile.json").write_text(json.dumps({
+            "repo": "acme/widgets", "helpers": {"x": {"describe": "d", "role": "impl"}}, "agentTypes": {"coord": 5, "nope": "t"}}))
+        errs = self.run_cli("profile", cwd=proj, check=False)["errors"]
+        self.assertTrue(any(e.startswith("helper x: role must be one of scout, runner") for e in errs), errs)
+        self.assertTrue(any(e.startswith("agentTypes maps a role") for e in errs), errs)
+        (proj / ".lanewright" / "profile.json").write_text(json.dumps({
+            "repo": "acme/widgets", "helpers": {"x": {"describe": "d", "role": "runner"}}, "agentTypes": {"coord": [], "impl": "my-impl"}}))
+        self.assertNotIn("errors", self.run_cli("profile", cwd=proj))
 
     def test_profile_refuses_a_bad_setup_wait(self):
         proj = self.make_project()
