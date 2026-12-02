@@ -117,6 +117,11 @@ function world(cap, scen) {
     const [kind, rest] = label.split(':')
     const slug = (rest || '').split('#')[0]
     if (kind === 'status') return { lines: scen.$status || [] }
+    if (kind === 'probe') return 'OK'
+    if (kind === 'stop') {
+      if (scen.$stopFails > 0) { scen.$stopFails--; throw new Error('stop crashed') }
+      scen.$runStopped = true; return { lines: [], stop: true }
+    }
     if (kind === 'release' || kind === 'finish') { (scen.$coord ||= []).push(kind + ' ' + (prompt.match(/--worker (\S+)|--track (\S+)/) || []).slice(1).join('')); return { lines: [] } }
     if (kind === 'claim') return fakeClaim(prompt)
     if (kind === 'drain') {
@@ -130,6 +135,7 @@ function world(cap, scen) {
     if (kind === 'review') return fakeReviewer(slug, prompt)
     if (kind === 'watch') {
       scen.$watches = (scen.$watches || 0) + 1
+      scen.$watchPrompts = (scen.$watchPrompts || []).concat(prompt)
       if (scen.$stop) return { messages: [], timeout: false, stop: true }
       if (/ drain /.test(prompt)) lane(slug).review = lane(slug).review.filter(m => m.kind !== 'no_change' && m.kind !== 'blocked')
       for (let i = 0; i < 20 && !lane(slug).review.length; i++) await tick()
@@ -145,15 +151,22 @@ function world(cap, scen) {
     if (kind === 'barrier') return { passed: !scen.$stop, stop: !!scen.$stop, lines: Object.entries(state).map(([k, v]) => `${k}|${v.status || 'active'}|${v.stage || ''}|${v.pr || ''}|${v.round || ''}`) }
     if (kind === 'take') {
       takes.push(prompt)
+      if (label === 'take' && scen.$takeFails > 0) { scen.$takeFails--; throw new Error('take crashed') }
       const evs = scen.$take.shift()
       if (evs && evs.$reply) return evs.$reply
       return evs ? { events: evs, stop: false } : { events: [], stop: true }
     }
     if (kind === 'merge') { (scen.$mergePrompts ||= []).push(prompt); return { status: 'merged', answered: !/lane "nope"/.test(prompt), notes: '' } }
-    if (kind === 'deliver') { (scen.$delivered ||= []).push(prompt); return 'ok' }
+    if (kind === 'deliver') {
+      if (scen.$deliverUnwritten > 0) { scen.$deliverUnwritten--; return { written: false } }
+      const ui = (scen.$unwrittenFor || []).indexOf(label)
+      if (ui >= 0) { scen.$unwrittenFor.splice(ui, 1); return { written: false } }
+      ;(scen.$delivered ||= []).push(prompt); return { written: true }
+    }
     return 'answer for ' + label
   }
   const models = []
+  const nullOpts = [] // labels of calls that passed an option as null (e.g. a model the profile left unset)
   const takes = []
   // A stand-in for lw claim over the world's lane state: deps merged, no hot conflict with a
   // running lane, dead deps skip, nothing left -> done.
@@ -188,6 +201,11 @@ function world(cap, scen) {
   }
   async function agent(prompt, opts = {}) {
     models.push([opts.label || '', opts.model || null, opts.effort || null])
+    if (Object.entries(opts).some(([, v]) => v === null || v === undefined)) nullOpts.push(opts.label || '')
+    if ((scen.$throwOnce || []).includes(opts.label)) {
+      scen.$throwOnce.splice(scen.$throwOnce.indexOf(opts.label), 1)
+      throw new Error('agent crashed: ' + opts.label)
+    }
     if (opts.agentType && ((scen.$missingTypes && /^(lanewright:)?lw-/.test(opts.agentType)) || (scen.$missing || []).includes(opts.agentType))) {
       refused.push(opts.agentType)
       throw new Error(`agent({agentType}): agent type '${opts.agentType}' not found. Available agents: claude`)
@@ -202,7 +220,7 @@ function world(cap, scen) {
     }
   }
   const parallel = thunks => Promise.all(thunks.map(t => t().catch(() => null)))
-  return { agent, parallel, labels, types, refused, state, rev, models, takes, peak: () => peak, preload: (slug, b, kind) => post(slug, b, kind, {}) }
+  return { agent, parallel, labels, types, refused, state, rev, models, nullOpts, takes, peak: () => peak, preload: (slug, b, kind) => post(slug, b, kind, {}) }
 }
 
 const PROFILE = {
@@ -342,7 +360,8 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
 }
 
 // 8. Slim agent types: each role runs as its plugin type (lanewright:lw-*); a type missing from the
-//    session's registry is refused once per candidate, then that role runs on the default subagent.
+//    session's registry is refused once per candidate, and then the workflow stops: it never runs a
+//    role on the default subagent (every tool) unless the profile opts in with agentTypes.<role> = [].
 {
   const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('a', 'A')] }] }
   const { res, w } = await run({ run: 'sim', track: 'A', plan: one }, { a: { reviewRounds: 1 } })
@@ -352,16 +371,24 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.equal(t.review, 'lanewright:lw-review')
   assert.equal(t.watch, 'lanewright:lw-coord')
   const m = await run({ run: 'sim', role: 'merger', plan }, { $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] })
-  assert.deepEqual(m.w.types.map(([l, ty]) => ty), ['lanewright:lw-coord', 'lanewright:lw-merge', 'lanewright:lw-coord', 'lanewright:lw-coord'])
+  assert.deepEqual(m.w.types.filter(([l]) => l.startsWith('probe:')).map(([l, ty]) => l + '=' + ty),
+    ['probe:coord=lanewright:lw-coord', 'probe:merge=lanewright:lw-merge', 'probe:deliver=lanewright:lw-deliver'], 'the merger checks its types first')
+  assert.deepEqual(m.w.types.filter(([l]) => !l.startsWith('probe:')).map(([l, ty]) => ty), ['lanewright:lw-coord', 'lanewright:lw-merge', 'lanewright:lw-coord', 'lanewright:lw-coord'])
 
-  const miss = await run({ run: 'sim', role: 'helper', plan: { tracks: ['A'], waves: [] } }, {
+  await assert.rejects(run({ run: 'sim', role: 'helper', plan: { tracks: ['A'], waves: [] } }, {
+    $missingTypes: true, $take: [[{ id: 'x1', type: 'runner', from: 'a/impl' }]],
+  }), /no agent type for the coord role is installed.*lw agents --install/, 'a missing slim type stops the workflow')
+  const optin = { agentTypes: { coord: [], deliver: [], runner: [] }, helpers: { runner: { describe: 'z', role: 'runner' } } }
+  const miss = await run({ run: 'sim', role: 'helper', plan: { tracks: ['A'], waves: [] }, profile: optin }, {
     $missingTypes: true,
     $take: [[{ id: 'x1', type: 'runner', from: 'a/impl' }], [{ id: 'x2', type: 'runner', from: 'a/impl' }]],
   })
   assert.equal(miss.res.served.length, 2)
-  assert.deepEqual([...new Set(miss.w.refused)].sort(), ['lanewright:lw-coord', 'lanewright:lw-deliver', 'lanewright:lw-runner', 'lw-coord', 'lw-deliver', 'lw-runner'])
-  assert.equal(miss.w.refused.filter(x => x === 'lw-coord').length, 1, 'a missing type is asked for once per candidate')
-  assert.ok(miss.w.types.every(([, ty]) => ty === null), 'every call reran on the default subagent')
+  assert.deepEqual(miss.w.refused, [], 'an opted-in role does not even ask for its slim type')
+  assert.ok(miss.w.types.every(([, ty]) => ty === null), 'opted-in roles run on the default subagent')
+  const bare = await run({ run: 'sim', role: 'merger', plan, profile: { models: {} } }, { $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] })
+  assert.ok(bare.w.labels.length > 2)
+  assert.deepEqual(bare.w.nullOpts, [], 'a model the profile leaves unset is not passed as null: the agent type\'s own model applies')
 }
 
 // 9. STOP mid-wave: the lane that sees it stops, the track starts no further lane, and the
@@ -515,7 +542,7 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   const t = Object.fromEntries(w.types.map(([l, ty]) => [l, ty]))
   assert.equal(t['java-lookup:a/impl'], 'java-lookup')
   assert.equal(t['runner:a/impl'], 'lanewright:lw-runner')
-  assert.equal(t['researcher:a/impl'], null)
+  assert.equal(t['researcher:a/impl'], 'lanewright:lw-scout', 'a helper with no type or role runs read-only, never on the default subagent')
   assert.equal(w.models.find(([l]) => l === 'java-lookup:a/impl')[1], 'cheap')
 }
 
@@ -709,14 +736,16 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.equal(stall.res[0].status, 'stalled', 'maxImplMin still bounds it')
 }
 
-// 26. A helper whose agent type is missing runs on the default subagent; every request is answered.
+// 26. A helper whose agent type is missing never runs on the default subagent: the lane gets an
+//     error answer and does the lookup itself.
 {
   const profile = { helpers: { lookup: { describe: 'x', agentType: 'java-lookup' } } }
   const scen = { $missing: ['java-lookup'], $take: [[{ id: 'h1', type: 'lookup', from: 'a/impl' }]] }
   const { res, w } = await run({ run: 'sim', role: 'helper', plan: { tracks: ['A'], waves: [] }, profile }, scen)
   assert.equal(res.served.length, 1)
   assert.ok(w.refused.includes('java-lookup'))
-  assert.ok(scen.$delivered.some(d => d.includes('answer for lookup:a/impl')), 'answered by the default subagent')
+  assert.ok(!w.types.some(([l, ty]) => l === 'lookup:a/impl' && ty === null), 'no default-subagent rerun')
+  assert.ok(scen.$delivered.some(d => d.includes('ERROR: the lookup helper') && d.includes('not installed')), 'the lane is told')
 }
 
 // 27. Lane placeholders are filled in every profile text, and every {slug} of a branch template.
@@ -775,6 +804,97 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   assert.equal(w.labels.filter(l => l === 'claim').length, 4)
   const coord = w.labels.filter(l => /^(release|finish)/.test(l))
   assert.deepEqual(coord, ['release', 'release:end', 'finish'], 'released before finishing')
+}
+
+// 31. Preflight: a workflow checks every slim type it uses before any work. One missing type stops
+//     the whole run (lw stop) with a message naming what it tried; no lane starts, no broker dies
+//     while lanes wait on it.
+{
+  const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('a', 'A'), lane('b', 'A')] }] }
+  const sc = { $missing: ['lanewright:lw-impl', 'lw-impl'] }
+  const w = world(2, sc)
+  const AF = Object.getPrototypeOf(async function () {}).constructor
+  await assert.rejects(new AF('args', 'agent', 'parallel', 'log', 'phase', SRC)({ run: 'sim', track: 'A', plan: one, profile: PROFILE }, w.agent, w.parallel, () => {}, () => {}),
+    /no agent type for the impl role is installed in this session \(tried lanewright:lw-impl, lw-impl\)/)
+  assert.ok(sc.$runStopped, 'the run is stopped so the other workflows wind down')
+  assert.ok(!w.labels.some(l => /^(brief|impl|review|watch):/.test(l)), 'no lane starts: ' + w.labels.join(' '))
+  // A project type the profile names is the one the message points at.
+  const sc2 = { $missing: ['my-review'] }
+  const w2 = world(2, sc2)
+  await assert.rejects(new AF('args', 'agent', 'parallel', 'log', 'phase', SRC)({ run: 'sim', track: 'A', plan: one, profile: Object.assign({}, PROFILE, { agentTypes: { review: 'my-review' } }) }, w2.agent, w2.parallel, () => {}, () => {}),
+    /tried my-review\)\. Install that project agent/)
+  // The merger checks merge and deliver before it takes a request.
+  const ms = { $missing: ['lanewright:lw-merge', 'lw-merge'], $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  await assert.rejects(run({ run: 'sim', role: 'merger', plan: one }, ms), /merge role/)
+  assert.ok(ms.$runStopped && !(ms.$mergePrompts || []).length)
+  // Without coord nothing can run the stop: the workflow just fails at once.
+  const cs = { $missingTypes: true }
+  await assert.rejects(run({ run: 'sim', track: 'A', plan: one }, cs), /coord role/)
+  assert.ok(!cs.$runStopped)
+}
+
+// 32. An agent that fails mid-run never strands its lane or kills a broker: a crashed implementation
+//     agent is replaced, a crashed merge agent gets the lane a retry answer.
+{
+  const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('a', 'A')] }] }
+  const { res } = await run({ run: 'sim', track: 'A', plan: one, brief: false }, { $throwOnce: ['impl:a'] })
+  assert.equal(res[0].status, 'merged', JSON.stringify(res[0]))
+  const ms = { $throwOnce: ['merge:a'], $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }], [{ id: 'm2', type: 'merge', from: 'a/review' }]] }
+  const m = await run({ run: 'sim', role: 'merger', plan: one }, ms)
+  assert.equal(m.res.handled.length, 2, 'the broker served on after the crash')
+  assert.ok(ms.$delivered.some(d => d.includes('"status":"retry"') && d.includes('merge agent failed')))
+  // Polls per coordination agent stay under lw-coord's turn cap whatever the run args say.
+  const bs = {}
+  await run({ run: 'sim', track: 'A', plan: one, brief: false, waitCalls: 500, takeCalls: 500 }, bs)
+  assert.ok(bs.$watchPrompts[0].includes('at most 30 recv runs'), 'waitCalls is capped at 30')
+  const ts = { $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  await run({ run: 'sim', role: 'merger', plan: one, takeCalls: 500 }, ts)
+}
+
+// 33. A request whose answer cannot be written (both deliver attempts fail) is taken again by the
+//     next take (--requeue-ids) and served again; a short take outage is ridden out; a long one
+//     stops the run so lanes end stopped, not failed on a dead broker.
+{
+  const one = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('a', 'A')] }] }
+  const ms = { $throwOnce: ['merge:a', 'deliver:m1', 'deliver:m1'], $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }], [{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  const m = await run({ run: 'sim', role: 'merger', plan: one }, ms)
+  assert.ok(m.w.takes[1].includes('--requeue-ids m1'), 'the next take puts the unanswered request back')
+  assert.ok(!m.w.takes[2].includes('--requeue-ids'), 'only once it was taken again')
+  assert.equal(m.res.handled.length, 2, 'served again')
+  const hs = { $throwOnce: ['deliver:h1', 'deliver:h1'], $take: [[{ id: 'h1', type: 'lookup', from: 'a/impl' }], [], [{ id: 'h2', type: 'lookup', from: 'a/impl' }]] }
+  hs.$take[1].$reply = { events: [], timeout: true }
+  const h = await run({ run: 'sim', role: 'helper', plan: one }, hs)
+  assert.ok(h.w.takes.slice(1).some(t => t.includes('--requeue-ids h1')), 'a helper answer that could not be written is served again')
+  const short = { $takeFails: 5, $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  const sm = await run({ run: 'sim', role: 'merger', plan: one }, short)
+  assert.equal(sm.res.handled.length, 1, 'five failed takes in a row are ridden out')
+  assert.ok(!short.$runStopped)
+  const long = { $takeFails: 99, $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  const lm = await run({ run: 'sim', role: 'merger', plan: one }, long)
+  assert.ok(long.$runStopped, 'a long outage stops the run (resumable)')
+  assert.equal(lm.res.handled.length, 0)
+  // The broker leaves only on a confirmed stop: a stop agent that fails in the same outage is retried.
+  const still = { $takeFails: 70, $stopFails: 1, $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  await run({ run: 'sim', role: 'merger', plan: one }, still)
+  assert.ok(still.$runStopped, 'the second stop attempt, 30 failures later, stops the run')
+  // A deliver agent that did not write the answer (turn cap, failed mv) counts as failed too.
+  const uw = { $throwOnce: ['merge:a'], $deliverUnwritten: 2, $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }], [{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  const um = await run({ run: 'sim', role: 'merger', plan: one }, uw)
+  assert.ok(um.w.takes[1].includes('--requeue-ids m1'))
+  // A re-served helper request counts once against its perLane limit.
+  const pl = { $deliverUnwritten: 2, $take: [[{ id: 'h1', type: 'res', from: 'a/impl' }], [{ id: 'h1', type: 'res', from: 'a/impl' }]] }
+  await run({ run: 'sim', role: 'helper', plan: one, profile: { helpers: { res: { describe: 'r', perLane: 1 } } } }, pl)
+  assert.ok(!(pl.$delivered || []).some(d => d.includes('DENIED')), 'the second serve of the same request is not denied')
+  assert.ok((pl.$delivered || []).some(d => d.includes('answer for res:a/impl')))
+  // A denied request whose denial could not be written is denied again, never served.
+  const dn = { $unwrittenFor: ['deliver:h2', 'deliver:h2'], $take: [[{ id: 'h1', type: 'res', from: 'a/impl' }, { id: 'h2', type: 'res', from: 'a/impl' }], [{ id: 'h2', type: 'res', from: 'a/impl' }]] }
+  const dr = await run({ run: 'sim', role: 'helper', plan: one, profile: { helpers: { res: { describe: 'r', perLane: 1 } } } }, dn)
+  assert.equal(dr.w.labels.filter(l => l === 'res:a/impl').length, 1, 'the helper ran once: for h1 only')
+  assert.ok(dn.$delivered.some(d => d.includes('h2') && d.includes('DENIED')), 'h2 is denied again')
+  const cs = { $throwOnce: ['take:confirm-stop'], $take: [[], [{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  cs.$take[0].$reply = { events: [], stop: true }
+  const cm = await run({ run: 'sim', role: 'merger', plan: one }, cs)
+  assert.equal(cm.res.handled.length, 1, 'a failed stop check does not end the broker')
 }
 
 console.log('lanes_sim: all scenarios passed')

@@ -35,35 +35,50 @@ const GRAPH = Array.isArray(PLAN.lanes)
 const TRACKS = GRAPH ? (A.workers || ['w1']) : (PLAN.tracks || [])
 const TRACK = GRAPH ? A.worker : A.track
 const RUNDIR = STATE + '/' + RUN
-// Models per role. Nothing is hard-coded: a role the profile (or args.models) does not name runs on
-// the session model. impl/review: a lane's implModel/reviewModel overrides them for that lane.
+// Models per role. Nothing is hard-coded here: a role the profile (or args.models) does not name runs
+// on its agent type's own model (agents/lw-<role>.md). impl/review: a lane's implModel/reviewModel
+// overrides them for that lane.
 const M = Object.assign({ merge: null, coord: null, deliver: null, scout: null, runner: null, brief: null, impl: null, review: null }, P.models || {}, A.models || {})
-// Slim agent types: each role runs as a type that lists only the tools it uses, so no agent pays for
-// the session's MCP tools, skill listing or deferred-tool list. The plugin ships them as lw-<role>;
-// installed as a plugin they are namespaced. A candidate missing from the session's registry is
-// dropped once, and a role with no candidate left runs on the default workflow subagent.
+// Slim agent types: each role runs as a type that lists only the tools it uses (and, for the
+// mechanical roles, a cheap model and a turn cap), so no agent pays for the session's MCP tools,
+// skill listing or deferred-tool list. The plugin ships them as lw-<role>; installed as a plugin they
+// are namespaced, copied into a project (lw agents --install) they are not. A candidate missing from
+// the session's registry is dropped once. A role with no candidate left stops the workflow: it never
+// falls back to the default subagent, which carries every tool, unless the profile opts in for that
+// role with agentTypes.<role> = [].
 const ROLES = ['coord', 'deliver', 'merge', 'impl', 'review', 'runner', 'scout', 'brief']
 const AT = Object.fromEntries(ROLES.map(r => [r, ['lanewright:lw-' + r, 'lw-' + r]]))
-for (const [r, t] of Object.entries(Object.assign({}, P.agentTypes || {}, A.agentTypes || {}))) AT[r] = t ? [].concat(t) : []
+const DEFAULT_OK = new Set()
+for (const [r, t] of Object.entries(Object.assign({}, P.agentTypes || {}, A.agentTypes || {}))) {
+  AT[r] = t ? [].concat(t) : []
+  if (!AT[r].length) DEFAULT_OK.add(r)
+}
+const TRIED = Object.fromEntries(Object.entries(AT).map(([r, t]) => [r, t.slice()]))
+const MISSING = 'lanewright: missing agent type. '
+const MISSING_TYPES = role => `no agent type for the ${role} role is installed in this session (tried ${TRIED[role].join(', ')}). ${TRIED[role].some(t => /lw-/.test(t)) ? 'Install the lanewright plugin, or copy its agents into the project with lw agents --install' : 'Install that project agent'}, start a new session, run lw resume and relaunch. To run ${role} agents on the default subagent with every tool anyway, set agentTypes.${role} to [] in the profile.`
+// A null model or effort means "not set": the agent type's own default applies.
+const clean = opts => Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== null && v !== undefined))
 async function agentAs(role, prompt, opts) {
   while ((AT[role] || []).length) {
     const type = AT[role][0]
     try {
-      return await agent(prompt, Object.assign({}, opts, { agentType: type }))
+      return await agent(prompt, clean(Object.assign({}, opts, { agentType: type })))
     } catch (e) {
       if (!/agent type .* not found/i.test(String(e))) throw e
       log(`agent type ${type} is not in this session's registry; ${role} agents try the next candidate`)
       AT[role] = AT[role].filter(t => t !== type)
     }
   }
-  return agent(prompt, opts)
+  if (!DEFAULT_OK.has(role)) throw new Error(MISSING + MISSING_TYPES(role))
+  return agent(prompt, clean(opts))
 }
 const SLOTS = A.slots || 2
 const LANES = A.lanesPerTrack || Math.max(1, Math.floor(SLOTS / 2))
 const MAX_ROUNDS = A.maxRounds || 8
 const REVIEW_CI_FIXES = A.reviewCiFixes !== false
-const WAIT_CALLS = A.waitCalls || 6
-const TAKE_CALLS = A.takeCalls || 6
+// lw-coord's turn cap (40) bounds one agent's polls: a few turns go to the output and a first drain.
+const WAIT_CALLS = Math.min(A.waitCalls || 6, 30)
+const TAKE_CALLS = Math.min(A.takeCalls || 6, 30)
 const MAX_IDLE_MIN = A.maxIdleMin || 240
 // Before the first push the implementation agent is working, not idle: it gets its own budget.
 const MAX_IMPL_MIN = A.maxImplMin || 720
@@ -256,6 +271,7 @@ const CLAIM_SCHEMA = {
     skipped: { type: 'array', items: { type: 'string' } }, waiting_owner: { type: 'array', items: { type: 'string' } },
   },
 }
+const WRITTEN_SCHEMA = { type: 'object', properties: { written: { type: 'boolean' } }, required: ['written'] }
 const TAKE_SCHEMA = {
   type: 'object',
   properties: {
@@ -457,7 +473,8 @@ function workerFinishPrompt() {
 // lost by its poller and is served again. `once` is the single short take that confirms a STOP.
 function takePrompt(broker, first, once, acked) {
   const ack = first ? '' : ` --ack ${(acked || []).join(',') || '-'}`
-  const cmd = `${MB} take --run ${RUN} --broker ${broker} --epoch ${EPOCH} --tracks ${TRACKS.join(',')}${ack} --wait ${once ? 5 : 570}`
+  const again = RETAKE.size ? ` --requeue-ids ${[...RETAKE].join(',')}` : ''
+  const cmd = `${MB} take --run ${RUN} --broker ${broker} --epoch ${EPOCH} --tracks ${TRACKS.join(',')}${ack}${again} --wait ${once ? 5 : 570}`
   if (once) return `You are a request poller. Run only this Bash command (timeout 600000), copied exactly, exactly once:
 ${cmd}
 Return the events (id, type, from only), timeout and stop fields it printed. Never return a field the command did not print.`
@@ -477,7 +494,7 @@ Your final message is delivered verbatim to the requester: lead with the answer,
 
 function deliverPrompt(id, text) {
   const path = `${RUNDIR}/answers/${id}.md`
-  return `Deliver a helper answer. Use the Write tool to create ${path}.tmp with exactly the text between the markers (not the markers), then run (Bash) mv ${path}.tmp ${path} . Do nothing else.
+  return `Deliver a helper answer. Use the Write tool to create ${path}.tmp with exactly the text between the markers (not the markers), then run (Bash) mv ${path}.tmp ${path} . Do nothing else. Return written: true only if the mv succeeded.
 <<<ANSWER
 ${text}
 ANSWER>>>`
@@ -595,7 +612,7 @@ async function lifecycle(L, prev, retried) {
     const effort = role === 'impl' ? L.implEffort : L.reviewEffort
     if (effort) opts.effort = effort
     const prompt = role === 'impl' ? implPrompt(L, resume, pushed ? null : brief, checkpoints < MAX_CHECKPOINTS) : reviewerPrompt(L, resume, roundLimit)
-    live[role] = agentAs(role, prompt, opts).then(r => {
+    live[role] = agentAs(role, prompt, opts).catch(e => { log(`${slug}: ${role} agent failed: ${String(e).slice(0, 200)}`); return null }).then(r => {
       if (r && r.pr_number) pushed = true
       done[role] = r || { status: 'died', summary: `${role} agent died` }
       return { role, n, r: done[role] }
@@ -629,7 +646,7 @@ async function lifecycle(L, prev, retried) {
   let watching = null
   const settle = async res => { if (watching) await watching; return res }
   while (!reviewing) {
-    if (!watching) watching = agentAs('coord', watchPrompt(L, firstWatch), { label: `watch:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: WAIT_SCHEMA }).then(w => ({ w }))
+    if (!watching) watching = agentAs('coord', watchPrompt(L, firstWatch), { label: `watch:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: WAIT_SCHEMA }).catch(() => null).then(w => ({ w }))
     const ev = await Promise.race([watching, live.impl.then(() => null)])
     const w = ev && ev.w
     if (ev) watching = null
@@ -872,8 +889,25 @@ async function workerMain() {
 // ---------------------------------------------------------------------------
 // A take that reports stop without events may come from a poller that never ran take; one short
 // take confirms it before the broker ends. Returns null when the stop is real.
+// Requests this broker received but could not answer (every deliver attempt failed): the next take
+// puts them back (--requeue-ids) so they are served again, instead of a lane waiting on an answer
+// nobody writes.
+const RETAKE = new Set()
+// A deliver agent, tried twice; a request whose answer still could not be written is taken again.
+async function deliverAnswer(id, text, phaseName) {
+  for (let i = 0; i < 2; i++) {
+    // Written only when the agent says its mv succeeded: an agent that died, hit its turn cap or
+    // failed the move did not write the answer.
+    const r = await agentAs('deliver', deliverPrompt(id, text), { label: `deliver:${id}`, phase: phaseName, model: M.deliver, effort: 'low', schema: WRITTEN_SCHEMA })
+      .catch(e => { log(`answer for ${id} failed: ${String(e).slice(0, 200)}`); return null })
+    if (r && r.written) return
+  }
+  RETAKE.add(String(id))
+}
+
 async function confirmStop(broker, phaseName, acked) {
   const c = await agentAs('coord', takePrompt(broker, false, true, acked), { label: 'take:confirm-stop', phase: phaseName, model: M.coord, effort: 'low', schema: TAKE_SCHEMA })
+    .catch(e => { log(`${broker} broker: the stop check failed: ${String(e).slice(0, 200)}`); return null })
   if (c && c.stop) return null
   log(`${broker} broker: a poller reported stop but the check did not confirm it; serving on`)
   return c || { events: [], timeout: true }
@@ -882,9 +916,29 @@ async function confirmStop(broker, phaseName, acked) {
 async function serve(broker, phaseName, onEvents) {
   let requeued = false
   let acked = [] // ids of the last take that returned events; a take without events changes nothing
-  for (let i = 0; i < 900; i++) {
+  let takeFails = 0
+  // 900 takes that ran; failed takes (an outage) do not use them up.
+  for (let polls = 0; polls < 900;) {
+    const retaking = [...RETAKE]
     let t = await agentAs('coord', takePrompt(broker, !requeued, false, acked), { label: 'take', phase: phaseName, model: M.coord, effort: 'low', schema: TAKE_SCHEMA })
-    if (!t) continue
+      .catch(e => { log(`${broker} broker: take failed: ${String(e).slice(0, 200)}`); return null })
+    if (!t) {
+      // An outage: the queue keeps every request while no take runs, so try again. After many
+      // failures in a row, stop the run so lanes end stopped (resumable), not failed on a dead broker.
+      // The broker ends only once the stop is confirmed (a stop agent that ran); while agents keep
+      // failing it serves on, so lanes never wait on a broker that left without a STOP marker.
+      if (++takeFails % 30 === 0) {
+        log(`${broker} broker: the take step failed ${takeFails} times in a row; stopping the run (lw resume, then relaunch)`)
+        const s = await agentAs('coord', `Run only this Bash command (timeout 600000), copied exactly, and return lines [] and stop true if it printed "stop": true: ${MB} stop --run ${RUN}`, { label: 'stop', phase: phaseName, effort: 'low', schema: LINES_SCHEMA }).catch(() => null)
+        if (s && s.stop) return
+        // Every agent has been failing for a very long time: nothing in this run can work any more.
+        if (takeFails >= 3000) { log(`${broker} broker: no agent could run for ${takeFails} tries; giving up`); return }
+      }
+      continue
+    }
+    takeFails = 0
+    polls++
+    for (const id of retaking) RETAKE.delete(id)
     requeued = true // only a take that actually ran has re-served the orphans
     // Events are served even when stop is set (a real take never prints both); the next take re-reports a real stop.
     if (t.stop && !(t.events || []).length && !(t = await confirmStop(broker, phaseName, acked))) break
@@ -907,9 +961,8 @@ async function mergerMain() {
       const role = String(ev.from).split('/')[1]
       const how = needsOwner(L) ? (role === 'owner' ? 'owner' : 'gate') : 'merge'
       const m = await agentAs('merge', mergePrompt(ev, L, how), { label: `merge:${slug}`, phase: 'Merge', model: M.merge, schema: MERGE_SCHEMA })
-      if (!m || !m.answered) {
-        await agentAs('deliver', deliverPrompt(ev.id, JSON.stringify({ status: 'retry', notes: 'merge agent ' + (m ? 'did not answer' : 'failed') })), { label: `deliver:${ev.id}`, phase: 'Merge', model: M.deliver, effort: 'low' })
-      }
+        .catch(e => { log(`merger: merge agent for ${slug} failed: ${String(e).slice(0, 200)}`); return null })
+      if (!m || !m.answered) await deliverAnswer(ev.id, JSON.stringify({ status: 'retry', notes: 'merge agent ' + (m ? 'did not answer' : 'failed') }), 'Merge')
       handled.push(`${slug}: ${m ? m.status : 'failed'}`)
       log(`merger: ${slug} ${m ? m.status : 'failed'}${m && m.merge_sha ? ' ' + m.merge_sha : ''}`)
     }
@@ -919,40 +972,52 @@ async function mergerMain() {
 
 // Helper role: serve helper requests from every track. A helper is defined in the profile:
 // {describe, task?, role?: 'scout'|'runner'|..., agentType?, model?, effort?, perLane?}. An
-// agentType names a project agent; a role runs the plugin's slim lw-<role> type; neither runs the
-// default subagent. The helper types are read-only, so a deliver agent writes each answer back.
+// agentType names a project agent (missing: the lane gets an error answer); a role runs the plugin's
+// slim lw-<role> type; neither runs lw-scout. The helper types are read-only, so a deliver agent
+// writes each answer back.
 async function helperMain() {
   phase('Helpers')
   const pending = []
   const perLane = {}
+  const counted = new Set()
+  const denied = new Set()
   const served = []
-  const deliver = (id, text) => agentAs('deliver', deliverPrompt(id, text), { label: `deliver:${id}`, phase: 'Helpers', model: M.deliver, effort: 'low' })
+  const deliver = (id, text) => deliverAnswer(id, text, 'Helpers')
   const helperRun = ev => {
     const h = HELPERS_DEF[ev.type]
     if (!h) return Promise.resolve(`ERROR: unknown helper type ${ev.type}. Use ${HELPER_NAMES.join(', ')}.`)
     const opts = { label: `${ev.type}:${ev.from}`, phase: 'Helpers' }
-    const model = h.model || (h.role ? M[h.role] : null)
+    const model = h.model || (h.agentType ? null : M[h.role || 'scout'])
     if (model) opts.model = model
     if (h.effort) opts.effort = h.effort
     if (h.agentType) {
+      // A project helper type that is missing never falls back to the default subagent (every tool):
+      // the lane gets an error answer and does the lookup itself.
       return agent(helperPrompt(ev), Object.assign({}, opts, { agentType: h.agentType })).catch(e => {
         if (!/agent type .* not found/i.test(String(e))) throw e
-        log(`helper agent type ${h.agentType} is not in this session's registry; ${ev.type} runs on the default subagent`)
-        return agent(helperPrompt(ev), opts)
+        log(`helper agent type ${h.agentType} is not in this session's registry; ${ev.type} requests get an error answer`)
+        return `ERROR: the ${ev.type} helper's agent type ${h.agentType} is not installed in this session. Do this lookup inline.`
       })
     }
-    if (h.role && AT[h.role]) return agentAs(h.role, helperPrompt(ev), opts)
-    return agent(helperPrompt(ev), opts)
+    // No agentType: the helper runs as a slim plugin role, read-only lw-scout unless it names one.
+    return agentAs(h.role || 'scout', helperPrompt(ev), opts)
   }
   log(`helper broker: serving ${HELPER_NAMES.join(', ') || 'no'} helpers for tracks ${TRACKS.join(',')}`)
   await serve('helper', 'Helpers', async events => {
     for (const ev of events) {
       const lane = String(ev.from).split('/')[0]
       const limit = (HELPERS_DEF[ev.type] || {}).perLane
-      if (limit) {
+      if (denied.has(String(ev.id))) {
+        // Denied before, and the denial could not be written: deny it again, never serve it.
+        pending.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`))
+        continue
+      }
+      if (limit && !counted.has(String(ev.id))) {
+        counted.add(String(ev.id)) // a request served again (its answer could not be written) counts once
         const k = lane + '/' + ev.type
         perLane[k] = (perLane[k] || 0) + 1
         if (perLane[k] > limit) {
+          denied.add(String(ev.id))
           pending.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`))
           continue
         }
@@ -966,6 +1031,33 @@ async function helperMain() {
   log(`helper broker: served ${served.length} requests`)
   return { served }
 }
+
+// Before any work, every slim type this workflow uses must be installed: one one-word probe agent
+// per role. A missing type stops the whole run (lw stop, so the other workflows wind down) instead
+// of failing lane after lane, or killing a broker that lanes then wait on.
+function rolesUsed() {
+  if (ROLE === 'merger') return ['coord', 'merge', 'deliver']
+  if (ROLE === 'helper') return ['coord', 'deliver'].concat(Object.values(HELPERS_DEF).filter(h => !h.agentType).map(h => h.role || 'scout'))
+  return ['coord', BRIEF ? 'brief' : null, 'impl', 'review']
+}
+async function preflight() {
+  const roles = [...new Set(rolesUsed().filter(r => r && !DEFAULT_OK.has(r)))]
+  const missing = []
+  for (const r of roles) {
+    try {
+      await agentAs(r, 'Reply with the single word OK. Use no tool.', { label: `probe:${r}`, phase: 'Coordinate', effort: 'low' })
+    } catch (e) {
+      if (!String(e).includes(MISSING)) throw e
+      missing.push(r)
+    }
+  }
+  if (!missing.length) return
+  if (!missing.includes('coord')) {
+    await agentAs('coord', `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${MB} stop --run ${RUN}`, { label: 'stop', phase: 'Coordinate', effort: 'low', schema: LINES_SCHEMA }).catch(() => null)
+  }
+  throw new Error(MISSING + missing.map(MISSING_TYPES).join(' '))
+}
+await preflight()
 
 if (ROLE === 'merger') return await mergerMain()
 if (ROLE === 'helper') return await helperMain()
