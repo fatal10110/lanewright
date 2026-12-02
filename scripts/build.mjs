@@ -52,6 +52,8 @@ const builders = {
   'cli-entry': async (root, o) => {
     const code = await bundle(root, o.source, {
       platform: 'node', format: 'esm', target: 'es2020', external: ['./lw-main.mjs'],
+      // The entry loads the main bundle with a top-level `await import(...)` (ESM, Node >= 14.8).
+      supported: { 'top-level-await': true },
     })
     return `#!/usr/bin/env node\n${HEADER}\n${code}`
   },

@@ -162,7 +162,7 @@ class BuildTest(ToolingCase):
             }
             ''')
         self.write('src/cli/main.ts', "console.log('main says ' + process.argv.length)\n")
-        self.write('src/cli/entry.ts', "console.log('entry')\nimport('./lw-main.mjs')\n")
+        self.write('src/cli/entry.ts', "console.log('entry')\nawait import('./lw-main.mjs')\n")
         (self.tmp / 'cli').mkdir()
         (self.tmp / 'engine').mkdir()
 

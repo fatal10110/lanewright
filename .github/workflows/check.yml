@@ -1,7 +1,10 @@
 name: check
 
 on:
+  # Pull requests run on pull_request; push covers only the long-lived branches, so a same-repo PR
+  # branch is not checked twice.
   push:
+    branches: [main, refactor/node-ts]
   pull_request:
 
 jobs:
