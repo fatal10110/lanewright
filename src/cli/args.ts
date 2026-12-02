@@ -255,7 +255,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: 'resume', help: 'clear a stop request' },
   { name: 'worktree', help: "create, reuse or remove a lane's worktree", args: [lane,
     { name: '--branch', help: "the lane's branch (default: the one in its state, else the profile's branch template)" },
-    { name: '--review', type: 'flag', help: 'the detached review worktree, moved to origin/<branch>' }, { name: '--remove', type: 'flag' }] },
+    { name: '--review', type: 'flag', help: 'the detached review worktree, moved to origin/<branch>' }, { name: '--remove', type: 'flag', help: 'remove the worktree; without --review also the lane\'s review and gate worktrees and the local branch' }] },
   { name: 'pr-state', run: false, help: "a PR's compact state", args: [{ name: '--pr', required: true, type: 'int' }] },
   { name: 'ci-wait', help: 'wait for CI on a head', args: [{ name: '--head', required: true }, wait(),
     { name: '--broker', choices: BROKERS, help: "refresh that broker's alive marker while waiting" }] },

@@ -5,13 +5,14 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { BRANCH_RE, SLUG_RE, fullmatch, laneBranch, normalizeGates, reviewWorktreeName, laneWorktreeName } from '../shared/names.ts'
+import { BRANCH_RE, SLUG_RE, fullmatch, laneBranch, normalizeGates, reviewWorktreeName, laneWorktreeName, gateWorktreeName } from '../shared/names.ts'
 import type { GateSpec } from '../shared/names.ts'
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
 import { setupTimeoutSecs } from './config.ts'
 import { CliError } from './errors.ts'
 import { exists, readJson, writeAtomic } from './fsx.ts'
+import { stopLaneGates } from './gatestop.ts'
 import { check, laneDir, out, runDir } from './io.ts'
 import type { Ctx } from './io.ts'
 import { asObj, isObj, updateState } from './mailbox.ts'
@@ -155,7 +156,9 @@ export async function runSetup(ctx: Ctx, path: string, run: unknown, slug: strin
  * from origin/<base>). A new worktree (implementation or review) runs the profile's worktreeSetup.
  * --review: the detached review worktree review-<slug>, moved to the current origin/<branch>
  * (in local mode: the local branch). The base is the run plan's "base", else the profile's.
- * --remove: remove the worktree (and, for the implementation one, the local branch).
+ * --remove: remove the worktree (and, for the implementation one, the local branch). The
+ * implementation one takes the lane's review worktree and its gate worktree gate-<lane> along (a
+ * gate check still running there is stopped first); --review --remove removes only the review one.
  * Without --branch, a lane that already has one in its state keeps it.
  */
 export async function cmdWorktree(a: Args, ctx: Ctx): Promise<number | void> {
@@ -173,10 +176,23 @@ export async function cmdWorktree(a: Args, ctx: Ctx): Promise<number | void> {
   const path = join(wtRoot, a.review ? reviewWorktreeName(slug) : laneWorktreeName(slug))
   const budget = new LockBudget()
   if (a.remove) {
-    if (exists(path)) git(['-C', go, 'worktree', 'remove', '--force', path])
-    if (!a.review) git(['-C', go, 'branch', '-D', br], { check: false })
+    const removed: string[] = []
+    const drop = (p: string, strict: boolean) => {
+      if (!exists(p)) return
+      git(['-C', go, 'worktree', 'remove', '--force', p], { check: strict })
+      removed.push(p)
+    }
+    drop(path, true)
+    if (!a.review) {
+      // The lane is done: its review worktree and its gate worktree go with it, after any gate
+      // check still running in the latter.
+      await stopLaneGates(ctx, a.run, slug)
+      drop(join(wtRoot, reviewWorktreeName(slug)), false)
+      drop(join(wtRoot, gateWorktreeName(slug)), false)
+      git(['-C', go, 'branch', '-D', br], { check: false })
+    }
     git(['-C', go, 'worktree', 'prune'], { check: false })
-    out(ctx, { removed: path })
+    out(ctx, { removed: path, worktrees: removed })
     return
   }
   let remote = false

@@ -40,7 +40,7 @@ export function laneBranch(template: string, slug: string): string {
   return template.split('{slug}').join(slug)
 }
 
-/** The lane worktree's directory name, and its review worktree's. */
+/** The lane worktree's directory name, its review worktree's, and the CLI-made gate worktree's. */
 export function laneWorktreeName(slug: string): string {
   return `wf-${slug}`
 }
@@ -69,4 +69,7 @@ export function normalizeGates(gates: unknown, integrate: unknown = 'squash'): G
     if (!Object.hasOwn(r, 'name')) r.name = Object.hasOwn(r, 'kind') ? r.kind : null
     return r
   })
+}
+export function gateWorktreeName(lane: string): string {
+  return `gate-${lane}`
 }
