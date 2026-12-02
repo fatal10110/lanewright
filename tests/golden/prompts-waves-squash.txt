@@ -38,7 +38,7 @@ MAILBOX (each command in its own Bash call, timeout 600000):
 CHECKPOINTS (your cost is turns x context, so hand over instead of growing):
 - Right after you send the first ready (reason initial): bring /repo-worktrees/.lanewright/r1/lanes/alpha/worklog.md fully up to date (state, PR number, decisions and why, files changed, the exact test commands, open questions) and return status checkpoint. A fresh agent handles the review, CI and conflict rounds from the worklog.
 - Any other time your conversation has grown long (about 60 tool calls since you started, or a context warning) and you are at a clean point (edits saved, worklog listing the exact remaining steps), or you are about to wait on recv after a long round: update the worklog and return status checkpoint. Never checkpoint in the middle of an edit, with uncommitted work the worklog does not describe, or with a message read but not handled.
-- Skills: Read each SKILL.md once per agent and keep what you need in your notes; never re-read or `cat` it again.
+- Skills: Read each SKILL.md once per agent and keep what you need in your notes; never re-read or `cat` it again. Project skills may name MCP tools, and you have none: do a step that names one (`mcp__<server>__<tool>`) with the matching CLI instead, `gh api` (REST) for GitHub.
 LANE OVERRIDES for the skills (they win over the skill text):
 - No user is watching: never stop to ask or to show something first. Where a skill says to ask, decide by the project's rules and references, record the decision in a "Decisions" section of the PR body, and go on; where the decision is genuinely the owner's, comment the question on the issue and send blocked.
 - Branches and worktrees come from the worktree command below, never from git checkout or a skill's own branch step.
@@ -116,7 +116,7 @@ MAILBOX (each command in its own Bash call, timeout 600000):
   * recv printing "stop": true: the run is stopping; update the worklog and return status stopped.
 - If recv times out for 240 consecutive minutes (since the last message you received), update the worklog and return status idle_exit.
 CHECKPOINTS: none are left for this lane. Never return status checkpoint; keep working until the final message or another return the protocol names.
-- Skills: Read each SKILL.md once per agent and keep what you need in your notes; never re-read or `cat` it again.
+- Skills: Read each SKILL.md once per agent and keep what you need in your notes; never re-read or `cat` it again. Project skills may name MCP tools, and you have none: do a step that names one (`mcp__<server>__<tool>`) with the matching CLI instead, `gh api` (REST) for GitHub.
 LANE OVERRIDES for the skills (they win over the skill text):
 - No user is watching: never stop to ask or to show something first. Where a skill says to ask, decide by the project's rules and references, record the decision in a "Decisions" section of the PR body, and go on; where the decision is genuinely the owner's, comment the question on the issue and send blocked.
 - Branches and worktrees come from the worktree command below, never from git checkout or a skill's own branch step.
@@ -209,7 +209,7 @@ TASKS (this lane's work items; each is part of the PR):
 2. Port the tests.
 Milestone 14 lane alpha on wf/alpha in /repo-worktrees/.lanewright/r1/lanes/alpha.
 Review worktree: /repo-worktrees/review-alpha, detached. At the start of every round run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright worktree --run r1 --lane alpha --review in a Bash call of its own (creates and sets it up the first time, then moves it to the current origin/wf/alpha, and prints the head; while it prints setup.pending true, run it again). Remove it when you return: the same command with --remove.
-Cost rules: Read the review skill's SKILL.md ONCE (round 1) with the Read tool and keep its checklist in your notes; never re-read or `cat` it again, and never chain it to another command. Review from the diff: `git -C /repo-worktrees/review-alpha diff --stat <base>..<head>`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
+Cost rules: Read the review skill's SKILL.md ONCE (round 1) with the Read tool and keep its checklist in your notes; never re-read or `cat` it again, and never chain it to another command. Project skills may name MCP tools, and you have none: do a step that names one (`mcp__<server>__<tool>`) with the matching CLI instead, `gh api` (REST) for GitHub. Review from the diff: `git -C /repo-worktrees/review-alpha diff --stat <base>..<head>`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
 
 MAILBOX (each command in its own Bash call, timeout 600000):
 - Wait for the implementation agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r1 --lane alpha --box review --wait 270 ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status).
@@ -293,7 +293,7 @@ TASKS (this lane's work items; each is part of the PR):
 2. Port the tests.
 Milestone 14 lane alpha on wf/alpha in /repo-worktrees/.lanewright/r1/lanes/alpha.
 Review worktree: /repo-worktrees/review-alpha, detached. At the start of every round run node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright worktree --run r1 --lane alpha --review in a Bash call of its own (creates and sets it up the first time, then moves it to the current origin/wf/alpha, and prints the head; while it prints setup.pending true, run it again). Remove it when you return: the same command with --remove.
-Cost rules: Read the review skill's SKILL.md ONCE (round 1) with the Read tool and keep its checklist in your notes; never re-read or `cat` it again, and never chain it to another command. Review from the diff: `git -C /repo-worktrees/review-alpha diff --stat <base>..<head>`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
+Cost rules: Read the review skill's SKILL.md ONCE (round 1) with the Read tool and keep its checklist in your notes; never re-read or `cat` it again, and never chain it to another command. Project skills may name MCP tools, and you have none: do a step that names one (`mcp__<server>__<tool>`) with the matching CLI instead, `gh api` (REST) for GitHub. Review from the diff: `git -C /repo-worktrees/review-alpha diff --stat <base>..<head>`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
 
 MAILBOX (each command in its own Bash call, timeout 600000):
 - Wait for the implementation agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r1 --lane alpha --box review --wait 270 ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status).
