@@ -80,7 +80,14 @@ export function ghGraphql(ctx: Ctx, query: string, variables: Record<string, str
   return gh(ctx, args)
 }
 
-function ghRepo(ctx: Ctx): string {
+/** A write call: `gh api -X <method> <path> -f key=value ...` (string fields). */
+export function ghWrite(ctx: Ctx, method: string, path: string, fields: Record<string, string>): unknown {
+  const args = ['api', '-X', method, path]
+  for (const [k, v] of Object.entries(fields)) args.push('-f', `${k}=${v}`)
+  return gh(ctx, args)
+}
+
+export function ghRepo(ctx: Ctx): string {
   return String(ctx.config.ghRepo)
 }
 

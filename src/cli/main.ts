@@ -19,6 +19,7 @@ import { CliError, UsageError } from './errors.ts'
 import { cmdGate, cmdOwnerApprove } from './gates.ts'
 import { cmdEnsureBase, cmdHeadCheck, cmdLocalMerge, cmdWorktree } from './git.ts'
 import { cmdCiWait, cmdPrState } from './github.ts'
+import { cmdLanded } from './landed.ts'
 import type { Ctx, Streams } from './io.ts'
 import { LockError } from './lock.ts'
 import { cmdDrain, cmdRecv, cmdSend, cmdState, cmdStatus } from './mailbox.ts'
@@ -62,6 +63,7 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   'owner-approve': cmdOwnerApprove,
   'ensure-base': cmdEnsureBase,
   'local-merge': cmdLocalMerge,
+  landed: cmdLanded,
 }
 
 /** `lw agents` needs the state dir only to install into the project's own .claude/agents. */
