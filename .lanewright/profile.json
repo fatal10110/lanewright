@@ -20,18 +20,12 @@
     "merge": "haiku",
     "coord": "haiku",
     "deliver": "haiku",
-    "scout": "haiku",
-    "runner": "haiku"
+    "scout": "haiku"
   },
   "helpers": {
     "scout": {
       "describe": "locate code in a given worktree (read-only).",
       "role": "scout"
-    },
-    "runner": {
-      "describe": "run scoped commands (one test module, the simulation, a build) in a given worktree and return a compressed result.",
-      "role": "runner",
-      "task": "Run the commands the question lists in the worktree it names. Report pass/fail, the failing tests and the first error lines (at most 60 lines)."
     }
   },
   "commitTrailer": "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",

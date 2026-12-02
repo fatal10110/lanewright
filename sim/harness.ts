@@ -166,7 +166,8 @@ export function world(cap: number, scen: any) {
     if (kind === 'take') {
       takes.push(prompt)
       if (label === 'take' && scen.$takeFails > 0) { scen.$takeFails--; throw new Error('take crashed') }
-      const evs = scen.$take.shift()
+      // $helperTake (optional): the helper broker's takes, when the merger runs one beside its own.
+      const evs = (scen.$helperTake && /--broker helper/.test(prompt) ? scen.$helperTake : scen.$take).shift()
       if (evs && evs.$reply) return evs.$reply
       return evs ? { events: evs, stop: false } : { events: [], stop: true }
     }

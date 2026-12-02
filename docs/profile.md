@@ -122,15 +122,18 @@ boundary.
 ## Helpers
 
 Workflow agents cannot spawn subagents, so lanes ask the helper broker (`lw ask --type <name>`).
-Each helper:
+The merger starts the helper broker, beside its merge loop, on the run's first helper request
+(its takes watch for one with `lw take --helpers`), and accepts helper requests while it is alive.
+The merger looks for helper requests only between merges, so a first request that arrives during a
+merge (its gates, a CI wait) waits until that merge finishes. Once started, the broker serves on its own;
+a run whose lanes ask for no helper runs no helper agent and no helper poll. Each helper:
 
 ```json
 "helpers": {
   "java-lookup": {"describe": "one exact fact from the Java reference.", "agentType": "java-lookup"},
   "java-researcher": {"describe": "one batched multi-file Java behavior investigation.", "agentType": "java-researcher", "perLane": 1},
-  "go-scout": {"describe": "locate Go code in a given worktree (read-only).", "role": "scout"},
-  "runner": {"describe": "run scoped test or lint commands and return a compressed result.", "role": "runner",
-             "task": "Run the commands the question lists in the worktree it names, through {{tools}}/heavy. Refuse a full-suite command. Report pass/fail, failing tests and the first error lines (at most 60 lines)."}
+  "go-scout": {"describe": "locate Go code in a given worktree (read-only).", "role": "scout",
+               "task": "Locate what the question asks in the worktree it names, read-only. Report file:line for each finding (at most 40 lines)."}
 }
 ```
 
@@ -145,6 +148,12 @@ Each helper:
 - `model`, `effort`: override; a helper without `agentType` defaults to `models.<role>` (`scout`
   when it names no role), else to its agent type's model.
 - `perLane`: requests allowed per lane (for expensive helpers).
+
+Lanes run their own checks; do not define a helper for them. A test run through a `runner` helper
+still costs the lane one call (the `lw ask`) and returns about as many lines as the lane's own
+capped run (`| tail -40`), and adds a take poll, a runner agent, a deliver agent and the wait for
+each, and every run would start the helper broker for it. The `runner` role stays for a command
+whose output a lane cannot cap that way.
 
 ## Texts
 
