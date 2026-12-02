@@ -53,7 +53,8 @@ export function procStarted(pid: unknown): string | null {
     if (f === null) return null
     return f[0] === 'Z' ? null : f[19] // state, then starttime (clock ticks)
   }
-  const r = procps('ps', ['-o', 'stat=,lstart=', '-p', String(p)])
+  // One -o per column: BSD ps (macOS) reads everything after '=' as the header, commas included.
+  const r = procps('ps', ['-o', 'stat=', '-o', 'lstart=', '-p', String(p)])
   if (r === null) return ''
   const line = r.stdout.trim()
   if (r.code !== 0 || !line || line.startsWith('Z')) return null

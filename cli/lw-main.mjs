@@ -2160,7 +2160,7 @@ function procStarted(pid) {
     if (f === null) return null;
     return f[0] === "Z" ? null : f[19];
   }
-  const r = procps("ps", ["-o", "stat=,lstart=", "-p", String(p)]);
+  const r = procps("ps", ["-o", "stat=", "-o", "lstart=", "-p", String(p)]);
   if (r === null) return "";
   const line = r.stdout.trim();
   if (r.code !== 0 || !line || line.startsWith("Z")) return null;
