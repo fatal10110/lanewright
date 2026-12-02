@@ -1,4 +1,4 @@
-// Run adoption by the Node CLI (docs/refactor-plan.md, "Upgrade path"): a run the Python CLI
+// Run adoption by the Node CLI (docs/history/refactor-plan.md, "Upgrade path"): a run the Python CLI
 // started is served for its in-flight lanes and refuses new work until `lw resume` adopts it.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'

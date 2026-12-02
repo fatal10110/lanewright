@@ -1,4 +1,4 @@
-// The request queues the broker workflows serve (lw.py ask, answer-wait, answer, take, request):
+// The request queues the broker workflows serve (the old Python CLI: ask, answer-wait, answer, take, request):
 // helper requests (the profile's helper types) and merge requests. A request moves from
 // requests/new/ to requests/taken/ when a broker takes it; its answer is answers/<id>.md. A broker
 // is alive while it touches broker-<broker>.alive (take, pause, ci-wait); the ack ledger
@@ -25,6 +25,11 @@ import { nowRounded, nowSecs, poll, waitSecs } from './wait.ts'
 const BROKER_STALE_SEC = 60 * 60
 /** A taken request older than this is not re-run after a broker restart. */
 const TAKEN_MAX_SEC = 4 * 60 * 60
+/**
+ * For the merger's helper watch (take --helpers): a helper broker whose alive marker is older than
+ * this is gone. A serving helper broker touches it every poll; the merger that ran it may have died.
+ */
+const HELPER_WATCH_STALE_SEC = 10 * 60
 
 const errCode = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | null)?.code
 
@@ -67,6 +72,14 @@ export function brokerAlive(ctx: Ctx, run: unknown, broker: string): boolean {
   return age !== null && age < BROKER_STALE_SEC
 }
 
+/**
+ * Whether a request for this broker will be served. The merger starts the helper broker on the
+ * first helper request (take --helpers), so a live merger also serves helper requests.
+ */
+export function brokerServing(ctx: Ctx, run: unknown, broker: string): boolean {
+  return brokerAlive(ctx, run, broker) || (broker === 'helper' && brokerAlive(ctx, run, 'merge'))
+}
+
 export function answerPath(ctx: Ctx, run: unknown, rid: unknown): string {
   check(rid, ID_RE, 'request id')
   return join(runDir(ctx, run), 'answers', `${rid as string}.md`)
@@ -83,7 +96,7 @@ async function waitAnswer(ctx: Ctx, run: unknown, rid: string, secs: unknown, br
   for (;;) {
     if (exists(p)) return { id: rid, answer: readFileSync(p, 'utf8') }
     if (stopRequested(ctx, run)) return { id: rid, stop: true }
-    if (!brokerAlive(ctx, run, broker) && !takenRecently(ctx, run, rid)) return { id: rid, error: `${broker} broker not running` }
+    if (!brokerServing(ctx, run, broker) && !takenRecently(ctx, run, rid)) return { id: rid, error: `${broker} broker not running` }
     if (nowSecs() >= deadline) return { id: rid, pending: true }
     await poll(ctx.env)
   }
@@ -100,7 +113,7 @@ export async function cmdAsk(a: Args, ctx: Ctx): Promise<void> {
   check(lane, SLUG_RE, '--from lane')
   check(role, NAME_RE, '--from role')
   const broker = brokerOf(a.type)
-  if (!brokerAlive(ctx, a.run, broker)) {
+  if (!brokerServing(ctx, a.run, broker)) {
     out(ctx, { error: `${broker} broker not running` })
     return
   }
@@ -185,6 +198,21 @@ function requeueUnacked(ctx: Ctx, run: unknown, broker: unknown, acked: Readonly
 
 const idList = (v: unknown): string[] => String(v ?? '').split(',').filter((x) => x && x !== '-')
 
+function helperBrokerGone(ctx: Ctx, run: unknown): boolean {
+  const age = ageSecs(join(runDir(ctx, run), 'broker-helper.alive'))
+  return age === null || age >= HELPER_WATCH_STALE_SEC
+}
+
+/** A helper request taken recently and not answered: its helper broker died with it. */
+function helperOrphaned(ctx: Ctx, run: unknown, types: readonly string[]): boolean {
+  const taken = reqDir(ctx, run, 'taken')
+  return listSorted(taken).filter((x) => x.endsWith('.json')).some((name) => {
+    const rid = name.slice(0, -5)
+    const ev = readJson(join(taken, name), null)
+    return fullmatch(ID_RE, rid) && isObj(ev) && types.includes(ev.type as string) && !exists(answerPath(ctx, run, rid)) && takenRecently(ctx, run, rid)
+  })
+}
+
 export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
   const tracks = String(a.tracks ?? '').split(',').filter((t) => t)
   const types = brokerTypes(ctx, a.broker)
@@ -202,16 +230,23 @@ export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
   for (const rid of idList(a.requeue_ids)) {
     if (fullmatch(ID_RE, rid) && !exists(answerPath(ctx, a.run, rid)) && requeueId(ctx, a.run, rid)) requeued++
   }
+  // --helpers (the merge broker only): also watch for helper requests nobody serves yet.
+  const helperTypes = a.helpers && a.broker === 'merge' ? brokerTypes(ctx, 'helper') : []
   const alive = join(runDir(ctx, a.run), `broker-${a.broker as string}.alive`)
   const deadline = nowSecs() + waitSecs(a.wait)
   for (;;) {
     touch(alive)
     const events: Obj[] = []
+    let helperWaits = false
     const fresh = reqDir(ctx, a.run, 'new')
     for (const name of listSorted(fresh).filter((x) => x.endsWith('.json'))) {
       const p = join(fresh, name)
       const ev = readJson(p, null)
-      if (!isObj(ev) || !pyTruthy(ev) || !types.includes(ev.type as string)) continue
+      if (!isObj(ev) || !pyTruthy(ev)) continue
+      if (!types.includes(ev.type as string)) {
+        if (helperTypes.includes(ev.type as string)) helperWaits = true
+        continue
+      }
       // Another broker of this kind may have taken it first.
       if (!moveIfThere(p, join(reqDir(ctx, a.run, 'taken'), basename(p)))) continue
       events.push({ id: ev.id, type: ev.type, from: ev.from, worktree: Object.hasOwn(ev, 'worktree') ? ev.worktree : '', question: ev.question })
@@ -220,6 +255,12 @@ export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
       const prev = readJson(ledger, [])
       writeAtomic(ledger, pyJson([...(Array.isArray(prev) ? prev : []), ...events.map((e) => e.id)]))
       out(ctx, { events, timeout: false, stop: false, requeued })
+      return
+    }
+    // The merger starts the helper broker on the first helper request that no helper broker serves,
+    // or for a helper request a gone helper broker took and never answered (its first take re-serves it).
+    if (helperTypes.length && helperBrokerGone(ctx, a.run) && (helperWaits || helperOrphaned(ctx, a.run, helperTypes))) {
+      out(ctx, { events: [], timeout: false, stop: false, helpers: true })
       return
     }
     if (stopRequested(ctx, a.run) || (tracks.length && tracksFinished(ctx, a.run, a.epoch, tracks))) {

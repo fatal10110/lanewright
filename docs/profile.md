@@ -17,7 +17,7 @@ it) and prints it. The printed JSON is the `profile` argument of every Workflow 
 ### Breaking changes in 0.2.0 (the Node CLI)
 
 - The CLI is `cli/lw.mjs` and needs Node.js 22.13 or later; `lw profile` now writes a `cli` that ends
-  in `.mjs`. `cli/lw.py` stays for one release as a forwarder to it (it is removed in the release after 0.2.0).
+  in `.mjs`.
 - The engine refuses a profile whose `cli` ends in `.py`: rerun `lw profile --write` with the updated
   plugin and pass the profile it prints.
 - `branchPattern` is a JavaScript `RegExp` (below); the Python-only forms are refused by name.
@@ -149,15 +149,18 @@ boundary.
 ## Helpers
 
 Workflow agents cannot spawn subagents, so lanes ask the helper broker (`lw ask --type <name>`).
-Each helper:
+The merger starts the helper broker, beside its merge loop, on the run's first helper request
+(its takes watch for one with `lw take --helpers`), and accepts helper requests while it is alive.
+The merger looks for helper requests only between merges, so a first request that arrives during a
+merge (its gates, a CI wait) waits until that merge finishes. Once started, the broker serves on its own;
+a run whose lanes ask for no helper runs no helper agent and no helper poll. Each helper:
 
 ```json
 "helpers": {
   "java-lookup": {"describe": "one exact fact from the Java reference.", "agentType": "java-lookup"},
   "java-researcher": {"describe": "one batched multi-file Java behavior investigation.", "agentType": "java-researcher", "perLane": 1},
-  "go-scout": {"describe": "locate Go code in a given worktree (read-only).", "role": "scout"},
-  "runner": {"describe": "run scoped test or lint commands and return a compressed result.", "role": "runner",
-             "task": "Run the commands the question lists in the worktree it names, through {{tools}}/heavy. Refuse a full-suite command. Report pass/fail, failing tests and the first error lines (at most 60 lines)."}
+  "go-scout": {"describe": "locate Go code in a given worktree (read-only).", "role": "scout",
+               "task": "Locate what the question asks in the worktree it names, read-only. Report file:line for each finding (at most 40 lines)."}
 }
 ```
 
@@ -172,6 +175,12 @@ Each helper:
 - `model`, `effort`: override; a helper without `agentType` defaults to `models.<role>` (`scout`
   when it names no role), else to its agent type's model.
 - `perLane`: requests allowed per lane (for expensive helpers).
+
+Lanes run their own checks; do not define a helper for them. A test run through a `runner` helper
+still costs the lane one call (the `lw ask`) and returns about as many lines as the lane's own
+capped run (`| tail -40`), and adds a take poll, a runner agent, a deliver agent and the wait for
+each, and every run would start the helper broker for it. The `runner` role stays for a command
+whose output a lane cannot cap that way.
 
 ## Texts
 
@@ -190,7 +199,7 @@ lane prompts `{{slug}}`, `{{branch}}`, `{{worktree}}`, `{{review_worktree}}`, `{
 | `merge` | extra lines for the merge agent's CI step (flake policy, required labels) |
 | `pr` | PR title and body rules |
 | `implOverrides`, `reviewOverrides` | where the project's skills say something a lane must not do (ask the user, branch by hand) |
-| `stopTools` | project tools that also print STOP for a stopping run: they call `node <cli> --state <state> stopcheck <path>`, with `cli` and `state` from the resolved profile (`cli` ends in `.mjs`; a tool that still runs `python3 <old>/cli/lw.py` reaches Node through the forwarder, for one release) |
+| `stopTools` | project tools that also print STOP for a stopping run: they call `node <cli> --state <state> stopcheck <path>`, with `cli` and `state` from the resolved profile (`cli` ends in `.mjs`; a tool that still runs the removed Python CLI fails: update it) |
 | `preflight` | what the run skill checks before launching (databases, builds) |
 | `lanes` | `[{"when": {"milestone": "^M9\\b"}, "text": "…"}]`: text for the lanes whose fields match every regex |
 

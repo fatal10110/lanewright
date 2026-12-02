@@ -1,4 +1,4 @@
-// GitHub through the gh CLI (lw.py gh_api, gh_graphql, pr_state, check_summary, cmd_ci_wait,
+// GitHub through the gh CLI (the old Python CLI: gh_api, gh_graphql, pr_state, check_summary, cmd_ci_wait,
 // unresolved_threads). LW_GH names the gh command (the tests' fake gh); every call has a 120 s
 // timeout, and a timeout is a plain error (exit 1). A gh failure is a GhError that keeps the whole
 // message: decisions read all of it, and only what is printed is cut to its last 300 characters.
@@ -17,7 +17,7 @@ import { nowSecs, waitSecs } from './wait.ts'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const GH_TIMEOUT_MS = 120_000
-/** How much of a gh error message is printed (lw.py's RuntimeError text). */
+/** How much of a gh error message is printed (the old Python CLI's RuntimeError text). */
 const SHOWN = 300
 
 /** gh exited non-zero. `message` is what gets printed; `full` is the whole text decisions read. */
@@ -30,7 +30,7 @@ export class GhError extends Error {
   }
 }
 
-/** gh's answer is not what was expected (lw.py's KeyError and ValueError). */
+/** gh's answer is not what was expected (the old Python CLI's KeyError and ValueError). */
 export class DataError extends Error {
   constructor(message: string) {
     super(message)
@@ -80,7 +80,14 @@ export function ghGraphql(ctx: Ctx, query: string, variables: Record<string, str
   return gh(ctx, args)
 }
 
-function ghRepo(ctx: Ctx): string {
+/** A write call: `gh api -X <method> <path> -f key=value ...` (string fields). */
+export function ghWrite(ctx: Ctx, method: string, path: string, fields: Record<string, string>): unknown {
+  const args = ['api', '-X', method, path]
+  for (const [k, v] of Object.entries(fields)) args.push('-f', `${k}=${v}`)
+  return gh(ctx, args)
+}
+
+export function ghRepo(ctx: Ctx): string {
   return String(ctx.config.ghRepo)
 }
 

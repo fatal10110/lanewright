@@ -1,4 +1,4 @@
-// git and the lane worktrees (lw.py git, run_setup, cmd_worktree, clean_update, cmd_head_check,
+// git and the lane worktrees (the old Python CLI: git, run_setup, cmd_worktree, clean_update, cmd_head_check,
 // cmd_ensure_base, cmd_local_merge): every git call has a 600 s timeout, and a timeout is a plain
 // error (exit 1), never a stack trace.
 import { spawnSync } from 'node:child_process'

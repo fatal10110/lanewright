@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { AUTHORITATIVE, CHECKPOINTS, FINAL_ONCE, LANE_BRIEF, RESUME, ROUND_LIMIT } from '../../src/shared/protocol.ts'
 import { buildConfig } from '../../src/engine/context.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from '../../src/engine/prompts/lane.ts'
-import { deliverFinalPrompt } from '../../src/engine/prompts/coord.ts'
+import { claimPrompt, deliverFinalPrompt, workerFinishPrompt } from '../../src/engine/prompts/coord.ts'
 import { SHAPES } from './golden-prompts.ts'
 
 const SIM = readFileSync(new URL('../../sim/harness.ts', import.meta.url), 'utf8')
@@ -26,6 +26,10 @@ for (const shape of SHAPES) {
     const rev = reviewerPrompt(c, L, reviewerResume(c, L, 'why'), 11)
     assert.ok(rev.includes(ROUND_LIMIT(11) + ' {"reason":"unresolved"}') && rev.includes('\n' + RESUME))
     assert.match(deliverFinalPrompt(c, L, { reason: 'stalled' }), new RegExp(`${reEscape(FINAL_ONCE)} '(.*?)'`))
+    // A worker's claim and finish agents deliver finals too; the simulation reads them the same way.
+    const fin = [{ slug: L.slug, data: { reason: 'stalled' } }]
+    assert.match(claimPrompt(c, [], 1, [], fin), new RegExp(`--lane ${L.slug} .*${reEscape(FINAL_ONCE)} '(.*?)'`))
+    assert.match(workerFinishPrompt(c, { finals: fin }), new RegExp(`--lane ${L.slug} .*${reEscape(FINAL_ONCE)} '(.*?)'`))
   })
 }
 

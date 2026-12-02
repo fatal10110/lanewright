@@ -379,13 +379,37 @@ node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r3 --wor
 Drop the " --done ..." part on every later run.
 While it prints "wait": true, run it again: at most 1 runs in total. Do nothing else.
 Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner), copied exactly.
-======== claimPrompt(record only) ========
-Run only this Bash command (timeout 600000), copied exactly, once, and return its output fields:
-node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r3 --worker t2 --epoch 1 --done beta=merged --record-only --wait 0
+======== claimPrompt(with a final) ========
+You are a lane claimer. First run this command once in its own Bash call (timeout 600000), copied exactly: it delivers the final message of a lane this worker finished.
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r3 --lane alpha --box impl --kind final --once --data '{"reason":"merged","merge_sha":"it\u0027s-abc123"}' --set status=merged
+Then run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r3 --worker t2 --epoch 1 --holding - --done alpha=merged --wait 570
+Drop the " --done ..." part on every later run.
+While it prints "wait": true, run it again: at most 6 runs in total. Do nothing else.
+Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner), copied exactly.
+======== claimPrompt(with two finals and holding) ========
+You are a lane claimer. First run each of these commands once, each in its own Bash call (timeout 600000), copied exactly: each delivers the final message of a lane this worker finished.
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r3 --lane alpha --box impl --kind final --once --data '{"reason":"stalled"}' --set status=stalled
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r3 --lane gamma --box impl --kind final --once --data '{"reason":"failed"}' --set status=failed
+Then run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r3 --worker t2 --epoch 1 --holding beta --done alpha=stalled,gamma=failed --wait 570
+Drop the " --done ..." part on every later run.
+While it prints "wait": true, run it again: at most 1 runs in total. Do nothing else.
+Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner), copied exactly.
 ======== workerStartPrompt ========
 Run only this Bash command (timeout 600000), copied exactly, and return its "lines" array verbatim (empty if absent): node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright release-worker --run r3 --worker t2 --epoch 1
 ======== workerFinishPrompt ========
 Run only this Bash command (timeout 600000), copied exactly, and return lines []: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run r3 --epoch 1 --track t2
+======== workerFinishPrompt(record only) ========
+Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
+1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r3 --worker t2 --epoch 1 --done beta=merged --record-only --wait 0
+2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run r3 --epoch 1 --track t2
+======== workerFinishPrompt(final, record, release) ========
+Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
+1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r3 --lane beta --box impl --kind final --once --data '{"reason":"failed"}' --set status=failed
+2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r3 --worker t2 --epoch 1 --done beta=failed --record-only --wait 0
+3. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright release-worker --run r3 --worker t2 --epoch 1
+4. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run r3 --epoch 1 --track t2
 ======== stopPrompt(preflight) ========
 Run only this Bash command (timeout 600000), copied exactly, and return lines []: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright stop --run r3
 ======== stopPrompt(broker) ========
@@ -397,6 +421,12 @@ On the FIRST run only, append " --requeue" to it.
 While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
 As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
 Return the events (id, type, from only), timeout and stop fields of the last run.
+======== takePrompt(merger, watching for helper requests) ========
+You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run r3 --broker merge --epoch 1 --tracks t1,t2 --ack 7 --helpers --wait 570
+While it prints "events": [] with "timeout": true and no "stop": true, run it again: at most 6 runs in total. Do nothing else between runs.
+As soon as a run prints a non-empty "events" list, stop polling and return at once: never run the command again after that.
+Return the events (id, type, from only), timeout, stop and helpers fields of the last run.
 ======== takePrompt(later, acked and requeued) ========
 You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run r3 --broker helper --epoch 1 --tracks t1,t2 --ack 7,8 --requeue-ids 5 --wait 570
