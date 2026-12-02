@@ -159,6 +159,8 @@ function world(cap, scen) {
     if (kind === 'merge') { (scen.$mergePrompts ||= []).push(prompt); return { status: 'merged', answered: !/lane "nope"/.test(prompt), notes: '' } }
     if (kind === 'deliver') {
       if (scen.$deliverUnwritten > 0) { scen.$deliverUnwritten--; return { written: false } }
+      const ui = (scen.$unwrittenFor || []).indexOf(label)
+      if (ui >= 0) { scen.$unwrittenFor.splice(ui, 1); return { written: false } }
       ;(scen.$delivered ||= []).push(prompt); return { written: true }
     }
     return 'answer for ' + label
@@ -884,6 +886,11 @@ const count = (w, prefix) => w.labels.filter(l => l === prefix || l.startsWith(p
   await run({ run: 'sim', role: 'helper', plan: one, profile: { helpers: { res: { describe: 'r', perLane: 1 } } } }, pl)
   assert.ok(!(pl.$delivered || []).some(d => d.includes('DENIED')), 'the second serve of the same request is not denied')
   assert.ok((pl.$delivered || []).some(d => d.includes('answer for res:a/impl')))
+  // A denied request whose denial could not be written is denied again, never served.
+  const dn = { $unwrittenFor: ['deliver:h2', 'deliver:h2'], $take: [[{ id: 'h1', type: 'res', from: 'a/impl' }, { id: 'h2', type: 'res', from: 'a/impl' }], [{ id: 'h2', type: 'res', from: 'a/impl' }]] }
+  const dr = await run({ run: 'sim', role: 'helper', plan: one, profile: { helpers: { res: { describe: 'r', perLane: 1 } } } }, dn)
+  assert.equal(dr.w.labels.filter(l => l === 'res:a/impl').length, 1, 'the helper ran once: for h1 only')
+  assert.ok(dn.$delivered.some(d => d.includes('h2') && d.includes('DENIED')), 'h2 is denied again')
   const cs = { $throwOnce: ['take:confirm-stop'], $take: [[], [{ id: 'm1', type: 'merge', from: 'a/review' }]] }
   cs.$take[0].$reply = { events: [], stop: true }
   const cm = await run({ run: 'sim', role: 'merger', plan: one }, cs)

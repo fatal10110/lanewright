@@ -917,7 +917,8 @@ async function serve(broker, phaseName, onEvents) {
   let requeued = false
   let acked = [] // ids of the last take that returned events; a take without events changes nothing
   let takeFails = 0
-  for (let i = 0; i < 900 + takeFails; i++) {
+  // 900 takes that ran; failed takes (an outage) do not use them up.
+  for (let polls = 0; polls < 900;) {
     const retaking = [...RETAKE]
     let t = await agentAs('coord', takePrompt(broker, !requeued, false, acked), { label: 'take', phase: phaseName, model: M.coord, effort: 'low', schema: TAKE_SCHEMA })
       .catch(e => { log(`${broker} broker: take failed: ${String(e).slice(0, 200)}`); return null })
@@ -936,6 +937,7 @@ async function serve(broker, phaseName, onEvents) {
       continue
     }
     takeFails = 0
+    polls++
     for (const id of retaking) RETAKE.delete(id)
     requeued = true // only a take that actually ran has re-served the orphans
     // Events are served even when stop is set (a real take never prints both); the next take re-reports a real stop.
@@ -978,6 +980,7 @@ async function helperMain() {
   const pending = []
   const perLane = {}
   const counted = new Set()
+  const denied = new Set()
   const served = []
   const deliver = (id, text) => deliverAnswer(id, text, 'Helpers')
   const helperRun = ev => {
@@ -1004,11 +1007,17 @@ async function helperMain() {
     for (const ev of events) {
       const lane = String(ev.from).split('/')[0]
       const limit = (HELPERS_DEF[ev.type] || {}).perLane
+      if (denied.has(String(ev.id))) {
+        // Denied before, and the denial could not be written: deny it again, never serve it.
+        pending.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`))
+        continue
+      }
       if (limit && !counted.has(String(ev.id))) {
         counted.add(String(ev.id)) // a request served again (its answer could not be written) counts once
         const k = lane + '/' + ev.type
         perLane[k] = (perLane[k] || 0) + 1
         if (perLane[k] > limit) {
+          denied.add(String(ev.id))
           pending.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`))
           continue
         }
