@@ -1,4 +1,4 @@
-// The Node toolchain (scripts/check-engine.mjs, scripts/build.mjs, the engine and CLI
+// The Node toolchain (scripts/check-engine.ts, scripts/build.ts, the engine and CLI
 // tsconfigs). The tests skip without `npm ci` (typescript, esbuild).
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -49,11 +49,11 @@ class ToolingCase {
 const META = "export const meta = { name: 'x', phases: [{ title: 'A', n: -1, ok: true, none: null }] }\n"
 
 function check(c: ToolingCase, body: string, meta = META): Run {
-  return node(['scripts/check-engine.mjs', c.write('lanes.js', meta + body)])
+  return node(['--import', 'tsx', 'scripts/check-engine.ts', c.write('lanes.js', meta + body)])
 }
 
 test('current engine passes', { skip }, () => {
-  const r = node(['scripts/check-engine.mjs'])
+  const r = node(['--import', 'tsx', 'scripts/check-engine.ts'])
   assert.equal(r.status, 0, r.stderr)
   assert.ok(r.stdout.includes('check-engine: ok'), r.stdout)
 })
@@ -63,7 +63,7 @@ test('engine with Date.now fails', { skip }, (t) => {
   let src = readFileSync(join(ROOT, 'engine', 'lanes.js'), 'utf8')
   src = src.replace('\nreturn await __lw.main(', '\nconst t = Date.now()\nreturn await __lw.main(')
   assert.ok(src.includes('Date.now()'))
-  const r = node(['scripts/check-engine.mjs', c.write('lanes.js', src)])
+  const r = node(['--import', 'tsx', 'scripts/check-engine.ts', c.write('lanes.js', src)])
   assert.equal(r.status, 1)
   assert.ok(r.stderr.includes('forbidden in the engine: Date'), r.stderr)
 })
@@ -180,7 +180,7 @@ test('cli accepts node', { skip }, (t) => {
 
 test('no sources builds nothing', { skip }, (t) => {
   const c = new ToolingCase(t)
-  const r = node(['scripts/build.mjs', c.tmp])
+  const r = node(['--import', 'tsx', 'scripts/build.ts', c.tmp])
   assert.equal(r.status, 0, r.stderr)
   assert.ok(r.stdout.includes('nothing to build'), r.stdout)
   assert.deepEqual(readdirSync(c.tmp), [])
@@ -204,7 +204,7 @@ test('builds each output from its source', { skip }, (t) => {
   mkdirSync(join(c.tmp, 'cli'))
   mkdirSync(join(c.tmp, 'engine'))
 
-  let r = node(['scripts/build.mjs', c.tmp])
+  let r = node(['--import', 'tsx', 'scripts/build.ts', c.tmp])
   assert.equal(r.status, 0, r.stderr)
   assert.ok(r.stdout.includes('cli/lw.mjs, cli/lw-main.mjs, engine/lanes.js'), r.stdout)
 
@@ -216,7 +216,7 @@ test('builds each output from its source', { skip }, (t) => {
   assert.equal(lines[1], 'export const meta = {')
   assert.ok(engine.includes('var __lw = (() => {'))
   assert.equal(lines.at(-1), 'return await __lw.main({ agent, parallel, log, phase }, args)')
-  assert.equal(node(['scripts/check-engine.mjs', join(c.tmp, 'engine', 'lanes.js')]).status, 0)
+  assert.equal(node(['--import', 'tsx', 'scripts/check-engine.ts', join(c.tmp, 'engine', 'lanes.js')]).status, 0)
 
   // Run it the way the Workflow tool (and the simulation) does: a script body with the globals.
   r = node(['--input-type=module', '-e', [
@@ -247,7 +247,7 @@ test('only existing sources are built', { skip }, (t) => {
   c.write('src/cli/main.ts', "console.log('main')\n")
   mkdirSync(join(c.tmp, 'cli'))
   const hand = c.write('engine/lanes.js', '// hand-written\n')
-  const r = node(['scripts/build.mjs', c.tmp])
+  const r = node(['--import', 'tsx', 'scripts/build.ts', c.tmp])
   assert.equal(r.status, 0, r.stderr)
   assert.ok(existsSync(join(c.tmp, 'cli', 'lw-main.mjs')))
   assert.ok(!existsSync(join(c.tmp, 'cli', 'lw.mjs')))
