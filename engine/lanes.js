@@ -124,6 +124,7 @@ var __lw = (() => {
     type: "object",
     properties: {
       lane: { type: "string" },
+      grant: { type: "string" },
       prev_line: { type: "string" },
       retried: { type: "boolean" },
       done: { type: "boolean" },
@@ -161,6 +162,9 @@ var __lw = (() => {
   var SLUG_RE = fullRe("[a-z0-9][a-z0-9-]{0,47}");
   var REPO_RE = fullRe("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+");
   var BRANCH_RE = fullRe("[A-Za-z0-9][A-Za-z0-9._-]{0,31}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,2}");
+  function claimGrant(lane, worker, epoch) {
+    return `${worker}:${epoch}:${lane}`;
+  }
   var INTEGRATE_MODES = ["squash", "pr-only", "local"];
   var AGENT_ROLES = ["coord", "deliver", "merge", "impl", "review", "runner", "scout", "brief"];
   var DEFAULT_BRANCH = "wf/{slug}";
@@ -504,7 +508,7 @@ ${finalLine(c, { slug: L.slug, data })}`;
   }
   function retryDrainPrompt(c, L) {
     return `Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
-${lw.drain(c, { lane: L.slug, box: "impl", kinds: ["final"], history: true })} ; ${lw.drain(c, { lane: L.slug, box: "review", kinds: ["no_change", "blocked"] })}`;
+${lw.drain(c, { lane: L.slug, box: "impl", kinds: ["final"], history: true })} ; ${lw.drain(c, { lane: L.slug, box: "review", kinds: ["no_change", "blocked"] })} ; ${lw.state(c, { lane: L.slug, set: ["status=active"] })}`;
   }
   function statusPrompt(c) {
     return `Run exactly this Bash command (timeout 600000) and return its "lines" array verbatim: ${lw.status(c)}`;
@@ -524,7 +528,7 @@ Then run` : "Run";
     return `You are a lane claimer. ${first} only this Bash command (timeout 600000), copied exactly:
 ${lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry, holding: (holding || []).join(",") || "-", done: done.length ? done : void 0, wait: c.WAIT_SECS })}
 ${done.length ? 'Drop the " --done ..." part on every later run.\n' : ""}While it prints "wait": true, run it again: at most ${calls} runs in total. Do nothing else.
-Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly.`;
+Return the fields of the last output that are in your schema (lane, grant, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly; leave out every field it does not print.`;
   }
   function workerStartPrompt(c) {
     return `Run only this Bash command (timeout 600000), copied exactly, and return its "lines" array verbatim (empty if absent): ${lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })}`;
@@ -977,6 +981,10 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       await live.impl;
       return res();
     };
+    if ((L.retriedFrom || prev && prev.status) === "merged") {
+      log(`${slug}: already merged; not run again`);
+      return { slug, status: "merged", pr: prev && prev.pr, resumed: true, history };
+    }
     if (retried) await agentAs(ctx, "coord", retryDrainPrompt(ctx, L), { label: `drain:${slug}`, phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
     if (BRIEF && !resuming) {
       const b = await agentAs(ctx, "brief", briefPrompt(ctx, L), { label: `brief:${slug}`, phase: "Implement", model: M.brief });
@@ -1185,7 +1193,8 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     }));
   }
   async function workerMain(ctx) {
-    const { LANES, LANE_BY, M, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx;
+    const { EPOCH, LANES, LANE_BY, M, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx;
+    const grantedLane = (c) => c && !c.done && !c.stop && typeof c.lane === "string" && LANE_BY[c.lane] && c.grant === claimGrant(c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null;
     phase("Coordinate");
     await agentAs(ctx, "coord", workerStartPrompt(ctx), { label: "release", phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
     const active = /* @__PURE__ */ new Map();
@@ -1204,8 +1213,9 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         done = [];
         finals = [];
         const c = await agentAs(ctx, "coord", claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, [...active.keys()], sentFinals), { label: "claim", phase: "Coordinate", model: M.coord, effort: "low", schema: CLAIM_SCHEMA });
-        const L0 = c && c.lane && LANE_BY[c.lane];
-        if (!c || !(L0 || c.stop || c.done || c.wait)) {
+        const L = grantedLane(c);
+        if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} without its grant for this worker and epoch${c.done || c.stop ? " and says it is done" : ""}: not started`);
+        if (!c || !(L || c.stop || c.done || c.wait)) {
           done = sent.concat(done);
           finals = sentFinals.concat(finals);
           if (++fails > 3) {
@@ -1215,7 +1225,6 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         } else {
           fails = 0;
           if ((c.skipped || []).length) log(`worker ${TRACK}: skipped (deps did not land): ${c.skipped.join(", ")}`);
-          const L = c.lane && LANE_BY[c.lane];
           if (L) {
             const prev = parseLines([c.prev_line || ""])[L.slug];
             const lane = Object.assign({ wave: "-" }, L);

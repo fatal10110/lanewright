@@ -14,7 +14,7 @@ import { globSorted, listSorted, readJson, readStdin, writeAtomic } from './fsx.
 import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { outsideTouches, planLanes, runPlan } from './plan.ts'
-import { parseData, parseSets, pyGet, pyJson, pySortKeys, pyStr, pyTruthy } from './pycompat.ts'
+import { parseData, parseSets, pyEq, pyGet, pyJson, pySortKeys, pyStr, pyTruthy } from './pycompat.ts'
 import { LockBudget, nowRounded, nowSecs, poll, waitSecs } from './wait.ts'
 
 export type Obj = Record<string, unknown>
@@ -38,21 +38,36 @@ export function boxDir(ctx: Ctx, run: unknown, lane: unknown, box: unknown): str
   return d
 }
 
+/** The keys a merged lane keeps: only a write that records merged again (lw landed) changes them. */
+const MERGED_KEYS = ['status', 'merge_sha', 'pr']
+
 /** Merge `changes` into a lane's state.json under its `.state` lock; returns the new state. A
- * change of status without new notes clears the old ones. */
+ * change of status without new notes clears the old ones. A merged lane stays merged: a write that
+ * would move it off merged keeps its status, merge_sha and pr, and the returned state lists the
+ * dropped values under `kept_merged` (not saved). */
 export async function updateState(ctx: Ctx, run: unknown, lane: unknown, changes: Obj, budget: LockBudget): Promise<Obj> {
   const ld = laneDir(ctx, run, lane)
   const file = join(ld, 'state.json')
   return budget.with(join(ld, '.state.lock'), () => {
     const st = readJson(file, { lane })
     if (!isObj(st)) throw new CliError(`${file}: the lane state must be a JSON object`)
+    let kept: Obj | null = null
+    if (st.status === 'merged' && changes.status !== 'merged') {
+      // A rerun's no_change or a stale final must not undo a landed lane (and lose its merge_sha and pr).
+      changes = { ...changes }
+      for (const k of MERGED_KEYS) {
+        if (!Object.hasOwn(changes, k)) continue
+        if (!pyEq(changes[k], st[k])) (kept ??= {})[k] = changes[k]
+        delete changes[k]
+      }
+    }
     // A status change drops the notes of the old status ("deps did not land: ..." on a lane that
     // runs after all), unless the same update sets new ones.
     if (Object.hasOwn(changes, 'status') && !Object.hasOwn(changes, 'notes') && changes.status !== st.status) delete st.notes
     setKeys(st, changes)
     st.updated = nowRounded()
     writeAtomic(file, pyJson(pySortKeys(st), 1))
-    return st
+    return kept ? { ...st, kept_merged: kept } : st
   })
 }
 
@@ -72,6 +87,11 @@ function pendingMessages(bd: string, after: unknown): Obj[] {
   return res
 }
 
+/** The `kept_merged` part of an updateState result, with a note, for a command's output. */
+function keptMerged(st: Obj, lane: unknown): Obj {
+  return isObj(st.kept_merged) ? { kept_merged: st.kept_merged, warning: `lane ${pyStr(lane)} is merged: it keeps its status, merge_sha and pr` } : {}
+}
+
 export async function cmdSend(a: Args, ctx: Ctx): Promise<void> {
   const budget = new LockBudget()
   const bd = boxDir(ctx, a.run, a.lane, a.box)
@@ -84,8 +104,8 @@ export async function cmdSend(a: Args, ctx: Ctx): Promise<void> {
       const last = messageFiles(bd)
       if (last.length && asObj(readJson(last[last.length - 1]!, {})).kind === a.kind) {
         const sets = parseSets(a.set as string[] | null)
-        if (Object.keys(sets).length) await updateState(ctx, a.run, a.lane, sets, budget)
-        out(ctx, { skipped: true, reason: `the newest message is already a ${pyStr(a.kind)}` })
+        const kept = Object.keys(sets).length ? keptMerged(await updateState(ctx, a.run, a.lane, sets, budget), a.lane) : {}
+        out(ctx, { skipped: true, reason: `the newest message is already a ${pyStr(a.kind)}`, ...kept })
         return true
       }
     }
@@ -97,8 +117,8 @@ export async function cmdSend(a: Args, ctx: Ctx): Promise<void> {
   })
   if (skipped) return
   const sets = parseSets(a.set as string[] | null)
-  if (Object.keys(sets).length) await updateState(ctx, a.run, a.lane, sets, budget)
-  out(ctx, { seq })
+  const kept = Object.keys(sets).length ? keptMerged(await updateState(ctx, a.run, a.lane, sets, budget), a.lane) : {}
+  out(ctx, { seq, ...kept })
 }
 
 export async function cmdRecv(a: Args, ctx: Ctx): Promise<void> {
@@ -148,7 +168,10 @@ export async function cmdDrain(a: Args, ctx: Ctx): Promise<void> {
 
 export async function cmdState(a: Args, ctx: Ctx): Promise<void> {
   const sets = parseSets(a.set as string[] | null)
-  if (Object.keys(sets).length) out(ctx, await updateState(ctx, a.run, a.lane, sets, new LockBudget()))
+  if (Object.keys(sets).length) {
+    const st = await updateState(ctx, a.run, a.lane, sets, new LockBudget())
+    out(ctx, { ...st, ...keptMerged(st, a.lane) })
+  }
   else out(ctx, readJson(join(laneDir(ctx, a.run, a.lane), 'state.json'), { lane: a.lane }))
 }
 

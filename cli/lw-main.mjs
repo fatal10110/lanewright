@@ -19,6 +19,9 @@ var ID_RE = fullRe("[A-Za-z0-9][A-Za-z0-9._-]{0,95}");
 var SLUG_RE = fullRe("[a-z0-9][a-z0-9-]{0,47}");
 var REPO_RE = fullRe("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+");
 var BRANCH_RE = fullRe("[A-Za-z0-9][A-Za-z0-9._-]{0,31}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,2}");
+function claimGrant(lane2, worker, epoch2) {
+  return `${worker}:${epoch2}:${lane2}`;
+}
 var INTEGRATE_MODES = ["squash", "pr-only", "local"];
 var GATE_KINDS = ["ci", "threads", "local", "owner-approval"];
 var AGENT_ROLES = ["coord", "deliver", "merge", "impl", "review", "runner", "scout", "brief"];
@@ -1386,8 +1389,8 @@ async function recordDone(a, ctx, budget) {
     await updateState(ctx, a.run, slug, changes, budget);
   }
 }
-function claimAnswer(s, prev, retried, extra) {
-  return { lane: s, prev, prev_line: pyTruthy(prev) ? statusLine(s, prev) : "", retried, skipped: [], ...extra };
+function claimAnswer(a, s, prev, retried, extra) {
+  return { lane: s, grant: claimGrant(s, String(a.worker), String(a.epoch)), prev, prev_line: pyTruthy(prev) ? statusLine(s, prev) : "", retried, skipped: [], ...extra };
 }
 async function claimOnce(a, ctx, plan, retry, holding, budget) {
   const lanes = planLanes(plan).map(asObj);
@@ -1431,7 +1434,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
   for (const s of running) {
     if (pyEq(claim(s).worker, a.worker) && !holding.has(s)) {
       const from = claim(s).retried_from;
-      return claimAnswer(s, { ...state(s), ...pyTruthy(from) ? { status: from } : {} }, pyTruthy(claim(s).retried), { reclaimed: true });
+      return claimAnswer(a, s, { ...state(s), ...pyTruthy(from) ? { status: from } : {} }, pyTruthy(claim(s).retried), { reclaimed: true });
     }
   }
   const draining = () => exists(join5(runDir(ctx, a.run), "DRAIN"));
@@ -1497,7 +1500,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
       ...retried || recovered ? { status: "active" } : {},
       ...pyTruthy(state(s).waits_on) ? { waits_on: null } : {}
     }, budget);
-    return claimAnswer(s, prev, retried, { skipped });
+    return claimAnswer(a, s, prev, retried, { skipped });
   }
   const memoWaiting = /* @__PURE__ */ new Map();
   const waiting = (s) => {
@@ -1566,17 +1569,27 @@ function boxDir(ctx, run, lane2, box) {
   mkdirSync4(d, { recursive: true });
   return d;
 }
+var MERGED_KEYS = ["status", "merge_sha", "pr"];
 async function updateState(ctx, run, lane2, changes, budget) {
   const ld = laneDir(ctx, run, lane2);
   const file = join6(ld, "state.json");
   return budget.with(join6(ld, ".state.lock"), () => {
     const st = readJson(file, { lane: lane2 });
     if (!isObj2(st)) throw new CliError(`${file}: the lane state must be a JSON object`);
+    let kept = null;
+    if (st.status === "merged" && changes.status !== "merged") {
+      changes = { ...changes };
+      for (const k of MERGED_KEYS) {
+        if (!Object.hasOwn(changes, k)) continue;
+        if (!pyEq(changes[k], st[k])) (kept ??= {})[k] = changes[k];
+        delete changes[k];
+      }
+    }
     if (Object.hasOwn(changes, "status") && !Object.hasOwn(changes, "notes") && changes.status !== st.status) delete st.notes;
     setKeys(st, changes);
     st.updated = nowRounded();
     writeAtomic(file, pyJson(pySortKeys(st), 1));
-    return st;
+    return kept ? { ...st, kept_merged: kept } : st;
   });
 }
 var seqName = (seq) => `${String(seq).padStart(6, "0")}.json`;
@@ -1591,6 +1604,9 @@ function pendingMessages(bd, after) {
   }
   return res;
 }
+function keptMerged(st, lane2) {
+  return isObj2(st.kept_merged) ? { kept_merged: st.kept_merged, warning: `lane ${pyStr(lane2)} is merged: it keeps its status, merge_sha and pr` } : {};
+}
 async function cmdSend(a, ctx) {
   const budget = new LockBudget();
   const bd = boxDir(ctx, a.run, a.lane, a.box);
@@ -1601,8 +1617,8 @@ async function cmdSend(a, ctx) {
       const last = messageFiles(bd);
       if (last.length && asObj(readJson(last[last.length - 1], {})).kind === a.kind) {
         const sets2 = parseSets(a.set);
-        if (Object.keys(sets2).length) await updateState(ctx, a.run, a.lane, sets2, budget);
-        out(ctx, { skipped: true, reason: `the newest message is already a ${pyStr(a.kind)}` });
+        const kept2 = Object.keys(sets2).length ? keptMerged(await updateState(ctx, a.run, a.lane, sets2, budget), a.lane) : {};
+        out(ctx, { skipped: true, reason: `the newest message is already a ${pyStr(a.kind)}`, ...kept2 });
         return true;
       }
     }
@@ -1614,8 +1630,8 @@ async function cmdSend(a, ctx) {
   });
   if (skipped) return;
   const sets = parseSets(a.set);
-  if (Object.keys(sets).length) await updateState(ctx, a.run, a.lane, sets, budget);
-  out(ctx, { seq });
+  const kept = Object.keys(sets).length ? keptMerged(await updateState(ctx, a.run, a.lane, sets, budget), a.lane) : {};
+  out(ctx, { seq, ...kept });
 }
 async function cmdRecv(a, ctx) {
   const bd = boxDir(ctx, a.run, a.lane, a.box);
@@ -1657,8 +1673,10 @@ async function cmdDrain(a, ctx) {
 }
 async function cmdState(a, ctx) {
   const sets = parseSets(a.set);
-  if (Object.keys(sets).length) out(ctx, await updateState(ctx, a.run, a.lane, sets, new LockBudget()));
-  else out(ctx, readJson(join6(laneDir(ctx, a.run, a.lane), "state.json"), { lane: a.lane }));
+  if (Object.keys(sets).length) {
+    const st = await updateState(ctx, a.run, a.lane, sets, new LockBudget());
+    out(ctx, { ...st, ...keptMerged(st, a.lane) });
+  } else out(ctx, readJson(join6(laneDir(ctx, a.run, a.lane), "state.json"), { lane: a.lane }));
 }
 function allStates(ctx, run) {
   const res = [];
@@ -2419,6 +2437,20 @@ async function cmdWorktree(a, ctx) {
     git(["-C", go, "worktree", "prune"], { check: false });
     out(ctx, { removed: path, worktrees: removed, ...kept.length ? { kept } : {} });
     return;
+  }
+  if (!a.review) {
+    const st2 = laneState(ctx, a.run, slug);
+    const status = pyTruthy(st2.status) ? String(st2.status) : "";
+    if (FINISHED.has(status)) {
+      const pr = pyTruthy(st2.pr) ? ` (PR ${String(st2.pr)})` : "";
+      out(ctx, {
+        refused: true,
+        lane: slug,
+        status,
+        error: `lane ${slug} is ${status}${pr}: a finished lane must not run again${status === "merged" ? "" : " unless it is retried"}; end this lane without changing its state`
+      });
+      return 1;
+    }
   }
   let remote = false;
   let reviewRef;

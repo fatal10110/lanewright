@@ -72,6 +72,12 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     return res()
   }
 
+  // A merged lane is never rerun, whatever a claim or a retry list says (L.retriedFrom: the status a
+  // worker's retried lane had before the engine set it active).
+  if ((L.retriedFrom || (prev && prev.status)) === 'merged') {
+    log(`${slug}: already merged; not run again`)
+    return { slug, status: 'merged', pr: prev && prev.pr, resumed: true, history }
+  }
   // A retried lane may still hold the final messages of its earlier run: drop them first.
   if (retried) await agentAs(ctx, 'coord', retryDrainPrompt(ctx, L), { label: `drain:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
   if (BRIEF && !resuming) {

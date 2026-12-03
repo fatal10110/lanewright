@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { main } from '../src/engine/main.ts'
 import type { Agent, Runtime } from '../src/engine/runtime.ts'
 import { CHECKPOINTS, FINAL_ONCE, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
+import { claimGrant } from '../src/shared/names.ts'
 
 export const tick = (ms = 2) => new Promise<void>(r => setTimeout(r, ms))
 const reEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -156,7 +157,8 @@ export function world(cap: number, scen: any) {
       // A claim agent that fails runs nothing; one that answers delivers its finals before claiming.
       if (scen.$claimDown || (scen.$claimDownAfter !== undefined && ++claims > scen.$claimDownAfter)) return null
       postFinals(prompt)
-      return fakeClaim(prompt)
+      // $claimTamper(n, prompt, fake): what a claim agent that miscopies lw claim's output (fake runs it) returns instead.
+      return scen.$claimTamper ? scen.$claimTamper(++tampered, prompt, () => fakeClaim(prompt)) : fakeClaim(prompt)
     }
     if (kind === 'drain') {
       scen.$drainPrompts = (scen.$drainPrompts || []).concat(prompt)
@@ -207,6 +209,7 @@ export function world(cap: number, scen: any) {
   // landed by hand), nothing left -> done.
   const claimed: Record<string, string> = {}
   let claims = 0
+  let tampered = 0
   // Posts every final a coordinator prompt sends (lw send --lane <slug> ... final --once): the count.
   function postFinals(prompt: string) {
     let n = 0
@@ -251,7 +254,8 @@ export function world(cap: number, scen: any) {
       if (blocker) { waits.push(`${l.slug} waits on ${blocker.slug}`); waiting.add(l.slug); continue }
       claimed[l.slug] = 'run'
       const prev = state[l.slug]
-      return { lane: l.slug, prev_line: prev ? `${l.slug}|${prev.status || 'active'}|${prev.stage || ''}|${prev.pr || ''}|${prev.round || ''}` : '', retried: (scen.$retry || []).includes(l.slug), skipped }
+      const grant = claimGrant(l.slug, prompt.match(/ --worker (\S+)/)![1], prompt.match(/ --epoch (\S+)/)![1])
+      return { lane: l.slug, grant, prev_line: prev ? `${l.slug}|${prev.status || 'active'}|${prev.stage || ''}|${prev.pr || ''}|${prev.round || ''}` : '', retried: (scen.$retry || []).includes(l.slug), skipped }
     }
     // Nothing runs: a lane that waits only on an open PR's overlap waits for a later epoch.
     // A lane pending on deps that (transitively) wait on an overlap waits with them (plan order is dep order).

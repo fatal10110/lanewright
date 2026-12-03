@@ -23,6 +23,15 @@ export const REPO_RE = fullRe('[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
 /** A safe branch name for git; a profile's branchPattern can narrow it further. */
 export const BRANCH_RE = fullRe('[A-Za-z0-9][A-Za-z0-9._-]{0,31}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,2}')
 
+/**
+ * The grant lw claim prints with a lane it claimed for a worker in an epoch. The engine starts a
+ * lane only when the claim answer carries the grant for its own worker and epoch, so a lane name
+ * the claim agent copied from elsewhere (its own --done argument) never starts a lane.
+ */
+export function claimGrant(lane: string, worker: string, epoch: string): string {
+  return `${worker}:${epoch}:${lane}`
+}
+
 export const INTEGRATE_MODES = ['squash', 'pr-only', 'local'] as const
 export type IntegrateMode = (typeof INTEGRATE_MODES)[number]
 export const GATE_KINDS = ['ci', 'threads', 'local', 'owner-approval'] as const

@@ -22,9 +22,11 @@ export function deliverFinalPrompt(c: RunConfig, L: any, data: any) {
 ${finalLine(c, { slug: L.slug, data })}`
 }
 
+// It also sets the lane active, as lw claim does for a worker's retried lane: lw worktree refuses a
+// lane whose saved status says it finished.
 export function retryDrainPrompt(c: RunConfig, L: any) {
   return `Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
-${lw.drain(c, { lane: L.slug, box: 'impl', kinds: ['final'], history: true })} ; ${lw.drain(c, { lane: L.slug, box: 'review', kinds: ['no_change', 'blocked'] })}`
+${lw.drain(c, { lane: L.slug, box: 'impl', kinds: ['final'], history: true })} ; ${lw.drain(c, { lane: L.slug, box: 'review', kinds: ['no_change', 'blocked'] })} ; ${lw.state(c, { lane: L.slug, set: ['status=active'] })}`
 }
 
 export function statusPrompt(c: RunConfig) {
@@ -52,7 +54,7 @@ Then run`
   return `You are a lane claimer. ${first} only this Bash command (timeout 600000), copied exactly:
 ${lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry, holding: (holding || []).join(',') || '-', done: done.length ? done : undefined, wait: c.WAIT_SECS })}
 ${done.length ? 'Drop the " --done ..." part on every later run.\n' : ''}While it prints "wait": true, run it again: at most ${calls} runs in total. Do nothing else.
-Return the fields of the last output that are in your schema (lane, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly.`
+Return the fields of the last output that are in your schema (lane, grant, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly; leave out every field it does not print.`
 }
 
 export function workerStartPrompt(c: RunConfig) {

@@ -76,7 +76,7 @@ export const LINES_SCHEMA = {
 export const CLAIM_SCHEMA = {
   type: 'object',
   properties: {
-    lane: { type: 'string' }, prev_line: { type: 'string' }, retried: { type: 'boolean' },
+    lane: { type: 'string' }, grant: { type: 'string' }, prev_line: { type: 'string' }, retried: { type: 'boolean' },
     done: { type: 'boolean' }, wait: { type: 'boolean' }, stop: { type: 'boolean' }, drain: { type: 'boolean' }, recorded: { type: 'boolean' },
     skipped: { type: 'array', items: { type: 'string' } }, waiting_owner: { type: 'array', items: { type: 'string' } },
     waiting_on: { type: 'array', items: { type: 'string' } },
