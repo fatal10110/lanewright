@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { AUTHORITATIVE, CHECKPOINTS, FINAL_ONCE, LANE_BRIEF, RESUME, ROUND_LIMIT } from '../../src/shared/protocol.ts'
+import { AUTHORITATIVE, CHECKPOINTS, FINAL_ONCE, LANE_BRIEF, REFUSED, RESUME, ROUND_LIMIT } from '../../src/shared/protocol.ts'
 import { buildConfig } from '../../src/engine/context.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from '../../src/engine/prompts/lane.ts'
 import { claimPrompt, deliverFinalPrompt, workerFinishPrompt } from '../../src/engine/prompts/coord.ts'
@@ -22,6 +22,9 @@ for (const shape of SHAPES) {
     const later = implPrompt(c, L, resume, null, false)
     assert.ok(later.includes('\n' + RESUME + 'why') && !later.includes(CHECKPOINTS) && !later.includes(LANE_BRIEF))
     assert.ok(briefPrompt(c, L).includes(LANE_BRIEF))
+    // A refused worktree: the brief answers REFUSED, the implementation agent returns status refused.
+    assert.ok(briefPrompt(c, L).includes(`final message exactly ${REFUSED}.`))
+    assert.ok(first.includes(`return at once with status ${REFUSED.toLowerCase()}.`) && later.includes(`with status ${REFUSED.toLowerCase()}.`))
     assert.ok(resume.includes(AUTHORITATIVE) && reviewerResume(c, L, 'why').includes(AUTHORITATIVE))
     const rev = reviewerPrompt(c, L, reviewerResume(c, L, 'why'), 11)
     assert.ok(rev.includes(ROUND_LIMIT(11) + ' {"reason":"unresolved"}') && rev.includes('\n' + RESUME))

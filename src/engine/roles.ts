@@ -1,5 +1,6 @@
 // Roles: the track (waves) and the worker (dependency graph).
 import { CLAIM_SCHEMA, LINES_SCHEMA, agentAs } from './agents.ts'
+import { claimGrant } from '../shared/names.ts'
 import { DONE_BEFORE, SATISFIED } from '../shared/status.ts'
 import type { RunContext } from './context.ts'
 import { deliverFinal, lifecycle, parseLines } from './lifecycle.ts'
@@ -71,7 +72,12 @@ export async function trackMain(ctx: RunContext) {
 // between two lanes: it delivers the final, reports the lane with --done and claims the next.
 // ---------------------------------------------------------------------------
 export async function workerMain(ctx: RunContext) {
-  const { LANES, LANE_BY, M, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx
+  const { EPOCH, LANES, LANE_BY, M, RUN, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx
+  // The lane a claim answer may start: one lw claim granted to this worker in this epoch. An answer
+  // that also says done or stop never starts one; a lane name without its grant (copied by the
+  // claim agent from elsewhere, e.g. its own --done argument) is no grant either.
+  const grantedLane = (c: any) => c && !c.done && !c.stop && typeof c.lane === 'string' && LANE_BY[c.lane]
+    && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null
   phase('Coordinate')
   await agentAs(ctx, 'coord', workerStartPrompt(ctx), { label: 'release', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
   const active = new Map()
@@ -91,17 +97,17 @@ export async function workerMain(ctx: RunContext) {
       done = []
       finals = []
       const c = await agentAs(ctx, 'coord', claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, [...active.keys()], sentFinals), { label: 'claim', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
-      const L0 = c && c.lane && LANE_BY[c.lane]
-      if (!c || !(L0 || c.stop || c.done || c.wait)) {
-        // No answer, or one this worker cannot use (an unknown lane): report the lanes again next
-        // time, and never loop on it. A lane the CLI claimed but the answer lost is offered again.
+      const L = grantedLane(c)
+      if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} without its grant for this worker and epoch${c.done || c.stop ? ' and says it is done' : ''}: not started`)
+      if (!c || !(L || c.stop || c.done || c.wait)) {
+        // No answer, or one this worker cannot use (an unknown or ungranted lane): report the lanes
+        // again next time, and never loop on it. A lane the CLI claimed but the answer lost is offered again.
         done = sent.concat(done)
         finals = sentFinals.concat(finals) // sent again: --once makes a repeat a no-op
         if (++fails > 3) { finished = gaveUp = true; log(`worker ${TRACK}: the claim step failed repeatedly; finishing the lanes under way`) }
       } else {
         fails = 0
         if ((c.skipped || []).length) log(`worker ${TRACK}: skipped (deps did not land): ${c.skipped.join(', ')}`)
-        const L = c.lane && LANE_BY[c.lane]
         if (L) {
           const prev = parseLines([c.prev_line || ''])[L.slug]
           const lane: any = Object.assign({ wave: '-' }, L)

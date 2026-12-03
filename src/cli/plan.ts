@@ -7,7 +7,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEAD, FINISHED, SATISFIED, TERMINAL_STATUSES, WAITING } from '../shared/status.ts'
 import { EFFORTS, resolveLaneModels } from '../shared/models.ts'
-import { BRANCH_RE, INTEGRATE_MODES, NAME_RE, SLUG_RE, fullmatch, laneBranch, normalizeGates } from '../shared/names.ts'
+import { BRANCH_RE, INTEGRATE_MODES, NAME_RE, SLUG_RE, claimGrant, fullmatch, laneBranch, normalizeGates } from '../shared/names.ts'
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
 import type { Config } from './config.ts'
@@ -408,10 +408,11 @@ async function recordDone(a: Args, ctx: Ctx, budget: LockBudget): Promise<void> 
   }
 }
 
-function claimAnswer(s: string, prev: Obj, retried: boolean, extra: Obj): Obj {
+function claimAnswer(a: Args, s: string, prev: Obj, retried: boolean, extra: Obj): Obj {
   // prev_line keeps the saved status, also of a retried lane: the engine resumes a retried lane as
   // active itself, and a laneModels rule with escalate reads the status it was retried from.
-  return { lane: s, prev, prev_line: pyTruthy(prev) ? statusLine(s, prev) : '', retried, skipped: [], ...extra }
+  // grant: the engine starts the lane only with the grant for its own worker and epoch.
+  return { lane: s, grant: claimGrant(String(a.run), s, String(a.worker), String(a.epoch)), prev, prev_line: pyTruthy(prev) ? statusLine(s, prev) : '', retried, skipped: [], ...extra }
 }
 
 /**
@@ -473,7 +474,7 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
     if (pyEq(claim(s).worker, a.worker) && !holding.has(s)) {
       // The claim set a retried lane active: show the status it was retried from, as the first answer did.
       const from = claim(s).retried_from
-      return claimAnswer(s, { ...state(s), ...(pyTruthy(from) ? { status: from } : {}) }, pyTruthy(claim(s).retried), { reclaimed: true })
+      return claimAnswer(a, s, { ...state(s), ...(pyTruthy(from) ? { status: from } : {}) }, pyTruthy(claim(s).retried), { reclaimed: true })
     }
   }
   const draining = () => exists(join(runDir(ctx, a.run), 'DRAIN'))
@@ -545,7 +546,7 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
       ...(retried || recovered ? { status: 'active' } : {}),
       ...(pyTruthy(state(s).waits_on) ? { waits_on: null } : {}),
     }, budget)
-    return claimAnswer(s, prev, retried, { skipped })
+    return claimAnswer(a, s, prev, retried, { skipped })
   }
   // Nothing runs and nothing was claimed: a lane that waits only on an open PR's overlap waits for a
   // later epoch (the holder retried and landed), so this epoch ends. It stays pending, never skipped.

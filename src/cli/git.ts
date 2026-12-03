@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { BRANCH_RE, SLUG_RE, fullmatch, laneBranch, normalizeGates, reviewWorktreeName, laneWorktreeName, gateWorktreeName } from '../shared/names.ts'
 import type { GateSpec } from '../shared/names.ts'
+import { FINISHED } from '../shared/status.ts'
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
 import { setupTimeoutSecs } from './config.ts'
@@ -200,6 +201,18 @@ export async function cmdWorktree(a: Args, ctx: Ctx): Promise<number | void> {
     git(['-C', go, 'worktree', 'prune'], { check: false })
     out(ctx, { removed: path, worktrees: removed, ...(kept.length ? { kept } : {}) })
     return
+  }
+  if (!a.review) {
+    // A finished lane never runs again: a merged one never, any other only once retried (the claim,
+    // or the engine for a track lane, sets a retried lane active first). A stopped lane resumes.
+    const st = laneState(ctx, a.run, slug)
+    const status = pyTruthy(st.status) ? String(st.status) : ''
+    if (FINISHED.has(status)) {
+      const pr = pyTruthy(st.pr) ? ` (PR ${String(st.pr)})` : ''
+      out(ctx, { refused: true, lane: slug, status,
+        error: `lane ${slug} is ${status}${pr}: a finished lane must not run again${status === 'merged' ? '' : ' unless it is retried'}; end this lane without changing its state` })
+      return 1
+    }
   }
   let remote = false
   let reviewRef: string

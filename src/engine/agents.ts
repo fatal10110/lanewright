@@ -30,7 +30,7 @@ export async function agentAs(ctx: RunContext, role: any, prompt: any, opts: any
 export const IMPL_SCHEMA = {
   type: 'object',
   properties: {
-    status: { type: 'string', enum: ['merged', 'no_change', 'blocked', 'unresolved', 'stalled', 'merge_blocked', 'failed', 'stopped', 'idle_exit', 'checkpoint', 'awaiting_owner', 'ready'] },
+    status: { type: 'string', enum: ['merged', 'no_change', 'blocked', 'unresolved', 'stalled', 'merge_blocked', 'failed', 'stopped', 'idle_exit', 'checkpoint', 'awaiting_owner', 'ready', 'refused'] },
     pr_number: { type: 'integer' },
     closes: { type: 'array', items: { type: 'integer' } },
     summary: { type: 'string' },
@@ -76,7 +76,7 @@ export const LINES_SCHEMA = {
 export const CLAIM_SCHEMA = {
   type: 'object',
   properties: {
-    lane: { type: 'string' }, prev_line: { type: 'string' }, retried: { type: 'boolean' },
+    lane: { type: 'string' }, grant: { type: 'string' }, prev_line: { type: 'string' }, retried: { type: 'boolean' },
     done: { type: 'boolean' }, wait: { type: 'boolean' }, stop: { type: 'boolean' }, drain: { type: 'boolean' }, recorded: { type: 'boolean' },
     skipped: { type: 'array', items: { type: 'string' } }, waiting_owner: { type: 'array', items: { type: 'string' } },
     waiting_on: { type: 'array', items: { type: 'string' } },
