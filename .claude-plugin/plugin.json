@@ -1,6 +1,6 @@
 {
   "name": "lanewright",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Ships big changes task by task: plans work into lanes, runs them in parallel worktrees, and drives each PR through implementation, delta review, gates and serial merge.",
   "author": { "name": "fatal10110" },
   "homepage": "https://github.com/fatal10110/lanewright",

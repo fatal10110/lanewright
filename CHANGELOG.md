@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.1
+
+- A worker starts a lane only when the claim answer carries the grant `lw claim` printed for that
+  run, worker and epoch, and never on an answer that says `done` or `stop`. Before, a claim agent
+  that copied a finished lane's name into its answer made the worker run the merged lane again (#70).
+- `lw worktree` refuses a finished lane (always when it is `merged`, otherwise unless a retry set it
+  active); the brief step then answers `REFUSED` and the lane ends with its saved status, without an
+  implementation agent (#70).
+- No state write moves a lane off `merged`: a write with another status keeps `status`, `merge_sha`
+  and `pr`, and `lw state`/`lw send` print `kept_merged` and a warning. `lw landed` still records
+  `merged` (#70).
+
 ## 0.5.0
 
 - New `waitSecs` setting (profile field or run arg, default 270, at most 570): the wait every prompt
