@@ -15,5 +15,10 @@ export const LANE_BRIEF = 'LANE BRIEF'
 export const AUTHORITATIVE = 'is authoritative'
 /** The reviewer's round limit: at round N >= n it sends final unresolved. */
 export const ROUND_LIMIT = (n: number | string) => `N >= ${n}: send final`
+/**
+ * What the brief agent answers, and the status the implementation agent returns, when lw worktree
+ * refuses a finished lane: the lane ends with its saved status, and nothing writes its state.
+ */
+export const REFUSED = 'REFUSED'
 /** The engine's own final message to the implementation agent, sent at most once. */
 export const FINAL_ONCE = '--kind final --once --data'

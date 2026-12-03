@@ -29,7 +29,7 @@ test('38a. The claim answer {lane: X, done: true} after X merged starts nothing 
         const real = await fake()
         if (!real.done) return real
         assert.match(prompt, /--done a=merged/)
-        return { ...real, lane: 'a', ...(withGrant ? { grant: claimGrant('a', 'w1', '2') } : {}) }
+        return { ...real, lane: 'a', ...(withGrant ? { grant: claimGrant('sim', 'a', 'w1', '2') } : {}) }
       },
     }
     const { w, rs, logs } = await go(scen)
@@ -42,7 +42,8 @@ test('38a. The claim answer {lane: X, done: true} after X merged starts nothing 
 })
 
 test('38b. A lane the claim agent invents (no grant) or copies with another worker\'s or epoch\'s grant never starts; the next claim goes on.', async () => {
-  for (const grant of [undefined, claimGrant('b', 'w2', '2'), claimGrant('b', 'w1', '1')]) {
+  // The readable w1:2:b, which the claim agent could put together from its prompt, is no grant either.
+  for (const grant of [undefined, 'w1:2:b', claimGrant('sim', 'b', 'w2', '2'), claimGrant('sim', 'b', 'w1', '1'), claimGrant('other', 'b', 'w1', '2')]) {
     const plan = { lanes: [{ slug: 'a', issues: [1] }, { slug: 'b', issues: [2], deps: ['a'] }] }
     // The first claim answer names b (its dep a has not landed) without b's grant for w1 in epoch 2.
     const scen = {
@@ -63,7 +64,7 @@ test('38c. A granted lane whose saved status is merged is not run again, even ma
   const scen = {
     $plan: plan,
     $claimTamper: (n: number, _p: string, fake: () => Promise<any>) =>
-      n === 1 ? { lane: 'a', grant: claimGrant('a', 'w1', '2'), prev_line: 'a|merged||100|', retried: true, skipped: [] } : fake(),
+      n === 1 ? { lane: 'a', grant: claimGrant('sim', 'a', 'w1', '2'), prev_line: 'a|merged||100|', retried: true, skipped: [] } : fake(),
   }
   const { w, rs } = await go(scen, {}, w => { w.state.a = { status: 'merged', pr: 100, merge_sha: 'abc123' } })
   assert.deepEqual(rs.map((r: any) => [r.slug, r.status, r.pr]), [['a', 'merged', 100]])
@@ -78,4 +79,25 @@ test('38d. A retried lane is set active before it starts, so lw worktree takes i
   assert.equal(rs[0].status, 'merged')
   assert.equal(scen.$drainPrompts.length, 1)
   assert.match(scen.$drainPrompts[0], / state --run sim --lane a --set status=active/)
+})
+
+test('38e. A granted, not retried lane in a finished status whose worktree lw refuses ends with its saved status: no impl agent (brief on), no review agent (brief off), no final, no state change.', async () => {
+  for (const brief of [true, false]) {
+    const plan = { lanes: [{ slug: 'a', issues: [1] }] }
+    const scen: any = {
+      $plan: plan,
+      $worktreeRefuses: ['a'],
+      $claimTamper: (n: number, _p: string, fake: () => Promise<any>) =>
+        n === 1 ? { lane: 'a', grant: claimGrant('sim', 'a', 'w1', '2'), prev_line: 'a|blocked||7|', retried: false, skipped: [] } : fake(),
+    }
+    const { w, rs, logs } = await go(scen, brief ? {} : { brief: false }, w => { w.state.a = { status: 'blocked', pr: 7 } })
+    assert.deepEqual(rs.map((r: any) => [r.slug, r.status, r.pr, r.notes]), [['a', 'blocked', 7, 'lw worktree refused a finished lane']])
+    if (brief) {
+      assert.equal(count(w, 'brief:a'), 1)
+      assert.equal(count(w, 'impl:a'), 0, 'the refused lane starts no implementation agent: ' + w.labels.join(' '))
+    } else assert.equal(count(w, 'impl:a'), 1)
+    assert.ok(!w.labels.some((l: string) => /^(review|final|drain):a/.test(l)), 'nothing else runs: ' + w.labels.join(' '))
+    assert.deepEqual(w.state.a, { status: 'blocked', pr: 7 }, 'the state is unchanged')
+    assert.ok(logs.some(l => /a: lw worktree refused the lane \((brief|impl)\).*ended as blocked/.test(l)), logs.join('\n'))
+  }
 })

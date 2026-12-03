@@ -138,11 +138,12 @@ test('lw claim answers a granted lane with its grant for the worker and epoch, a
   const claim = (...extra: string[]) => c.cli(['claim', '--run', 'r', '--worker', 'w1', '--epoch', '2', '--wait', '0', ...extra])
   const first = claim()
   assert.equal(first.lane, 'a')
-  assert.equal(first.grant, claimGrant('a', 'w1', '2'))
+  assert.equal(first.grant, claimGrant('r', 'a', 'w1', '2'))
+  assert.match(first.grant, /^g[0-9a-f]{8}$/, 'opaque: not built from the names the claim agent sees')
   // The answer was lost on the way: the next claim offers a again, with the same grant.
   const again = claim()
   assert.equal(again.reclaimed, true)
-  assert.equal(again.grant, claimGrant('a', 'w1', '2'))
+  assert.equal(again.grant, claimGrant('r', 'a', 'w1', '2'))
   // Once a merged, the answer carries no lane and no grant.
   const done = claim('--holding', 'a', '--done', 'a=merged')
   assert.equal(done.done, true)

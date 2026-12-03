@@ -412,7 +412,7 @@ function claimAnswer(a: Args, s: string, prev: Obj, retried: boolean, extra: Obj
   // prev_line keeps the saved status, also of a retried lane: the engine resumes a retried lane as
   // active itself, and a laneModels rule with escalate reads the status it was retried from.
   // grant: the engine starts the lane only with the grant for its own worker and epoch.
-  return { lane: s, grant: claimGrant(s, String(a.worker), String(a.epoch)), prev, prev_line: pyTruthy(prev) ? statusLine(s, prev) : '', retried, skipped: [], ...extra }
+  return { lane: s, grant: claimGrant(String(a.run), s, String(a.worker), String(a.epoch)), prev, prev_line: pyTruthy(prev) ? statusLine(s, prev) : '', retried, skipped: [], ...extra }
 }
 
 /**

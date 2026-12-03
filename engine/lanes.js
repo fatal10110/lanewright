@@ -77,7 +77,7 @@ var __lw = (() => {
   var IMPL_SCHEMA = {
     type: "object",
     properties: {
-      status: { type: "string", enum: ["merged", "no_change", "blocked", "unresolved", "stalled", "merge_blocked", "failed", "stopped", "idle_exit", "checkpoint", "awaiting_owner", "ready"] },
+      status: { type: "string", enum: ["merged", "no_change", "blocked", "unresolved", "stalled", "merge_blocked", "failed", "stopped", "idle_exit", "checkpoint", "awaiting_owner", "ready", "refused"] },
       pr_number: { type: "integer" },
       closes: { type: "array", items: { type: "integer" } },
       summary: { type: "string" },
@@ -162,8 +162,18 @@ var __lw = (() => {
   var SLUG_RE = fullRe("[a-z0-9][a-z0-9-]{0,47}");
   var REPO_RE = fullRe("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+");
   var BRANCH_RE = fullRe("[A-Za-z0-9][A-Za-z0-9._-]{0,31}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,2}");
-  function claimGrant(lane, worker, epoch) {
-    return `${worker}:${epoch}:${lane}`;
+  function claimGrant(run, lane, worker, epoch) {
+    const text = `lanewright-grant
+${run}
+${worker}
+${epoch}
+${lane}`;
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return "g" + h.toString(16).padStart(8, "0");
   }
   var INTEGRATE_MODES = ["squash", "pr-only", "local"];
   var AGENT_ROLES = ["coord", "deliver", "merge", "impl", "review", "runner", "scout", "brief"];
@@ -745,6 +755,7 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
   var LANE_BRIEF = "LANE BRIEF";
   var AUTHORITATIVE = "is authoritative";
   var ROUND_LIMIT = (n) => `N >= ${n}: send final`;
+  var REFUSED = "REFUSED";
 
   // src/engine/prompts/common.ts
   var TESTRULE = (c, L) => `CHECKS (HIGHEST PRIORITY; they override every skill and doc on what to run and when):
@@ -812,7 +823,7 @@ The lane brief is in ${D}/brief.md: Read it once if the lane is still at stage i
 ` : ""}
 
 PHASE 1 — implement. ${impl ? `Load and follow ${skillRef(c, impl, true)}: ` : ""}${brief ? `the ${LANE_BRIEF} above already holds the issues, the references and the code anchors, so start from it: read live only what it lacks or marks open (issue comments newer than the brief included), and research only what it does not cover` : `read each issue live with its comments, verify each gap still exists on ${BASE_REF}, and research the references the project's rules name`} (through the helpers below where they fit), implement the smallest complete change for this lane with a test per acceptance item${(L.touches || []).length ? ` inside the lane's touches (${L.touches.join(", ")}); a path you must change outside them goes in the ${LOCAL ? "worklog" : "PR body"} with the reason` : ""}, run CHECKS, then ${LOCAL ? "commit on your branch: this run is local, so there is no push and no PR, and the review agent reads your branch directly." : `open ONE PR, ready for review (not draft), against ${BASE}.`}${needsOwner(c, L) ? ` This lane lands only on the owner's explicit approval: say so in a "Needs owner approval" line of the ${LOCAL ? "worklog" : "PR body"}.` : ""}${T.implement ? "\n" + fill(c, T.implement, L) : ""}
-- Worktree: ${lw.worktree(c, { lane: L.slug, branch: BRANCH(c, L) })} (one call: creates or reuses ${LWT(c, L)} on branch ${BRANCH(c, L)} from ${BASE_REF}, runs the project's worktree setup when it creates it, records it in the lane state, and prints head, dirty files and how far it is behind ${BASE}; while it prints setup.pending true, run it again: it waits for the running setup). ${LOCAL ? "Never push: a local run keeps every branch in this repository." : `Push with git -C ${LWT(c, L)} push -u origin ${BRANCH(c, L)}.`}
+- Worktree: ${lw.worktree(c, { lane: L.slug, branch: BRANCH(c, L) })} (one call: creates or reuses ${LWT(c, L)} on branch ${BRANCH(c, L)} from ${BASE_REF}, runs the project's worktree setup when it creates it, records it in the lane state, and prints head, dirty files and how far it is behind ${BASE}; while it prints setup.pending true, run it again: it waits for the running setup). If it prints "refused": true, this lane is finished and must not run: send nothing, set no state, push nothing, and return at once with status ${REFUSED.toLowerCase()}. ${LOCAL ? "Never push: a local run keeps every branch in this repository." : `Push with git -C ${LWT(c, L)} push -u origin ${BRANCH(c, L)}.`}
 ${(L.deps || []).length ? `- This lane builds on lane(s) ${L.deps.join(", ")}, already merged to ${BASE_REF}: read what they added (${LOCAL ? `git -C ${LWT(c, L)} log ${BASE}` : "their merged PRs"}) and reuse it.` : ""}
 - An issue already fixed on ${BASE} or stale: no code for it; ${LOCAL ? "say so with evidence in the worklog and your result (a local run writes nothing to GitHub)" : `comment with evidence (${BASE} SHA, file:line, merging PR), close it, leave it out of "Closes"`}.
 - Keep ${D}/worklog.md current: decisions and why, evidence paths, what each round changed, open questions. A replacement agent resumes from it if you stop.
@@ -854,7 +865,7 @@ Return: status, pr_number, closes, summary (what changed, key files, decisions),
     return `You prepare the ${LANE_BRIEF} for lane "${L.slug}" of ${GH_REPO} (${issuesText(L)}). An expensive implementation agent starts right after you with your brief in its prompt; every fact you hand it saves it a lookup. Gather facts; do not design the change, do not write code, do not run tests.
 Lane note: ${L.note || "(none)"}${tasksBlock(L)}${laneText(c, L)}
 Steps (batch: several lookups per Bash call):
-1. ${lw.worktree(c, { lane: L.slug, branch: BRANCH(c, L) })}   (creates ${LWT(c, L)} on ${BASE_REF}; all repo paths below are relative to it).
+1. ${lw.worktree(c, { lane: L.slug, branch: BRANCH(c, L) })}   (creates ${LWT(c, L)} on ${BASE_REF}; all repo paths below are relative to it). If it prints "refused": true, this lane is finished and must not run: do nothing more (no state, no message) and make your final message exactly ${REFUSED}.
 2. Issues: for each lane issue gh api repos/${GH_REPO}/issues/<n> --jq '{number,title,state,body,labels:[.labels[].name]}' and gh api repos/${GH_REPO}/issues/<n>/comments --jq '.[]|{user:.user.login,created_at,body}'; for every issue its body names as a dependency or blocker, gh api repos/${GH_REPO}/issues/<b> --jq '{state,title}'. Note decisions made in comments. For each task in TASKS, the requirement and how to check it.
 ${fill(c, T.brief, L) || `3. Code anchors (worktree-relative, with line numbers): the files and functions to change, the closest existing sibling to copy, the tests to extend or copy, and the docs that must name the change.
 4. Blockers: an open dependency, an owner decision the issue says is still needed: list it first, under BLOCKER, with evidence.
@@ -985,6 +996,12 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       log(`${slug}: already merged; not run again`);
       return { slug, status: "merged", pr: prev && prev.pr, resumed: true, history };
     }
+    const refusedEnd = (by) => {
+      const saved = L.retriedFrom || prev && prev.status;
+      const status = DONE_BEFORE.includes(saved) ? saved : "failed";
+      log(`${slug}: lw worktree refused the lane (${by}): a finished lane does not run again; ended as ${status}`);
+      return { slug, status, pr: prev && prev.pr, refused: true, resumed: true, notes: "lw worktree refused a finished lane", history };
+    };
     if (retried) await agentAs(ctx, "coord", retryDrainPrompt(ctx, L), { label: `drain:${slug}`, phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
     if (BRIEF && !resuming) {
       const b = await agentAs(ctx, "brief", briefPrompt(ctx, L), { label: `brief:${slug}`, phase: "Implement", model: M.brief });
@@ -992,6 +1009,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         ctx.STOPPING = true;
         return { slug, status: "stopped", history };
       }
+      if (typeof b === "string" && b.trim() === REFUSED) return refusedEnd("brief");
       if (typeof b === "string" && b.trim()) brief = b.trim().slice(0, 24e3);
       else if (b && typeof b === "object" && b.brief) brief = String(b.brief).slice(0, 24e3);
     }
@@ -1032,6 +1050,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       if (done.impl) {
         seen.impl = runs.impl;
         if (done.impl.status === "stopped") ctx.STOPPING = true;
+        if (done.impl.status === REFUSED.toLowerCase()) return settle(refusedEnd("impl"));
         if (["no_change", "blocked", "stopped"].includes(done.impl.status)) return settle({ slug, status: done.impl.status, history, impl: done.impl });
         if (checkpointed(done.impl)) {
           history.push(`impl#${runs.impl} checkpoint`);
@@ -1193,8 +1212,8 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     }));
   }
   async function workerMain(ctx) {
-    const { EPOCH, LANES, LANE_BY, M, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx;
-    const grantedLane = (c) => c && !c.done && !c.stop && typeof c.lane === "string" && LANE_BY[c.lane] && c.grant === claimGrant(c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null;
+    const { EPOCH, LANES, LANE_BY, M, RUN, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx;
+    const grantedLane = (c) => c && !c.done && !c.stop && typeof c.lane === "string" && LANE_BY[c.lane] && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null;
     phase("Coordinate");
     await agentAs(ctx, "coord", workerStartPrompt(ctx), { label: "release", phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
     const active = /* @__PURE__ */ new Map();

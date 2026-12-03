@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { main } from '../src/engine/main.ts'
 import type { Agent, Runtime } from '../src/engine/runtime.ts'
-import { CHECKPOINTS, FINAL_ONCE, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
+import { CHECKPOINTS, FINAL_ONCE, REFUSED, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
 import { claimGrant } from '../src/shared/names.ts'
 
 export const tick = (ms = 2) => new Promise<void>(r => setTimeout(r, ms))
@@ -47,6 +47,7 @@ export function world(cap: number, scen: any) {
   async function fakeImpl(slug: string, prompt: string) {
     const sc = scen[slug] || {}
     if (scen.$stop) return { status: 'stopped', summary: 'saw STOP before pushing' }
+    if ((scen.$worktreeRefuses || []).includes(slug)) return { status: REFUSED.toLowerCase(), summary: 'lw worktree refused the lane' }
     if (sc.implDies && !sc.implDied) { sc.implDied = true; return null }
     if (sc.implExitsAfterPush && !sc.implExited) {
       sc.implExited = true
@@ -167,6 +168,8 @@ export function world(cap: number, scen: any) {
       return { lines: [] }
     }
     if (kind === 'brief' && scen.$stopBrief) return 'STOP'
+    // $worktreeRefuses: lanes lw worktree refuses (finished, not retried); brief and impl see "refused": true.
+    if (kind === 'brief' && (scen.$worktreeRefuses || []).includes(slug)) return REFUSED
     if (kind === 'impl') return fakeImpl(slug, prompt)
     if (kind === 'review') return fakeReviewer(slug, prompt)
     if (kind === 'watch') {
@@ -254,7 +257,7 @@ export function world(cap: number, scen: any) {
       if (blocker) { waits.push(`${l.slug} waits on ${blocker.slug}`); waiting.add(l.slug); continue }
       claimed[l.slug] = 'run'
       const prev = state[l.slug]
-      const grant = claimGrant(l.slug, prompt.match(/ --worker (\S+)/)![1], prompt.match(/ --epoch (\S+)/)![1])
+      const grant = claimGrant(prompt.match(/ --run (\S+)/)![1], l.slug, prompt.match(/ --worker (\S+)/)![1], prompt.match(/ --epoch (\S+)/)![1])
       return { lane: l.slug, grant, prev_line: prev ? `${l.slug}|${prev.status || 'active'}|${prev.stage || ''}|${prev.pr || ''}|${prev.round || ''}` : '', retried: (scen.$retry || []).includes(l.slug), skipped }
     }
     // Nothing runs: a lane that waits only on an open PR's overlap waits for a later epoch.

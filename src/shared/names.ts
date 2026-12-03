@@ -25,11 +25,20 @@ export const BRANCH_RE = fullRe('[A-Za-z0-9][A-Za-z0-9._-]{0,31}(/[A-Za-z0-9][A-
 
 /**
  * The grant lw claim prints with a lane it claimed for a worker in an epoch. The engine starts a
- * lane only when the claim answer carries the grant for its own worker and epoch, so a lane name
- * the claim agent copied from elsewhere (its own --done argument) never starts a lane.
+ * lane only when the claim answer carries the grant for its own run, worker and epoch, so a lane name
+ * the claim agent copied from elsewhere (its own --done argument) never starts a lane. The grant is
+ * opaque (FNV-1a, 32 bits, over run, worker, epoch and lane): the claim agent sees every input in its
+ * prompt, so a readable grant it could put together itself would be no grant. Plain arithmetic, no
+ * Node APIs: the engine computes it too.
  */
-export function claimGrant(lane: string, worker: string, epoch: string): string {
-  return `${worker}:${epoch}:${lane}`
+export function claimGrant(run: string, lane: string, worker: string, epoch: string): string {
+  const text = `lanewright-grant\n${run}\n${worker}\n${epoch}\n${lane}`
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 0x01000193) >>> 0
+  }
+  return 'g' + h.toString(16).padStart(8, '0')
 }
 
 export const INTEGRATE_MODES = ['squash', 'pr-only', 'local'] as const

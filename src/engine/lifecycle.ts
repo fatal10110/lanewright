@@ -1,5 +1,6 @@
 import { IMPL_SCHEMA, LINES_SCHEMA, REVIEWER_SCHEMA, WAIT_SCHEMA, agentAs } from './agents.ts'
 import { DONE_BEFORE, FINAL } from '../shared/status.ts'
+import { REFUSED } from '../shared/protocol.ts'
 import { laneModels, type RunContext } from './context.ts'
 import { deliverFinalPrompt, retryDrainPrompt, watchPrompt } from './prompts/coord.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from './prompts/lane.ts'
@@ -78,11 +79,21 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     log(`${slug}: already merged; not run again`)
     return { slug, status: 'merged', pr: prev && prev.pr, resumed: true, history }
   }
+  // lw worktree refused the lane (its saved status is finished and it was not retried): the lane ends
+  // with that status, and no final and no state write follow (a worker's --done never moves a finished
+  // status). A saved status the engine does not know as finished (state changed since): failed.
+  const refusedEnd = (by: string) => {
+    const saved = L.retriedFrom || (prev && prev.status)
+    const status = DONE_BEFORE.includes(saved) ? saved : 'failed'
+    log(`${slug}: lw worktree refused the lane (${by}): a finished lane does not run again; ended as ${status}`)
+    return { slug, status, pr: prev && prev.pr, refused: true, resumed: true, notes: 'lw worktree refused a finished lane', history }
+  }
   // A retried lane may still hold the final messages of its earlier run: drop them first.
   if (retried) await agentAs(ctx, 'coord', retryDrainPrompt(ctx, L), { label: `drain:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
   if (BRIEF && !resuming) {
     const b = await agentAs(ctx, 'brief', briefPrompt(ctx, L), { label: `brief:${slug}`, phase: 'Implement', model: M.brief })
     if (typeof b === 'string' && b.trim() === 'STOP') { ctx.STOPPING = true; return { slug, status: 'stopped', history } }
+    if (typeof b === 'string' && b.trim() === REFUSED) return refusedEnd('brief')
     if (typeof b === 'string' && b.trim()) brief = b.trim().slice(0, 24000)
     else if (b && typeof b === 'object' && b.brief) brief = String(b.brief).slice(0, 24000)
   }
@@ -118,6 +129,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     if (done.impl) {
       seen.impl = runs.impl
       if (done.impl.status === 'stopped') ctx.STOPPING = true
+      if (done.impl.status === REFUSED.toLowerCase()) return settle(refusedEnd('impl'))
       if (['no_change', 'blocked', 'stopped'].includes(done.impl.status)) return settle({ slug, status: done.impl.status, history, impl: done.impl })
       if (checkpointed(done.impl)) {
         history.push(`impl#${runs.impl} checkpoint`)

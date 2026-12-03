@@ -72,12 +72,12 @@ export async function trackMain(ctx: RunContext) {
 // between two lanes: it delivers the final, reports the lane with --done and claims the next.
 // ---------------------------------------------------------------------------
 export async function workerMain(ctx: RunContext) {
-  const { EPOCH, LANES, LANE_BY, M, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx
+  const { EPOCH, LANES, LANE_BY, M, RUN, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx
   // The lane a claim answer may start: one lw claim granted to this worker in this epoch. An answer
   // that also says done or stop never starts one; a lane name without its grant (copied by the
   // claim agent from elsewhere, e.g. its own --done argument) is no grant either.
   const grantedLane = (c: any) => c && !c.done && !c.stop && typeof c.lane === 'string' && LANE_BY[c.lane]
-    && c.grant === claimGrant(c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null
+    && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null
   phase('Coordinate')
   await agentAs(ctx, 'coord', workerStartPrompt(ctx), { label: 'release', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
   const active = new Map()

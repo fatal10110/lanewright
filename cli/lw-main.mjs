@@ -19,8 +19,18 @@ var ID_RE = fullRe("[A-Za-z0-9][A-Za-z0-9._-]{0,95}");
 var SLUG_RE = fullRe("[a-z0-9][a-z0-9-]{0,47}");
 var REPO_RE = fullRe("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+");
 var BRANCH_RE = fullRe("[A-Za-z0-9][A-Za-z0-9._-]{0,31}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,2}");
-function claimGrant(lane2, worker, epoch2) {
-  return `${worker}:${epoch2}:${lane2}`;
+function claimGrant(run, lane2, worker, epoch2) {
+  const text = `lanewright-grant
+${run}
+${worker}
+${epoch2}
+${lane2}`;
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return "g" + h.toString(16).padStart(8, "0");
 }
 var INTEGRATE_MODES = ["squash", "pr-only", "local"];
 var GATE_KINDS = ["ci", "threads", "local", "owner-approval"];
@@ -1390,7 +1400,7 @@ async function recordDone(a, ctx, budget) {
   }
 }
 function claimAnswer(a, s, prev, retried, extra) {
-  return { lane: s, grant: claimGrant(s, String(a.worker), String(a.epoch)), prev, prev_line: pyTruthy(prev) ? statusLine(s, prev) : "", retried, skipped: [], ...extra };
+  return { lane: s, grant: claimGrant(String(a.run), s, String(a.worker), String(a.epoch)), prev, prev_line: pyTruthy(prev) ? statusLine(s, prev) : "", retried, skipped: [], ...extra };
 }
 async function claimOnce(a, ctx, plan, retry, holding, budget) {
   const lanes = planLanes(plan).map(asObj);

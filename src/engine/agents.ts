@@ -30,7 +30,7 @@ export async function agentAs(ctx: RunContext, role: any, prompt: any, opts: any
 export const IMPL_SCHEMA = {
   type: 'object',
   properties: {
-    status: { type: 'string', enum: ['merged', 'no_change', 'blocked', 'unresolved', 'stalled', 'merge_blocked', 'failed', 'stopped', 'idle_exit', 'checkpoint', 'awaiting_owner', 'ready'] },
+    status: { type: 'string', enum: ['merged', 'no_change', 'blocked', 'unresolved', 'stalled', 'merge_blocked', 'failed', 'stopped', 'idle_exit', 'checkpoint', 'awaiting_owner', 'ready', 'refused'] },
     pr_number: { type: 'integer' },
     closes: { type: 'array', items: { type: 'integer' } },
     summary: { type: 'string' },
