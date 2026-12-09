@@ -14,7 +14,9 @@ test("8. Slim agent types: each role runs as its plugin type (lanewright:lw-*); 
   assert.equal(t.watch, 'lanewright:lw-coord')
   const m = await run({ run: 'sim', role: 'merger', plan }, { $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] })
   assert.deepEqual(m.w.types.filter(([l]) => l.startsWith('probe:')).map(([l, ty]) => l + '=' + ty),
-    ['probe:coord=lanewright:lw-coord', 'probe:merge=lanewright:lw-merge', 'probe:deliver=lanewright:lw-deliver'], 'the merger checks its types first')
+    ['probe:coord=lanewright:lw-coord', 'probe:merge=lanewright:lw-merge', 'probe:deliver=lanewright:lw-deliver', 'probe:brief=lanewright:lw-brief',
+      'probe:impl=lanewright:lw-impl', 'probe:review=lanewright:lw-review', 'probe:scout=lanewright:lw-scout', 'probe:runner=lanewright:lw-runner'],
+    'the workflow that probes checks every type the run uses first, not only its own')
   assert.deepEqual(m.w.types.filter(([l]) => !l.startsWith('probe:')).map(([l, ty]) => ty), ['lanewright:lw-coord', 'lanewright:lw-merge', 'lanewright:lw-coord', 'lanewright:lw-coord'])
 
   await assert.rejects(run({ run: 'sim', role: 'helper', plan: { tracks: ['A'], waves: [] } }, {

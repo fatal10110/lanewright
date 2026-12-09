@@ -71,9 +71,10 @@ Check the agent types before the first launch: your agent list must show `lanewr
 `lw-impl`, `lw-review`, `lw-merge`, `lw-deliver`, `lw-brief`, `lw-scout` and `lw-runner` (plugin
 installed), or the same without the `lanewright:` prefix. If they are missing, run
 `lw agents --install` (copies them into `<project>/.claude/agents`) and ask the user to start a new
-session, since agent types load at session start. Each workflow also probes its types before any
-work: a missing one stops the run (`lw stop`) with the install hint instead of running that role
-with every tool; after installing, `lw resume` and relaunch. Helpers the profile names by `agentType` must
+session, since agent types load at session start. The first workflow of a launch also probes every
+type the run uses before any work (`probe`, Step 3): a missing one stops the run (`lw stop`) with
+the install hint instead of running that role with every tool; after installing, `lw resume` and
+relaunch. Helpers the profile names by `agentType` must
 be listed too, and should declare a `tools` list.
 
 ## Step 1: the plan
@@ -149,16 +150,16 @@ machine, name them, and pass the same `workers` list to every Workflow:
 
 ```text
 Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "merger", workers: ["w1", "w2"], plan, profile}})
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w1", workers: ["w1", "w2"], plan, profile}})
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w2", workers: ["w1", "w2"], plan, profile}})
+Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w1", workers: ["w1", "w2"], plan, profile, probe: false}})
+Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w2", workers: ["w1", "w2"], plan, profile, probe: false}})
 ```
 
 Waves and tracks:
 
 ```text
 Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "merger", plan, profile}})
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "track", track: "A", plan, profile}})
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "track", track: "B", plan, profile}})
+Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "track", track: "A", plan, profile, probe: false}})
+Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "track", track: "B", plan, profile, probe: false}})
 ```
 
 `plan` and `profile` are JSON values, not strings. The Workflow tool refuses a `scriptPath`
@@ -168,6 +169,15 @@ the engine first and pass the copy: `cp <plugin>/engine/lanes.js <scratchpad>/la
 `script` is the last resort: it costs about 90 KB of context for every launch (reuse the persisted
 path the result returns). `epoch` names the launch: a new value for every relaunch of the whole run.
 
+Agent types are session-wide, so probe them once per launch: the merger (the first Workflow of
+each example above) runs the probes, which cover every role the run uses (merge, deliver, brief,
+implementation, review and the helper roles too, not only the merger's own), and every other
+Workflow of the launch gets `probe: false`. A relaunch in the same session, once the types have
+been probed, passes `probe: false` to every Workflow. A missing type still stops the whole run
+(`lw stop`, so the Workflows that did not probe wind down too); a Workflow with `probe: false`
+never looks for one, so run the first launch of a session, or any launch after installing agents,
+with the default.
+
 Right after launching, start the watcher (Step 4): the Workflow tool notifies you only when a
 whole workflow ends, so a lane that stops early goes unnoticed without it.
 
@@ -175,7 +185,7 @@ Optional args: `slots` (2), `lanesPerTrack`, `maxRounds` (8), `reviewCiFixes` (t
 `waitSecs` (270, at most 570: seconds per wait the prompts ask for; under 300 keeps the agents' 5-minute prompt cache warm; wins over the profile's), `waitCalls` (12 at 270 s: about 57 minutes of waits, at most 30), `takeCalls` (same default, at most 30), `agentLimit` (1000: the agents one Workflow may run, lowered only by tests of the broker's limit exit), `maxIdleMin` (240: minutes a lane may wait on its mailbox after
 the first push), `maxImplMin` (720: minutes before the first push), `restarts` (2), `maxCheckpoints` (6),
 `checkpointCalls` (60: tool calls after which an implementation agent hands over to a fresh one; both win over the profile's),
-`brief` (true), `retry` (slugs to run again; a merged lane is never rerun: a worker starts a lane only on `lw claim`'s grant for its own worker and epoch, `lw worktree` refuses a finished lane that was not retried, and no state write moves a lane off `merged` (only `lw landed` or a merge records it again). Drop the list when you relaunch to resume, or its unfinished lanes get another try), `models` and `agentTypes` (override the profile's).
+`brief` (true), `probe` (true: probe the agent types before any work; pass false as described above), `retry` (slugs to run again; a merged lane is never rerun: a worker starts a lane only on `lw claim`'s grant for its own worker and epoch, `lw worktree` refuses a finished lane that was not retried, and no state write moves a lane off `merged` (only `lw landed` or a merge records it again). Drop the list when you relaunch to resume, or its unfinished lanes get another try), `models` and `agentTypes` (override the profile's).
 
 ## Step 4: monitor, stop, resume
 
@@ -199,7 +209,11 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   each change in one line (lane, status, PR, what it needs: for example `merge_blocked`, see
   below), then re-arm it, unless `ended` or `stop` is true, the run was stopped, or every
   Workflow you launched for the run has returned (a track-mode run or a run without a plan file
-  never reports `ended`). A `timeout` needs no report: just re-arm.
+  never reports `ended`). A track run records the lanes its engine ended without an agent
+  (`skipped` with a dep that did not merge, `failed` when the lane crashed, `stopped` when the
+  run stopped before the lane started) in the lane state at the end of the wave, through the
+  wave's barrier agent, so `lw status` and `lw watch` show them with their notes from then on.
+  A `timeout` needs no report: just re-arm.
 - Terminal statuses: `merged`, `ready` (pr-only: clean and gated, PR open), `awaiting_owner`
   (clean; waits for the owner, below), `no_change`, `blocked`, `unresolved` (findings after `maxRounds`;
   PR stays open; `retry` resumes it at its last review with a fresh round budget), `stalled` (idle
@@ -246,6 +260,9 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   helper request waits or was taken and never answered; that broker's first take re-serves them. (A `role: "helper"` Workflow still runs a standalone helper broker, for a run launched
   that way.) A crashed worker or track is relaunched alone with the same `epoch`: a
   worker first releases the lanes its dead instance claimed and resumes them.
+- Waves and tracks: a lane whose dep did not merge (an `awaiting_owner` dep included) is
+  `skipped`, recorded in the state; a relaunch with a new epoch checks it again and runs it once
+  its deps have merged, with no `retry`. A `failed` lane runs again only when listed in `retry`.
 - Graph runs: a lane anywhere behind an `awaiting_owner` (or `ready`) dep stays pending, not
   skipped, and the run ends listing it under `waiting_owner`; once the owner's lane has merged,
   relaunch with a new epoch and the workers pick it up. `retry` reruns the listed lanes once per
