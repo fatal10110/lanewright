@@ -218,7 +218,8 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   (clean; waits for the owner, below), `no_change`, `blocked`, `unresolved` (findings after `maxRounds`;
   PR stays open; `retry` resumes it at its last review with a fresh round budget), `stalled` (idle
   `maxIdleMin`, or no first push within `maxImplMin`), `merge_blocked` (the permission system denied the
-  merge: see "Merges the permission system refuses" below), `failed`, `skipped` (a dep did not
+  merge: see "Merges the permission system refuses" below), `failed` (also: the implementation agent
+  exited more than `restarts` times after the first push; the review agent is told and returns), `skipped` (a dep did not
   merge), `stopped`. A status change clears the lane's old `notes` unless the same update sets new
   ones.
 - **Merges the permission system refuses.** The merge agent merges with

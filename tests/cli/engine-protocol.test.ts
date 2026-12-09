@@ -3,10 +3,10 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { AUTHORITATIVE, CHECKPOINTS, FINAL_ONCE, LANE_BRIEF, REFUSED, RESUME, ROUND_LIMIT } from '../../src/shared/protocol.ts'
+import { AUTHORITATIVE, CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, LANE_BRIEF, REFUSED, RESUME, ROUND_LIMIT } from '../../src/shared/protocol.ts'
 import { buildConfig } from '../../src/engine/context.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from '../../src/engine/prompts/lane.ts'
-import { claimPrompt, deliverFinalPrompt, workerFinishPrompt } from '../../src/engine/prompts/coord.ts'
+import { claimPrompt, deliverFinalPrompt, giveUpPrompt, workerFinishPrompt } from '../../src/engine/prompts/coord.ts'
 import { SHAPES } from './golden-prompts.ts'
 
 const SIM = readFileSync(new URL('../../sim/harness.ts', import.meta.url), 'utf8')
@@ -29,6 +29,7 @@ for (const shape of SHAPES) {
     const rev = reviewerPrompt(c, L, reviewerResume(c, L, 'why'), 11)
     assert.ok(rev.includes(ROUND_LIMIT(11) + ' {"reason":"unresolved"}') && rev.includes('\n' + RESUME))
     assert.match(deliverFinalPrompt(c, L, { reason: 'stalled' }), new RegExp(`${reEscape(FINAL_ONCE)} '(.*?)'`))
+    assert.match(giveUpPrompt(c, L), new RegExp(`--lane ${L.slug} ${reEscape(GIVE_UP_ONCE)} '(.*?)'`))
     // A worker's claim and finish agents deliver finals too; the simulation reads them the same way.
     const fin = [{ slug: L.slug, data: { reason: 'stalled' } }]
     assert.match(claimPrompt(c, [], 1, [], fin), new RegExp(`--lane ${L.slug} .*${reEscape(FINAL_ONCE)} '(.*?)'`))
@@ -36,17 +37,17 @@ for (const shape of SHAPES) {
   })
 }
 
-// The fakes match RESUME, CHECKPOINTS, ROUND_LIMIT and FINAL_ONCE; scenarios assert LANE_BRIEF and
+// The fakes match RESUME, CHECKPOINTS, ROUND_LIMIT, FINAL_ONCE and GIVE_UP_ONCE; scenarios assert LANE_BRIEF and
 // AUTHORITATIVE in the prompts. Each must come from protocol.ts and be used, never spelled out.
 test('the simulation imports and uses every marker', () => {
   const imp = SIM.match(/^import \{([^}]*)\} from '\.\.\/src\/shared\/protocol\.ts'$/m)
   assert.ok(imp, 'sim/harness.ts imports its markers from src/shared/protocol.ts')
   const rest = SIM.replace(imp[0], '')
-  for (const name of ['RESUME', 'CHECKPOINTS', 'ROUND_LIMIT', 'FINAL_ONCE']) {
+  for (const name of ['RESUME', 'CHECKPOINTS', 'ROUND_LIMIT', 'FINAL_ONCE', 'GIVE_UP_ONCE']) {
     assert.ok(imp[1].split(',').map((s) => s.trim()).includes(name), `sim/harness.ts does not import ${name}`)
     assert.ok(new RegExp(`\\b${name}\\b`).test(rest), `sim/harness.ts imports ${name} but never matches it`)
   }
-  for (const m of [RESUME.trim(), CHECKPOINTS, ROUND_LIMIT('(\\d+)'), FINAL_ONCE]) {
+  for (const m of [RESUME.trim(), CHECKPOINTS, ROUND_LIMIT('(\\d+)'), FINAL_ONCE, GIVE_UP_ONCE]) {
     assert.ok(!rest.includes(m) && !rest.includes(reEscape(m)), `sim/harness.ts spells out ${JSON.stringify(m)} instead of importing it`)
   }
   const scenarios = readdirSync(new URL('../../sim/scenarios/', import.meta.url)).filter((f) => f.endsWith('.test.ts'))

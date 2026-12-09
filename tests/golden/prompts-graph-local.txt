@@ -158,7 +158,7 @@ Review worktree: /repo-worktrees/review-beta, detached. At the start of every ro
 Cost rules: Review from the diff: `git -C /repo-worktrees/review-beta diff --stat <base>..<head>`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
 
 MAILBOX (each command in its own Bash call, timeout 600000):
-- Wait for the implementation agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box review --wait 270 ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status).
+- Wait for the implementation agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box review --wait 270 ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status). A blocked whose reason says the implementation agent exited too often means no fix will come, and it can arrive in the same output as a ready: review that head, merge it if it is clean, otherwise return blocked instead of sending the implementation agent anything.
 - To the implementation agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane beta --box impl --kind <review|ci|conflict|final> --data '<json object>' [--set key=value ...]
 - Merge requests go to the merge agent (cheap model) through the merger broker:
   node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright ask --run r2 --from beta/review --type merge --question '{"pr":0,"head":"<sha>"}' --wait 270
@@ -221,7 +221,7 @@ Review worktree: /repo-worktrees/review-beta, detached. At the start of every ro
 Cost rules: Review from the diff: `git -C /repo-worktrees/review-beta diff --stat <base>..<head>`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
 
 MAILBOX (each command in its own Bash call, timeout 600000):
-- Wait for the implementation agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box review --wait 270 ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status).
+- Wait for the implementation agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r2 --lane beta --box review --wait 270 ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status). A blocked whose reason says the implementation agent exited too often means no fix will come, and it can arrive in the same output as a ready: review that head, merge it if it is clean, otherwise return blocked instead of sending the implementation agent anything.
 - To the implementation agent: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane beta --box impl --kind <review|ci|conflict|final> --data '<json object>' [--set key=value ...]
 - Merge requests go to the merge agent (cheap model) through the merger broker:
   node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright ask --run r2 --from beta/review --type merge --question '{"pr":0,"head":"<sha>"}' --wait 270
@@ -291,6 +291,9 @@ Return the last output: messages (seq, kind, and data re-encoded as a JSON strin
 ======== deliverFinalPrompt ========
 Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane beta --box impl --kind final --once --data '{"reason":"merged","merge_sha":"it\u0027s-abc123"}' --set status=merged
+======== giveUpPrompt ========
+Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane beta --box review --kind blocked --once --data '{"reason":"implementation agent exited too often"}'
 ======== retryDrainPrompt ========
 Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright drain --run r2 --lane beta --box impl --kinds final --history ; node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright drain --run r2 --lane beta --box review --kinds no_change,blocked ; node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright state --run r2 --lane beta --set status=active

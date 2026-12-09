@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A lane whose implementation agent exited too often after the first push no longer leaves its review
+  agent polling until `maxIdleMin`: a coordinator agent sends the review agent a `blocked` message,
+  the review agent returns it, and the lane ends `failed` with the note "implementation agent exited too
+  often". A PR that is clean still merges first (#79).
 - Optional run metrics: with `"metrics": true` in the profile the CLI appends one JSON line per `lw` call that has
   a `--run`, and one per change of a lane's status, stage, round or pr, to `<state>/<run>/metrics.jsonl`:
   names and ids only. Off by default: no file, same output (#90).
