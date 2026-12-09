@@ -72,6 +72,8 @@ export class Config {
   worktreeSetupWait = 0
   /** Seconds the ci gate waits for the first check to start on a head (0: no grace). */
   ciGraceSecs = DEFAULT_CI_GRACE
+  /** The run event log (metrics.ts) is on. */
+  metrics = false
   helperTypes: string[] = []
   integrate: unknown = 'squash'
   /** The profile's gates as written; null: the default for the run's mode. */
@@ -108,6 +110,7 @@ export class Config {
     c.worktreeSetupWait = typeof w === 'number' && w > 0 ? w : 0 // a bool is not a number here
     const g = p.ciGraceSecs
     c.ciGraceSecs = typeof g === 'number' && g >= 0 ? g : DEFAULT_CI_GRACE
+    c.metrics = p.metrics === true
     const helpers = p.helpers
     c.helperTypes = helpers && typeof helpers === 'object' && !Array.isArray(helpers) ? pySorted(Object.keys(helpers)) : []
     c.integrate = get('integrate', 'squash')
