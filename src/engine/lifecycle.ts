@@ -57,7 +57,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     if (model) opts.model = model
     const effort = role === 'impl' ? lm.implEffort : lm.reviewEffort
     if (effort) opts.effort = effort
-    const prompt = role === 'impl' ? implPrompt(ctx, L, resume, pushed ? null : brief, checkpoints < MAX_CHECKPOINTS) : reviewerPrompt(ctx, L, resume, roundLimit)
+    const prompt = role === 'impl' ? implPrompt(ctx, L, resume, pushed ? null : brief, checkpoints < MAX_CHECKPOINTS) : reviewerPrompt(ctx, L, resume, roundLimit, BRIEF && !!(brief || resuming))
     live[role] = agentAs(ctx, role, prompt, opts).catch(e => { log(`${slug}: ${role} agent failed: ${String(e).slice(0, 200)}`); return null }).then(r => {
       if (r && r.pr_number) pushed = true
       done[role] = r || { status: 'died', summary: `${role} agent died` }
