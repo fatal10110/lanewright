@@ -11,7 +11,9 @@
 // counts a response once, by that id, at the timestamp of its first record. A response's `usage`
 // covers its own tokens only: a call the model made to an advisor is listed in `usage.iterations`
 // (an item whose type is not `message`, with its own model) and is not in the top-level totals, so
-// those items are added under their own model.
+// those items are added under their own model. The top level `usage` of a response that called
+// the advisor is the sum of its `message` iterations (the model's own requests): its context is
+// taken from the last of them.
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NAME_RE, SLUG_RE, fullmatch } from '../shared/names.ts'
@@ -71,6 +73,8 @@ interface Resp {
   cacheWrite: number
   output: number
   thinking: number
+  /** Each `message` iteration's context and cache write, in order: a response that called the advisor has several. */
+  requests: { context: number, cacheWrite: number }[]
   extras: Extra[]
 }
 
@@ -128,9 +132,15 @@ function parseResponse(rec: Obj, ts: number | null): Resp {
   const model = typeof msg.model === 'string' ? msg.model : 'unknown'
   const details = isObj(u.output_tokens_details) ? u.output_tokens_details : {}
   const extras: Extra[] = []
+  const requests: { context: number, cacheWrite: number }[] = []
   if (Array.isArray(u.iterations)) {
     for (const it of u.iterations) {
-      if (!isObj(it) || it.type === 'message') continue
+      if (!isObj(it)) continue
+      if (it.type === 'message') {
+        const w = num(it.cache_creation_input_tokens)
+        requests.push({ context: num(it.input_tokens) + num(it.cache_read_input_tokens) + w, cacheWrite: w })
+        continue
+      }
       extras.push({
         model: typeof it.model === 'string' ? it.model : model,
         input: num(it.input_tokens),
@@ -142,7 +152,7 @@ function parseResponse(rec: Obj, ts: number | null): Resp {
   }
   return {
     ts, model, input: num(u.input_tokens), cacheRead: num(u.cache_read_input_tokens), cacheWrite: num(u.cache_creation_input_tokens),
-    output: num(u.output_tokens), thinking: num(details.thinking_tokens), extras,
+    output: num(u.output_tokens), thinking: num(details.thinking_tokens), requests, extras,
   }
 }
 
@@ -294,13 +304,17 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     const timeline = a.lane !== null ? o.events?.lanes.get(a.lane) : undefined
     let prev: number | null = null
     for (const r of a.responses) {
-      const context = r.input + r.cacheRead + r.cacheWrite
+      // The top level `usage` of a response that called the advisor is the sum of its `message`
+      // iterations, so its context is that of the last request (the response's final context), and
+      // the cache-miss test looks at the first request (the one that follows the wait).
+      const first = r.requests[0] ?? { context: r.input + r.cacheRead + r.cacheWrite, cacheWrite: r.cacheWrite }
+      const context = r.requests.length > 0 ? r.requests[r.requests.length - 1].context : first.context
       const w = weigh(o.weights, r)
       const rate = o.rates.get(r.model)
       const cost = rate ? costOf(rate, r) : 0
       if (priced && !rate) unpriced.add(r.model)
       const waited = prev !== null && r.ts !== null && r.ts - prev > o.gap
-      const miss = waited && r.cacheWrite > context / 2
+      const miss = waited && first.cacheWrite > first.context / 2
       let weighted = w
       let stageKey: string | null = null
       let roundKey: string | null = null
@@ -331,6 +345,7 @@ function report(run: string, agents: Agent[], o: Options): Obj {
         et.output += x.output
         et.weighted += xw
         et.cost += xc
+        et.advisorCalls++
         for (const g of groups) {
           g.advisorCalls++
           g.advisorInput += x.input + x.cacheRead + x.cacheWrite
@@ -397,7 +412,7 @@ function report(run: string, agents: Agent[], o: Options): Obj {
   const modelRows = [...models.entries()].sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([model, t]) => {
     const r = row(t)
     return {
-      model, responses: t.turns, input: r.input, cache_read: r.cache_read, cache_write: r.cache_write, output: r.output,
+      model, responses: t.turns, ...(t.advisorCalls > 0 ? { advisor_calls: t.advisorCalls } : {}), input: r.input, cache_read: r.cache_read, cache_write: r.cache_write, output: r.output,
       weighted: r.weighted, ...(priced ? { cost: r.cost } : {}),
     }
   })

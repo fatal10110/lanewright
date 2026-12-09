@@ -5,11 +5,15 @@
 //   records with the same id and usage (counted once). Responses as in/read/write/out (thinking):
 //     m1  2 / 1000 /  500 / 100 (30)   context 1502   2 + 100 + 625 + 500    = 1227
 //     m2  1 / 1500 /  100 /  50 (0)    context 1601   1 + 150 + 125 + 250    =  526
-//     m3  3 /  100 /  900 /  20 (5)    context 1003   3 + 10 + 1125 + 100    = 1238  (410 s after m2: a wait; cache
-//                                                      write 900 > 501.5: a miss) plus an advisor call on model-b
-//                                                      (1000 in, 200 out: 1000 + 1000 = 2000, not in the top level usage)
+//     m3  3 /  100 /  900 /  20 (5)    context 902    3 + 10 + 1125 + 100    = 1238  (410 s after m2: a wait) plus an
+//                                                      advisor call on model-b (1000 in, 200 out: 1000 + 1000 = 2000, not
+//                                                      in the top level usage). As in a real record, the top level usage
+//                                                      is the sum of two `message` iterations, 1/0/100/10 (context 101) and
+//                                                      2/100/800/10 (context 902): the response's context is the last one
+//                                                      (902, not 1003); the first wrote 100 > 50.5: a miss
 //     m4  1 / 2000 /   10 /  10 (0)    context 2011   1 + 200 + 12.5 + 50   =  263.5 (350 s after m3: a wait, no miss)
 //   agent B (review, lane alpha), model-b: 5 / 2000 / 0 / 40 = 405 and 2 / 3000 / 0 / 10 = 352.
+//   Context per turn (1502 + 1601 + 902 + 2011) / 4 = 1504; max context 2011.
 //   A = 3254.5 + 2000 = 5254.5, B = 757, total 6011.5; impl share 0.8741.
 //   Left out of r1: an agent of run r10 and one of r2, one without a run id (a probe).
 //   Run r2 has one agent: 10 in, 10 out = 60.
@@ -25,15 +29,16 @@ import type { Json } from './ported/helpers.ts'
 const BASE = Date.parse('2026-01-01T00:00:00.000Z')
 const iso = (secs: number) => new Date(BASE + secs * 1000).toISOString()
 
-interface Spec { id: string, at: number, model: string, usage: [number, number, number, number], thinking?: number, advisor?: boolean, twice?: boolean }
+type Usage = [number, number, number, number]
+interface Spec { id: string, at: number, model: string, usage: Usage, thinking?: number, advisor?: [Usage, Usage], twice?: boolean }
 
 function usage(s: Spec): Json {
   const [input, read, write, output] = s.usage
   const u: Json = { input_tokens: input, cache_read_input_tokens: read, cache_creation_input_tokens: write, output_tokens: output, output_tokens_details: { thinking_tokens: s.thinking ?? 0 } }
-  const msg = { type: 'message', model: s.model, input_tokens: input, cache_read_input_tokens: read, cache_creation_input_tokens: write, output_tokens: output }
+  const msg = (v: Usage) => ({ type: 'message', model: s.model, input_tokens: v[0], cache_read_input_tokens: v[1], cache_creation_input_tokens: v[2], output_tokens: v[3] })
   u.iterations = s.advisor
-    ? [msg, { type: 'advisor_message', model: 'model-b', input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, msg]
-    : [msg]
+    ? [msg(s.advisor[0]), { type: 'advisor_message', model: 'model-b', input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, msg(s.advisor[1])]
+    : [msg(s.usage)]
   return u
 }
 
@@ -66,7 +71,7 @@ function fixture(tmp: string): string {
   agent(wf, 'a1', meta('lanewright:lw-impl', 'impl:alpha#1'), 'Run: lw --run r1 recv\nlanes/alpha', [
     { id: 'm1', at: 0, model: 'model-a', usage: [2, 1000, 500, 100], thinking: 30, twice: true },
     { id: 'm2', at: 10, model: 'model-a', usage: [1, 1500, 100, 50] },
-    { id: 'm3', at: 420, model: 'model-a', usage: [3, 100, 900, 20], thinking: 5, advisor: true, twice: true },
+    { id: 'm3', at: 420, model: 'model-a', usage: [3, 100, 900, 20], thinking: 5, advisor: [[1, 0, 100, 10], [2, 100, 800, 10]], twice: true },
     { id: 'm4', at: 770, model: 'model-a', usage: [1, 2000, 10, 10] },
   ])
   agent(wf, 'b1', meta('lanewright:lw-review', 'review:alpha'), 'lw --run r1 --lane alpha', [
@@ -102,7 +107,7 @@ test('the table of a fixture run matches the hand count, each response once', (t
   const impl = role(r, 'impl')
   assert.equal(impl.agents, 1)
   assert.equal(impl.turns, 4)
-  assert.equal(impl.context_per_turn, 1529)
+  assert.equal(impl.context_per_turn, 1504)
   assert.equal(impl.max_context, 2011)
   assert.deepEqual([impl.input, impl.cache_read, impl.cache_write, impl.output], [7, 4600, 1510, 180])
   assert.equal(impl.thinking, 35)
@@ -120,6 +125,7 @@ test('the table of a fixture run matches the hand count, each response once', (t
   assert.deepEqual(r.lanes.map((x: Json) => [x.lane, x.weighted]), [['alpha', 6011.5]])
   // the advisor call is counted under its own model; no prices, no cost, no events
   const b = r.models.find((x: Json) => x.model === 'model-b')
+  assert.equal(b.advisor_calls, 1)
   assert.deepEqual([b.responses, b.input, b.cache_read, b.output, b.weighted], [2, 1007, 5000, 250, 2757])
   assert.equal(JSON.stringify(r).includes('cost'), false)
   assert.equal(r.events, undefined)

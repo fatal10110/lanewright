@@ -3361,9 +3361,15 @@ function parseResponse(rec, ts) {
   const model = typeof msg.model === "string" ? msg.model : "unknown";
   const details = isObj3(u.output_tokens_details) ? u.output_tokens_details : {};
   const extras = [];
+  const requests = [];
   if (Array.isArray(u.iterations)) {
     for (const it of u.iterations) {
-      if (!isObj3(it) || it.type === "message") continue;
+      if (!isObj3(it)) continue;
+      if (it.type === "message") {
+        const w = num(it.cache_creation_input_tokens);
+        requests.push({ context: num(it.input_tokens) + num(it.cache_read_input_tokens) + w, cacheWrite: w });
+        continue;
+      }
       extras.push({
         model: typeof it.model === "string" ? it.model : model,
         input: num(it.input_tokens),
@@ -3381,6 +3387,7 @@ function parseResponse(rec, ts) {
     cacheWrite: num(u.cache_creation_input_tokens),
     output: num(u.output_tokens),
     thinking: num(details.thinking_tokens),
+    requests,
     extras
   };
 }
@@ -3507,13 +3514,14 @@ function report(run, agents, o) {
     const timeline = a.lane !== null ? o.events?.lanes.get(a.lane) : void 0;
     let prev = null;
     for (const r of a.responses) {
-      const context = r.input + r.cacheRead + r.cacheWrite;
+      const first = r.requests[0] ?? { context: r.input + r.cacheRead + r.cacheWrite, cacheWrite: r.cacheWrite };
+      const context = r.requests.length > 0 ? r.requests[r.requests.length - 1].context : first.context;
       const w = weigh(o.weights, r);
       const rate = o.rates.get(r.model);
       const cost = rate ? costOf(rate, r) : 0;
       if (priced && !rate) unpriced.add(r.model);
       const waited = prev !== null && r.ts !== null && r.ts - prev > o.gap;
-      const miss = waited && r.cacheWrite > context / 2;
+      const miss = waited && first.cacheWrite > first.context / 2;
       let weighted = w;
       let stageKey = null;
       let roundKey = null;
@@ -3544,6 +3552,7 @@ function report(run, agents, o) {
         et.output += x.output;
         et.weighted += xw;
         et.cost += xc;
+        et.advisorCalls++;
         for (const g of groups) {
           g.advisorCalls++;
           g.advisorInput += x.input + x.cacheRead + x.cacheWrite;
@@ -3611,6 +3620,7 @@ function report(run, agents, o) {
     return {
       model,
       responses: t.turns,
+      ...t.advisorCalls > 0 ? { advisor_calls: t.advisorCalls } : {},
       input: r.input,
       cache_read: r.cache_read,
       cache_write: r.cache_write,
