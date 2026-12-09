@@ -9,6 +9,7 @@ import type { Args } from './args.ts'
 import { branchPatternError } from './config.ts'
 import { CliError } from './errors.ts'
 import { exists, resolvePath, writeAtomic } from './fsx.ts'
+import { pricingError } from './metrics-report.ts'
 import { out } from './io.ts'
 import type { Ctx } from './io.ts'
 import { pyIn, pyJson, pyRepr, pyStr, pyStrip, pyTruthy } from './pycompat.ts'
@@ -94,6 +95,8 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
     errs.push('ciGraceSecs must be a number of seconds, 0 or more (0: no grace period)')
   }
   if (prof.metrics !== null && prof.metrics !== undefined && typeof prof.metrics !== 'boolean') errs.push('metrics must be true or false')
+  const pe = pricingError(prof.pricing)
+  if (pe !== null) errs.push(pe)
   for (const [k, min] of [['checkpointCalls', 1], ['maxCheckpoints', 0]] as const) {
     const v = prof[k]
     if (v !== null && v !== undefined && !(typeof v === 'number' && Number.isInteger(v) && v >= min)) {
