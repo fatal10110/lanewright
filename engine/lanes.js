@@ -536,6 +536,12 @@ Return the last output: messages (seq, kind, and data re-encoded as a JSON strin
     return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
 ${finalLine(c, { slug: L.slug, data })}`;
   }
+  var GIVE_UP_REASON = "implementation agent exited too often";
+  function giveUpPrompt(c, L) {
+    const send = lw.send(c, { lane: L.slug, box: "review", kind: "blocked", once: true, data: { reason: GIVE_UP_REASON }, set: ["status=failed", `'notes=${GIVE_UP_REASON}'`] });
+    return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+${send}`;
+  }
   function retryDrainPrompt(c, L) {
     return `Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
 ${lw.drain(c, { lane: L.slug, box: "impl", kinds: ["final"], history: true })} ; ${lw.drain(c, { lane: L.slug, box: "review", kinds: ["no_change", "blocked"] })} ; ${lw.state(c, { lane: L.slug, set: ["status=active"] })}`;
@@ -926,7 +932,7 @@ Review worktree: ${RW}, detached. At the start of every round run ${lw.worktree(
 Cost rules: ${reviewer ? `Read the review skill's SKILL.md ONCE (round 1) with the Read tool and keep its checklist in your notes; never re-read or \`cat\` it again, and never chain it to another command. ${SKILL_MCP} ` : ""}Review from the diff: \`git -C ${RW} diff --stat <base>..<head>\`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.${hasBrief ? ` The lane brief is in ${D}/brief.md (a scout's notes, not the content here): Read it once in round 1 for the acceptance and the decisions of the issues; verify its claims about the code yourself.` : ""}
 
 MAILBOX (each command in its own Bash call, timeout 600000):
-- Wait for the implementation agent: ${lw.recv(c, { lane: L.slug, box: "review", wait: c.WAIT_SECS })} ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status).
+- Wait for the implementation agent: ${lw.recv(c, { lane: L.slug, box: "review", wait: c.WAIT_SECS })} ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status). A blocked whose reason says the implementation agent exited too often means no fix will come, and it can arrive in the same output as a ready: review that head, merge it if it is clean, otherwise return blocked instead of sending the implementation agent anything.
 - To the implementation agent: ${lw.send(c, { lane: L.slug, box: "impl", kind: "<review|ci|conflict|final>", data: "'<json object>'" })} [--set key=value ...]
 - ${owner ? `This lane lands only on the owner's explicit approval, so your request never merges: the merge agent runs the lane's other gates on the head and answers ready when they pass (step 4 says what follows). ` : ""}Merge requests go to the merge agent (cheap model) through the merger broker:
   ${lw.ask(c, { from: `${L.slug}/review`, type: "merge", question: `'{"pr":${LOCAL ? 0 : "<n>"},"head":"<sha>"}'`, wait: c.WAIT_SECS })}
@@ -990,6 +996,13 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
   async function deliverFinal(ctx, slug, data) {
     await agentAs(ctx, "coord", deliverFinalPrompt(ctx, { slug }, data), { label: `final:${slug}`, phase: "Coordinate", model: ctx.M.coord });
   }
+  async function notifyGaveUp(ctx, slug) {
+    try {
+      await agentAs(ctx, "coord", giveUpPrompt(ctx, { slug }), { label: `giveup:${slug}`, phase: "Coordinate", model: ctx.M.coord });
+    } catch (e) {
+      ctx.rt.log(`${slug}: could not notify the review agent: ${String(e).slice(0, 200)}`);
+    }
+  }
   async function lifecycle(ctx, L, prev, retried, deferFinal = false) {
     const { BRIEF, M, MAX_CHECKPOINTS, MAX_IMPL_MIN, MAX_ROUNDS, RESTARTS, WAIT_CALLS, WAIT_SECS, rt: { log } } = ctx;
     const slug = L.slug;
@@ -1004,6 +1017,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     const live = { impl: null, review: null };
     const done = { impl: null, review: null };
     const seen = { impl: 0, review: 0 };
+    let gaveUp = false;
     const start = (role, resume) => {
       const n = ++runs[role];
       done[role] = null;
@@ -1101,6 +1115,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
           watching = null;
           if (!(late && (late.messages || []).some((m) => m.kind === "ready"))) return { slug, status: "failed", notes: "implementation agent exited too often", history, impl: done.impl };
           history.push(`impl gave up after the first push: ${done.impl.status}`);
+          gaveUp = true;
           reviewing = pushed = true;
           break;
         }
@@ -1120,6 +1135,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     }
     log(`${slug}: first push ready; review agent starting`);
     start("review", resuming && resuming.stage !== "impl" ? reviewerResume(ctx, L, "A previous review agent for this lane stopped (run restart).") : null);
+    if (gaveUp) await notifyGaveUp(ctx, slug);
     for (let guard = 0; guard < 50; guard++) {
       const exitOf = (role2) => done[role2] && seen[role2] < runs[role2] ? { role: role2, n: runs[role2], r: done[role2] } : null;
       let ev = exitOf("review") || exitOf("impl");
@@ -1134,7 +1150,8 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         if (FINAL.includes(r.status)) {
           history.push(`review: ${r.status} — ${(r.summary || "").slice(0, 300)}`);
           log(`${slug}: ${r.status}${r.pr_number ? " (PR #" + r.pr_number + ")" : ""}${r.merge_sha ? " " + r.merge_sha : ""}`);
-          const res = () => ({ slug, status: r.status, pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r });
+          const gaveUpBlocked = r.status === "blocked" && fails.impl > RESTARTS;
+          const res = () => ({ slug, status: gaveUpBlocked ? "failed" : r.status, ...gaveUpBlocked ? { notes: GIVE_UP_REASON } : {}, pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r });
           if (done.impl) return res();
           if (r.status === "stopped") {
             await live.impl;
@@ -1160,7 +1177,11 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       }
       if (++fails.impl > RESTARTS) {
         history.push(`impl gave up: ${r.status}`);
-        if (!done.review) continue;
+        if (!done.review) {
+          log(`${slug}: implementation agent gave up; telling the review agent`);
+          await notifyGaveUp(ctx, slug);
+          continue;
+        }
         return { slug, status: "failed", notes: "implementation agent exited too often", history, impl: r, review: done.review };
       }
       history.push(`impl#${runs.impl} exited: ${r.status}`);

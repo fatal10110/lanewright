@@ -7,13 +7,14 @@ import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { main } from '../src/engine/main.ts'
 import type { Agent, Runtime } from '../src/engine/runtime.ts'
-import { CHECKPOINTS, FINAL_ONCE, REFUSED, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
+import { CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, REFUSED, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
 import { claimGrant } from '../src/shared/names.ts'
 
 export const tick = (ms = 2) => new Promise<void>(r => setTimeout(r, ms))
 const reEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const ROUND_LIMIT_RE = new RegExp(ROUND_LIMIT('(\\d+)'))
 const FINAL_DATA_RE = new RegExp(`${reEscape(FINAL_ONCE)} '(.*?)'`)
+const GIVE_UP_DATA_RE = new RegExp(`${reEscape(GIVE_UP_ONCE)} '(.*?)'`)
 
 type Msg = { kind: string, data: any }
 type Box = 'impl' | 'review'
@@ -53,6 +54,12 @@ export function world(cap: number, scen: any) {
       sc.implExited = true
       post(slug, 'review', 'ready', { reason: 'initial', pr: 100, head: 'h1' })
       return { status: 'idle_exit', summary: 'exited right after the push' }
+    }
+    // implGivesUp: the first run pushes and exits; every later run exits at once, so the agent gives up after the push.
+    if (sc.implGivesUp) {
+      sc.implRuns = (sc.implRuns || 0) + 1
+      if (sc.implRuns === 1) post(slug, 'review', 'ready', { reason: 'initial', pr: 100, head: 'h1' })
+      return { status: 'idle_exit', summary: 'exited' }
     }
     // The lanes' statuses when this lane's implementation started (who ran before it).
     sc.saw ||= Object.fromEntries(Object.entries(state).map(([k, v]) => [k, v.status]))
@@ -106,6 +113,8 @@ export function world(cap: number, scen: any) {
     for (;;) {
       if (sc.reviewerDiesAfter && r.round === sc.reviewerDiesAfter && r.starts === 1) return null
       const m = await recv(slug, 'review')
+      // blocked: the engine's notice that the implementation agent gave up (no fix will come).
+      if (m.kind === 'blocked') { (scen.$blocked ||= []).push({ slug, ...m.data }); return { status: 'blocked', summary: m.data.reason } }
       if (m.kind !== 'ready') continue
       if (m.data.reason !== 'conflict') {
         r.round++
@@ -181,6 +190,13 @@ export function world(cap: number, scen: any) {
       for (let i = 0; i < 20 && !lane(slug).review.length; i++) await tick()
       const msgs = lane(slug).review.map((m, i) => ({ seq: i + 1, kind: m.kind, data: JSON.stringify(m.data) }))
       return { messages: msgs, timeout: msgs.length === 0 }
+    }
+    if (kind === 'giveup') {
+      assert.ok(prompt.includes(GIVE_UP_ONCE), 'the give-up notice is a blocked send to the review box, sent once')
+      const m = prompt.match(GIVE_UP_DATA_RE)
+      assert.ok(m, 'the give-up notice carries its reason')
+      post(prompt.match(/ --lane (\S+)/)![1], 'review', 'blocked', JSON.parse(m[1]))
+      return 'ok'
     }
     if (kind === 'final') {
       assert.ok(prompt.includes(FINAL_ONCE), 'the engine never sends a second final behind the reviewer')

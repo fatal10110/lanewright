@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- A lane whose implementation agent exited too often after the first push no longer leaves its review
+  agent polling until `maxIdleMin`: a coordinator agent sends the review agent a `blocked` message
+  (and sets the lane `failed` with the note "implementation agent exited too often"), the review agent
+  returns it, and the lane ends `failed`. A PR that is clean still merges first (#79).
+
 ## 0.5.1
 
 - A worker starts a lane only when the claim answer carries the grant `lw claim` printed for that

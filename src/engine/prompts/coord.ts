@@ -22,6 +22,16 @@ export function deliverFinalPrompt(c: RunConfig, L: any, data: any) {
 ${finalLine(c, { slug: L.slug, data })}`
 }
 
+// The review agent's message when the lane's implementation agent has given up after the first push:
+// no fix will come, so it returns blocked instead of waiting for a ready. --once makes it a no-op
+// when the box's newest message is one already; the set marks the lane failed (a merged lane keeps its status).
+export const GIVE_UP_REASON = 'implementation agent exited too often'
+export function giveUpPrompt(c: RunConfig, L: any) {
+  const send = lw.send(c, { lane: L.slug, box: 'review', kind: 'blocked', once: true, data: { reason: GIVE_UP_REASON }, set: ['status=failed', `'notes=${GIVE_UP_REASON}'`] })
+  return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+${send}`
+}
+
 // It also sets the lane active, as lw claim does for a worker's retried lane: lw worktree refuses a
 // lane whose saved status says it finished.
 export function retryDrainPrompt(c: RunConfig, L: any) {

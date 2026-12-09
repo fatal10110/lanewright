@@ -6,7 +6,7 @@ import { buildConfig, type RunConfig } from '../../src/engine/context.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from '../../src/engine/prompts/lane.ts'
 import { deliverPrompt, helperPrompt, mergePrompt, retirePrompt, takePrompt } from '../../src/engine/prompts/broker.ts'
 import {
-  barrierPrompt, claimPrompt, deliverFinalPrompt, retryDrainPrompt, statusPrompt, stopPrompt, watchPrompt, workerFinishPrompt,
+  barrierPrompt, claimPrompt, deliverFinalPrompt, giveUpPrompt, retryDrainPrompt, statusPrompt, stopPrompt, watchPrompt, workerFinishPrompt,
   workerStartPrompt,
 } from '../../src/engine/prompts/coord.ts'
 
@@ -89,6 +89,7 @@ export function prompts(c: RunConfig, L: any): Array<[string, string]> {
     ['watchPrompt(first watch)', watchPrompt(c, L, true)],
     ['watchPrompt(later)', watchPrompt(c, L, false)],
     ['deliverFinalPrompt', deliverFinalPrompt(c, L, { reason: 'merged', merge_sha: "it's-abc123" })],
+    ['giveUpPrompt', giveUpPrompt(c, L)],
     ['retryDrainPrompt', retryDrainPrompt(c, L)],
     ['statusPrompt', statusPrompt(c)],
     ['barrierPrompt(wave 0)', barrierPrompt(c, 0, false)],
