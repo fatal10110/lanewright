@@ -740,6 +740,8 @@ var Config = class _Config {
   worktreeSetupWait = 0;
   /** Seconds the ci gate waits for the first check to start on a head (0: no grace). */
   ciGraceSecs = DEFAULT_CI_GRACE;
+  /** The run event log (metrics.ts) is on. */
+  metrics = false;
   helperTypes = [];
   integrate = "squash";
   /** The profile's gates as written; null: the default for the run's mode. */
@@ -775,6 +777,7 @@ var Config = class _Config {
     c.worktreeSetupWait = typeof w === "number" && w > 0 ? w : 0;
     const g = p.ciGraceSecs;
     c.ciGraceSecs = typeof g === "number" && g >= 0 ? g : DEFAULT_CI_GRACE;
+    c.metrics = p.metrics === true;
     const helpers = p.helpers;
     c.helperTypes = helpers && typeof helpers === "object" && !Array.isArray(helpers) ? pySorted(Object.keys(helpers)) : [];
     c.integrate = get("integrate", "squash");
@@ -841,9 +844,9 @@ function refuseNewWork(ctx, run) {
 }
 
 // src/cli/agents.ts
-import { readFileSync as readFileSync3, mkdirSync as mkdirSync5 } from "node:fs";
+import { readFileSync as readFileSync3, mkdirSync as mkdirSync6 } from "node:fs";
 import { createHash } from "node:crypto";
-import { basename as basename3, dirname as dirname4, join as join7 } from "node:path";
+import { basename as basename3, dirname as dirname4, join as join8 } from "node:path";
 
 // src/cli/io.ts
 import { mkdirSync as mkdirSync2 } from "node:fs";
@@ -880,8 +883,8 @@ function out(ctx, obj) {
 }
 
 // src/cli/mailbox.ts
-import { mkdirSync as mkdirSync4, renameSync as renameSync2 } from "node:fs";
-import { basename as basename2, dirname as dirname3, join as join6 } from "node:path";
+import { mkdirSync as mkdirSync5, renameSync as renameSync2 } from "node:fs";
+import { basename as basename2, dirname as dirname3, join as join7 } from "node:path";
 
 // src/shared/status.ts
 var TERMINAL_STATUSES = /* @__PURE__ */ new Set([
@@ -902,34 +905,9 @@ var DEAD = /* @__PURE__ */ new Set(["blocked", "unresolved", "stalled", "merge_b
 var WAITING = /* @__PURE__ */ new Set(["awaiting_owner", "ready"]);
 var FINISHED = /* @__PURE__ */ new Set([...[...TERMINAL_STATUSES].filter((s) => s !== "stopped"), ...WAITING]);
 
-// src/cli/plan.ts
-import { readFileSync as readFileSync2, statSync } from "node:fs";
+// src/cli/metrics.ts
+import { appendFileSync, mkdirSync as mkdirSync4 } from "node:fs";
 import { join as join5 } from "node:path";
-
-// src/shared/models.ts
-var LANE_MODEL_FIELDS = ["implModel", "implEffort", "reviewModel", "reviewEffort"];
-var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
-var ROLE_EFFORTS = { coord: "low", deliver: "low", merge: "low", brief: "low", scout: "low", runner: "low" };
-var EFFORT_ROLES = Object.keys(ROLE_EFFORTS);
-var ESCALATE_FROM = ["failed", "stalled"];
-function whenMatches(when, lane2) {
-  return Object.entries(when || {}).every(([k, re]) => {
-    const v = lane2[k];
-    return v !== void 0 && [].concat(v).some((x) => new RegExp(String(re)).test(String(x)));
-  });
-}
-function resolveLaneModels(lane2, rules, models, retriedFrom) {
-  const rule = (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane2)) || {};
-  const M = models || {};
-  const pick = (k, dflt) => lane2[k] || rule[k] || dflt || null;
-  const escalated = rule.escalate === true && !lane2.implModel && ESCALATE_FROM.includes(retriedFrom || "");
-  return {
-    implModel: escalated ? null : pick("implModel", M.impl),
-    implEffort: pick("implEffort", null),
-    reviewModel: pick("reviewModel", M.review),
-    reviewEffort: pick("reviewEffort", null)
-  };
-}
 
 // src/cli/wait.ts
 import { setTimeout as sleep2 } from "node:timers/promises";
@@ -1080,6 +1058,128 @@ var LockBudget = class {
     return withLock(file, fn, { waitMs: this.ms() });
   }
 };
+
+// src/cli/metrics.ts
+var METRICS_FILE = "metrics.jsonl";
+var STATE_KEYS = ["status", "stage", "round", "pr"];
+var secs = (n) => Math.round(n * 1e3) / 1e3;
+function token(v, re) {
+  return typeof v === "string" && re.test(v) ? v : void 0;
+}
+function append(ctx, run, fields) {
+  const state = ctx.config.state;
+  if (!ctx.config.metrics || state === null || token(run, NAME_RE) === void 0) return;
+  try {
+    const dir = join5(state, run);
+    mkdirSync4(dir, { recursive: true });
+    appendFileSync(join5(dir, METRICS_FILE), `${JSON.stringify({ ts: secs(nowSecs()), ...fields })}
+`);
+  } catch {
+  }
+}
+function logStateChange(ctx, run, lane2, changes, old) {
+  if (!ctx.config.metrics) return;
+  const ev = {};
+  for (const k of STATE_KEYS) {
+    if (!Object.hasOwn(changes, k)) continue;
+    const v = changes[k];
+    if (v === old[k]) continue;
+    if (typeof v === "number" || token(v, ID_RE) !== void 0) ev[k] = v;
+  }
+  if (Object.keys(ev).length === 0) return;
+  append(ctx, run, { ev: "state", lane: token(lane2, SLUG_RE), ...ev });
+}
+function outcomeOf(printed, code) {
+  if (code !== 0) return "error";
+  if (printed === null || typeof printed !== "object" || Array.isArray(printed)) return "ok";
+  const o = printed;
+  const setup = o.setup;
+  if (Array.isArray(o.messages) && o.messages.length > 0) return "messages";
+  if (o.stop === true) return "stop";
+  if (o.timeout === true) return "timeout";
+  if (o.pending === true || setup !== null && typeof setup === "object" && setup.pending === true) return "pending";
+  return "ok";
+}
+function who(a) {
+  const f = {};
+  let lane2 = token(a.lane, SLUG_RE);
+  let role;
+  if (typeof a.sender === "string") {
+    const [l, r] = a.sender.split("/");
+    lane2 ??= token(l, SLUG_RE);
+    role = token(r, NAME_RE);
+  }
+  role ??= token(a.box, NAME_RE) ?? token(a.broker, NAME_RE);
+  const worker = token(a.worker, NAME_RE);
+  if (worker !== void 0) role ??= "worker";
+  if (lane2 !== void 0) f.lane = lane2;
+  if (role !== void 0) f.role = role;
+  if (worker !== void 0) f.worker = worker;
+  return f;
+}
+function beginCall(ctx, a) {
+  if (!ctx.config.metrics || ctx.stopRun === null) return null;
+  const t0 = performance.now();
+  const real = ctx.io;
+  let last = "";
+  const io = {
+    stdout: (text) => {
+      last = text;
+      real.stdout(text);
+    },
+    stderr: (text) => real.stderr(text)
+  };
+  return {
+    io,
+    end: (code) => {
+      let printed = null;
+      try {
+        printed = JSON.parse(last);
+      } catch {
+      }
+      const f = { cmd: a.cmd, ...who(a) };
+      if (a.peek === true) f.peek = true;
+      const kind = token(a.kind, NAME_RE);
+      if (kind !== void 0) f.kind = kind;
+      const id = token(a.id, ID_RE) ?? token(printed?.id, ID_RE);
+      if (id !== void 0) f.id = id;
+      if (typeof a.wait === "number") f.wait = a.wait;
+      f.took = secs((performance.now() - t0) / 1e3);
+      f.outcome = outcomeOf(printed, code);
+      f.code = code;
+      append(ctx, ctx.stopRun, f);
+    }
+  };
+}
+
+// src/cli/plan.ts
+import { readFileSync as readFileSync2, statSync } from "node:fs";
+import { join as join6 } from "node:path";
+
+// src/shared/models.ts
+var LANE_MODEL_FIELDS = ["implModel", "implEffort", "reviewModel", "reviewEffort"];
+var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+var ROLE_EFFORTS = { coord: "low", deliver: "low", merge: "low", brief: "low", scout: "low", runner: "low" };
+var EFFORT_ROLES = Object.keys(ROLE_EFFORTS);
+var ESCALATE_FROM = ["failed", "stalled"];
+function whenMatches(when, lane2) {
+  return Object.entries(when || {}).every(([k, re]) => {
+    const v = lane2[k];
+    return v !== void 0 && [].concat(v).some((x) => new RegExp(String(re)).test(String(x)));
+  });
+}
+function resolveLaneModels(lane2, rules, models, retriedFrom) {
+  const rule = (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane2)) || {};
+  const M = models || {};
+  const pick = (k, dflt) => lane2[k] || rule[k] || dflt || null;
+  const escalated = rule.escalate === true && !lane2.implModel && ESCALATE_FROM.includes(retriedFrom || "");
+  return {
+    implModel: escalated ? null : pick("implModel", M.impl),
+    implEffort: pick("implEffort", null),
+    reviewModel: pick("reviewModel", M.review),
+    reviewEffort: pick("reviewEffort", null)
+  };
+}
 
 // src/cli/plan.ts
 var isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -1369,19 +1469,19 @@ async function cmdGraph(a, ctx) {
   return 0;
 }
 function runPlan(ctx, run) {
-  return pyTruthy(run) ? asObj(readJson(join5(runDir(ctx, run), "plan.json"), {})) : {};
+  return pyTruthy(run) ? asObj(readJson(join6(runDir(ctx, run), "plan.json"), {})) : {};
 }
 function laneStates(ctx, run) {
-  const lanes = join5(runDir(ctx, run), "lanes");
+  const lanes = join6(runDir(ctx, run), "lanes");
   const res = /* @__PURE__ */ new Map();
   for (const name of listSorted(lanes)) {
     let dir = false;
     try {
-      dir = statSync(join5(lanes, name)).isDirectory();
+      dir = statSync(join6(lanes, name)).isDirectory();
     } catch {
       dir = false;
     }
-    if (dir) res.set(name, asObj(readJson(join5(lanes, name, "state.json"), {})));
+    if (dir) res.set(name, asObj(readJson(join6(lanes, name, "state.json"), {})));
   }
   return res;
 }
@@ -1390,7 +1490,7 @@ async function cmdReleaseWorker(a, ctx) {
   refuseNewWork(ctx, a.run);
   const budget = new LockBudget();
   const freed = [];
-  await budget.with(join5(runDir(ctx, a.run), ".claim.lock"), async () => {
+  await budget.with(join6(runDir(ctx, a.run), ".claim.lock"), async () => {
     for (const [slug, st] of laneStates(ctx, a.run)) {
       const c = asObj(st.claim);
       if (pyEq(c.worker, a.worker) && pyEq(c.epoch, a.epoch) && !pyTruthy(c.done)) {
@@ -1408,7 +1508,7 @@ async function recordDone(a, ctx, budget) {
     const [slug, status] = i < 0 ? [item, ""] : [item.slice(0, i), item.slice(i + 1)];
     check(slug, SLUG_RE, "lane slug");
     if (!RECORDABLE.has(status)) continue;
-    const st = asObj(readJson(join5(laneDir(ctx, a.run, slug), "state.json"), {}));
+    const st = asObj(readJson(join6(laneDir(ctx, a.run, slug), "state.json"), {}));
     const claim = pyTruthy(st.claim) ? { ...asObj(st.claim) } : { worker: a.worker, epoch: a.epoch };
     const changes = { claim: setKeys(claim, { done: true }) };
     if (!FINISHED.has(st.status)) changes.status = status;
@@ -1463,7 +1563,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
       return claimAnswer(a, s, by.get(s), { ...state(s), ...pyTruthy(from) ? { status: from } : {} }, pyTruthy(claim(s).retried), { reclaimed: true });
     }
   }
-  const draining = () => exists(join5(runDir(ctx, a.run), "DRAIN"));
+  const draining = () => exists(join6(runDir(ctx, a.run), "DRAIN"));
   const pending = [];
   const waitingOwner = [];
   const skipped = [];
@@ -1554,7 +1654,7 @@ async function cmdClaim(a, ctx) {
   if (!Object.hasOwn(plan, "lanes")) throw new CliError(`${runDir(ctx, a.run)}/plan.json is not a dependency-graph plan (it needs lanes)`);
   const retry = new Set(String(a.retry ?? "").split(",").filter((x) => x));
   const holding = new Set(String(a.holding ?? "").split(",").filter((x) => x && x !== "-"));
-  const claimLock = join5(runDir(ctx, a.run), ".claim.lock");
+  const claimLock = join6(runDir(ctx, a.run), ".claim.lock");
   await budget.with(claimLock, () => recordDone(a, ctx, budget));
   if (a.record_only) {
     out(ctx, { recorded: true });
@@ -1591,15 +1691,15 @@ function setKeys(target, changes) {
 }
 function boxDir(ctx, run, lane2, box) {
   check(box, NAME_RE, "box name");
-  const d = join6(laneDir(ctx, run, lane2), "box", box);
-  mkdirSync4(d, { recursive: true });
+  const d = join7(laneDir(ctx, run, lane2), "box", box);
+  mkdirSync5(d, { recursive: true });
   return d;
 }
 var MERGED_KEYS = ["status", "merge_sha", "pr"];
 async function updateState(ctx, run, lane2, changes, budget) {
   const ld = laneDir(ctx, run, lane2);
-  const file = join6(ld, "state.json");
-  return budget.with(join6(ld, ".state.lock"), () => {
+  const file = join7(ld, "state.json");
+  return budget.with(join7(ld, ".state.lock"), () => {
     const st = readJson(file, { lane: lane2 });
     if (!isObj2(st)) throw new CliError(`${file}: the lane state must be a JSON object`);
     let kept = null;
@@ -1612,7 +1712,9 @@ async function updateState(ctx, run, lane2, changes, budget) {
       }
     }
     if (Object.hasOwn(changes, "status") && !Object.hasOwn(changes, "notes") && changes.status !== st.status) delete st.notes;
+    const before = { ...st };
     setKeys(st, changes);
+    logStateChange(ctx, run, lane2, changes, before);
     st.updated = nowRounded();
     writeAtomic(file, pyJson(pySortKeys(st), 1));
     return kept ? { ...st, kept_merged: kept } : st;
@@ -1620,7 +1722,7 @@ async function updateState(ctx, run, lane2, changes, budget) {
 }
 var seqName = (seq) => `${String(seq).padStart(6, "0")}.json`;
 function messageFiles(bd) {
-  return listSorted(bd).filter((n) => /^[0-9].*\.json$/s.test(n)).map((n) => join6(bd, n));
+  return listSorted(bd).filter((n) => /^[0-9].*\.json$/s.test(n)).map((n) => join7(bd, n));
 }
 function pendingMessages(bd, after) {
   const res = [];
@@ -1638,7 +1740,7 @@ async function cmdSend(a, ctx) {
   const bd = boxDir(ctx, a.run, a.lane, a.box);
   const data = await parseData(a.data, () => readStdin());
   let seq = 0;
-  const skipped = await budget.with(join6(bd, ".seq.lock"), async () => {
+  const skipped = await budget.with(join7(bd, ".seq.lock"), async () => {
     if (a.once) {
       const last = messageFiles(bd);
       if (last.length && asObj(readJson(last[last.length - 1], {})).kind === a.kind) {
@@ -1648,10 +1750,10 @@ async function cmdSend(a, ctx) {
         return true;
       }
     }
-    seq = Number(readJson(join6(bd, ".seq"), 0)) + 1;
+    seq = Number(readJson(join7(bd, ".seq"), 0)) + 1;
     const msg = { seq, kind: a.kind, data, ts: nowRounded() };
-    writeAtomic(join6(bd, seqName(seq)), pyJson(msg));
-    writeAtomic(join6(bd, ".seq"), String(seq));
+    writeAtomic(join7(bd, seqName(seq)), pyJson(msg));
+    writeAtomic(join7(bd, ".seq"), String(seq));
     return false;
   });
   if (skipped) return;
@@ -1661,7 +1763,7 @@ async function cmdSend(a, ctx) {
 }
 async function cmdRecv(a, ctx) {
   const bd = boxDir(ctx, a.run, a.lane, a.box);
-  const cursorFile = join6(bd, ".cursor");
+  const cursorFile = join7(bd, ".cursor");
   const explicit = a.after !== null && a.after !== void 0;
   const deadline = nowSecs() + waitSecs(a.wait);
   for (; ; ) {
@@ -1686,11 +1788,11 @@ async function cmdRecv(a, ctx) {
 async function cmdDrain(a, ctx) {
   const bd = boxDir(ctx, a.run, a.lane, a.box);
   const kinds = new Set(String(a.kinds ?? "").split(",").filter((k) => k));
-  const after = a.history ? 0 : readJson(join6(bd, ".cursor"), 0);
+  const after = a.history ? 0 : readJson(join7(bd, ".cursor"), 0);
   let n = 0;
   for (const m of pendingMessages(bd, after)) {
     if (!kinds.size || kinds.has(m.kind)) {
-      const p = join6(bd, seqName(m.seq));
+      const p = join7(bd, seqName(m.seq));
       renameSync2(p, p.replace(/\.json$/, ".drained"));
       n++;
     }
@@ -1703,11 +1805,11 @@ async function cmdState(a, ctx) {
     const st = await updateState(ctx, a.run, a.lane, sets, new LockBudget());
     const l = planLanes(runPlan(ctx, a.run)).filter(isObj2).find((x) => x.slug === a.lane);
     out(ctx, { ...boundTouched(l, st), ...keptMerged(st, a.lane) });
-  } else out(ctx, readJson(join6(laneDir(ctx, a.run, a.lane), "state.json"), { lane: a.lane }));
+  } else out(ctx, readJson(join7(laneDir(ctx, a.run, a.lane), "state.json"), { lane: a.lane }));
 }
 function allStates(ctx, run) {
   const res = [];
-  for (const sd of globSorted(join6(runDir(ctx, run), "lanes"), "*/state.json")) {
+  for (const sd of globSorted(join7(runDir(ctx, run), "lanes"), "*/state.json")) {
     const st = readJson(sd, null);
     if (pyTruthy(st)) res.push([basename2(dirname3(sd)), asObj(st)]);
   }
@@ -1750,7 +1852,7 @@ async function cmdStatus(a, ctx) {
 }
 
 // src/cli/agents.ts
-var pluginAgents = (cliPath) => join7(dirname4(dirname4(cliPath)), "agents");
+var pluginAgents = (cliPath) => join8(dirname4(dirname4(cliPath)), "agents");
 function agentFront(text) {
   const m = /^---\n([\s\S]*?)\n---/.exec(text);
   const res = {};
@@ -1775,14 +1877,14 @@ async function cmdAgents(a, ctx) {
     return;
   }
   const given = pyTruthy(a.dir) ? a.dir : null;
-  const root = given !== null ? resolvePath(given, ctx.cwd) : join7(ctx.config.needRepo(), ".claude", "agents");
-  mkdirSync5(root, { recursive: true });
+  const root = given !== null ? resolvePath(given, ctx.cwd) : join8(ctx.config.needRepo(), ".claude", "agents");
+  mkdirSync6(root, { recursive: true });
   const done = { installed: [], updated: [], unchanged: [], kept: [] };
-  const recordFile = join7(root, ".lanewright-agents.json");
+  const recordFile = join8(root, ".lanewright-agents.json");
   const record = { ...asObj(readJson(recordFile, {})) };
   for (const p of shipped) {
     const name = basename3(p);
-    const dst = join7(root, name);
+    const dst = join8(root, name);
     const text = readFileSync3(p, "utf8");
     const had = exists(dst);
     const cur = had ? readFileSync3(dst, "utf8") : null;
@@ -1804,29 +1906,29 @@ async function cmdAgents(a, ctx) {
 }
 
 // src/cli/brokers.ts
-import { mkdirSync as mkdirSync7, readFileSync as readFileSync4, renameSync as renameSync3, rmSync as rmSync2, statSync as statSync2 } from "node:fs";
+import { mkdirSync as mkdirSync8, readFileSync as readFileSync4, renameSync as renameSync3, rmSync as rmSync2, statSync as statSync2 } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
-import { basename as basename4, join as join9 } from "node:path";
+import { basename as basename4, join as join10 } from "node:path";
 
 // src/cli/coord.ts
-import { mkdirSync as mkdirSync6, rmSync, unlinkSync } from "node:fs";
-import { dirname as dirname5, join as join8, sep as sep2 } from "node:path";
+import { mkdirSync as mkdirSync7, rmSync, unlinkSync } from "node:fs";
+import { dirname as dirname5, join as join9, sep as sep2 } from "node:path";
 import { setTimeout as sleep3 } from "node:timers/promises";
 function trackDir(ctx, run, epoch2) {
-  const d = join8(runDir(ctx, run), "tracks", check(epoch2, NAME_RE, "epoch"));
-  mkdirSync6(d, { recursive: true });
+  const d = join9(runDir(ctx, run), "tracks", check(epoch2, NAME_RE, "epoch"));
+  mkdirSync7(d, { recursive: true });
   return d;
 }
 function tracksFinished(ctx, run, epoch2, tracks) {
-  return tracks.every((t) => exists(join8(trackDir(ctx, run, epoch2), `${check(t, NAME_RE, "track")}.finished`)));
+  return tracks.every((t) => exists(join9(trackDir(ctx, run, epoch2), `${check(t, NAME_RE, "track")}.finished`)));
 }
 async function cmdLock(a, ctx) {
   const name = check(a.name, NAME_RE, "lock name");
   const budget = new LockBudget(a.wait);
-  const ld = join8(runDir(ctx, a.run), "locks");
-  mkdirSync6(ld, { recursive: true });
-  const ownerFile = join8(ld, `${name}.json`);
-  const lockFile = join8(ld, `.${name}.lock`);
+  const ld = join9(runDir(ctx, a.run), "locks");
+  mkdirSync7(ld, { recursive: true });
+  const ownerFile = join9(ld, `${name}.json`);
+  const lockFile = join9(ld, `.${name}.lock`);
   let cur = await budget.with(lockFile, () => readJson(ownerFile, null));
   if (a.action === "release") {
     await budget.with(lockFile, () => {
@@ -1866,7 +1968,7 @@ async function cmdBarrier(a, ctx) {
   check(a.track, NAME_RE, "track");
   check(a.wave, NAME_RE, "wave");
   const td = trackDir(ctx, a.run, a.epoch);
-  const done = (t) => join8(td, `${t}.wave-${a.wave}.done`);
+  const done = (t) => join9(td, `${t}.wave-${a.wave}.done`);
   touch(done(a.track));
   const deadline = nowSecs() + waitSecs(a.wait);
   for (; ; ) {
@@ -1886,12 +1988,12 @@ async function cmdBarrier(a, ctx) {
   }
 }
 async function cmdFinishTrack(a, ctx) {
-  touch(join8(trackDir(ctx, a.run, a.epoch), `${check(a.track, NAME_RE, "track")}.finished`));
+  touch(join9(trackDir(ctx, a.run, a.epoch), `${check(a.track, NAME_RE, "track")}.finished`));
   out(ctx, { finished: a.track });
 }
 async function cmdPause(a, ctx) {
   const keepAlive = () => {
-    if (pyTruthy(a.run) && pyTruthy(a.broker)) touch(join8(runDir(ctx, a.run), `broker-${a.broker}.alive`));
+    if (pyTruthy(a.run) && pyTruthy(a.broker)) touch(join9(runDir(ctx, a.run), `broker-${a.broker}.alive`));
   };
   keepAlive();
   await sleep3(waitSecs(a.secs) * 1e3);
@@ -1902,7 +2004,7 @@ async function cmdResume(a, ctx) {
   markAdopted(runDir(ctx, a.run));
   const cleared = [];
   for (const name of ["STOP", "DRAIN"]) {
-    const f = join8(runDir(ctx, a.run), name);
+    const f = join9(runDir(ctx, a.run), name);
     if (exists(f)) {
       rmSync(f, { force: true });
       cleared.push(name);
@@ -1912,11 +2014,11 @@ async function cmdResume(a, ctx) {
 }
 async function cmdStop(a, ctx) {
   if (a.drain) {
-    touch(join8(runDir(ctx, a.run), "DRAIN"));
+    touch(join9(runDir(ctx, a.run), "DRAIN"));
     out(ctx, { drain: true });
     return;
   }
-  touch(join8(runDir(ctx, a.run), "STOP"));
+  touch(join9(runDir(ctx, a.run), "STOP"));
   out(ctx, { stop: true });
 }
 function stopBanner(state, paths, cwd = process.cwd()) {
@@ -1930,7 +2032,7 @@ function stopBanner(state, paths, cwd = process.cwd()) {
       const wt = data !== null && typeof data === "object" && !Array.isArray(data) ? data.worktree : null;
       if (!wt || typeof wt !== "string") continue;
       const lane2 = dirname5(st).split(sep2).pop();
-      for (const cand of [wt, join8(dirname5(wt), reviewWorktreeName(lane2))]) {
+      for (const cand of [wt, join9(dirname5(wt), reviewWorktreeName(lane2))]) {
         const c = resolvePath(cand, cwd);
         if (want.some((w) => w === c || w.startsWith(c + sep2))) {
           const run = runDir2.split(sep2).pop();
@@ -1974,8 +2076,8 @@ function ageSecs(p) {
   }
 }
 function reqDir(ctx, run, sub) {
-  const d = join9(runDir(ctx, run), "requests", sub);
-  mkdirSync7(d, { recursive: true });
+  const d = join10(runDir(ctx, run), "requests", sub);
+  mkdirSync8(d, { recursive: true });
   return d;
 }
 function brokerTypes(ctx, broker) {
@@ -1983,7 +2085,7 @@ function brokerTypes(ctx, broker) {
 }
 var brokerOf = (reqType) => reqType === "merge" ? "merge" : "helper";
 function brokerAlive(ctx, run, broker) {
-  const age = ageSecs(join9(runDir(ctx, run), `broker-${broker}.alive`));
+  const age = ageSecs(join10(runDir(ctx, run), `broker-${broker}.alive`));
   return age !== null && age < BROKER_STALE_SEC;
 }
 function brokerServing(ctx, run, broker) {
@@ -1991,14 +2093,14 @@ function brokerServing(ctx, run, broker) {
 }
 function answerPath(ctx, run, rid) {
   check(rid, ID_RE, "request id");
-  return join9(runDir(ctx, run), "answers", `${rid}.md`);
+  return join10(runDir(ctx, run), "answers", `${rid}.md`);
 }
 function takenRecently(ctx, run, rid) {
-  const age = ageSecs(join9(reqDir(ctx, run, "taken"), `${rid}.json`));
+  const age = ageSecs(join10(reqDir(ctx, run, "taken"), `${rid}.json`));
   return age !== null && age < TAKEN_MAX_SEC;
 }
-async function waitAnswer(ctx, run, rid, secs, broker) {
-  const deadline = nowSecs() + waitSecs(secs);
+async function waitAnswer(ctx, run, rid, secs2, broker) {
+  const deadline = nowSecs() + waitSecs(secs2);
   const p = answerPath(ctx, run, rid);
   for (; ; ) {
     if (exists(p)) return { id: rid, answer: readFileSync4(p, "utf8") };
@@ -2025,7 +2127,7 @@ async function cmdAsk(a, ctx) {
   }
   const rid = `${lane2}-${role}-${randomUUID2().replaceAll("-", "").slice(0, 8)}`;
   const req = { id: rid, type: a.type, from: sender, question, worktree: pyTruthy(a.worktree) ? a.worktree : "", ts: nowRounded() };
-  writeAtomic(join9(reqDir(ctx, a.run, "new"), `${rid}.json`), pyJson(req));
+  writeAtomic(join10(reqDir(ctx, a.run, "new"), `${rid}.json`), pyJson(req));
   if (a.nowait) {
     out(ctx, { id: rid, pending: true });
     return;
@@ -2034,8 +2136,8 @@ async function cmdAsk(a, ctx) {
 }
 async function cmdAnswerWait(a, ctx) {
   const id = check(a.id, ID_RE, "request id");
-  const taken = readJson(join9(reqDir(ctx, a.run, "taken"), `${id}.json`), null);
-  const req = pyTruthy(taken) ? taken : readJson(join9(reqDir(ctx, a.run, "new"), `${id}.json`), {});
+  const taken = readJson(join10(reqDir(ctx, a.run, "taken"), `${id}.json`), null);
+  const req = pyTruthy(taken) ? taken : readJson(join10(reqDir(ctx, a.run, "new"), `${id}.json`), {});
   out(ctx, await waitAnswer(ctx, a.run, id, a.wait, brokerOf(asObj(req).type)));
 }
 async function cmdAnswer(a, ctx) {
@@ -2059,24 +2161,24 @@ function requeueOrphans(ctx, run, types) {
   let n = 0;
   const taken = reqDir(ctx, run, "taken");
   for (const name of listSorted(taken).filter((x) => x.endsWith(".json"))) {
-    const p = join9(taken, name);
+    const p = join10(taken, name);
     const ev = readJson(p, null);
     if (!isObj2(ev) || !pyTruthy(ev) || !types.includes(ev.type) || exists(answerPath(ctx, run, ev.id))) continue;
     const from = typeof ev.from === "string" ? ev.from : "";
     const lane2 = from.split("/")[0];
-    const st = fullmatch(SLUG_RE, lane2) ? asObj(readJson(join9(runDir(ctx, run), "lanes", lane2, "state.json"), {})) : {};
+    const st = fullmatch(SLUG_RE, lane2) ? asObj(readJson(join10(runDir(ctx, run), "lanes", lane2, "state.json"), {})) : {};
     const ts = typeof ev.ts === "number" ? ev.ts : 0;
     if (nowSecs() - ts > TAKEN_MAX_SEC || TERMINAL_STATUSES.has(st.status)) {
       writeAtomic(answerPath(ctx, run, ev.id), droppedAnswer(ev.type));
       continue;
     }
-    if (moveIfThere(p, join9(reqDir(ctx, run, "new"), name))) n++;
+    if (moveIfThere(p, join10(reqDir(ctx, run, "new"), name))) n++;
   }
   return n;
 }
-var deliveryLedger = (ctx, run, broker) => join9(runDir(ctx, run), "requests", `delivered-${broker}.json`);
+var deliveryLedger = (ctx, run, broker) => join10(runDir(ctx, run), "requests", `delivered-${broker}.json`);
 function requeueId(ctx, run, rid) {
-  return moveIfThere(join9(reqDir(ctx, run, "taken"), `${rid}.json`), join9(reqDir(ctx, run, "new"), `${rid}.json`));
+  return moveIfThere(join10(reqDir(ctx, run, "taken"), `${rid}.json`), join10(reqDir(ctx, run, "new"), `${rid}.json`));
 }
 function requeueUnacked(ctx, run, broker, acked) {
   const ledger = deliveryLedger(ctx, run, broker);
@@ -2091,18 +2193,18 @@ function requeueUnacked(ctx, run, broker, acked) {
 }
 var idList = (v) => String(v ?? "").split(",").filter((x) => x && x !== "-");
 function helperBrokerGone(ctx, run) {
-  const age = ageSecs(join9(runDir(ctx, run), "broker-helper.alive"));
+  const age = ageSecs(join10(runDir(ctx, run), "broker-helper.alive"));
   return age === null || age >= HELPER_WATCH_STALE_SEC;
 }
 function helperOrphaned(ctx, run, types) {
   const taken = reqDir(ctx, run, "taken");
   return listSorted(taken).filter((x) => x.endsWith(".json")).some((name) => {
     const rid = name.slice(0, -5);
-    const ev = readJson(join9(taken, name), null);
+    const ev = readJson(join10(taken, name), null);
     return fullmatch(ID_RE, rid) && isObj2(ev) && types.includes(ev.type) && !exists(answerPath(ctx, run, rid)) && takenRecently(ctx, run, rid);
   });
 }
-var retiredPath = (ctx, run, broker) => join9(runDir(ctx, run), `broker-${broker}.retired`);
+var retiredPath = (ctx, run, broker) => join10(runDir(ctx, run), `broker-${broker}.retired`);
 async function cmdRetire(a, ctx) {
   const broker = a.broker;
   writeAtomic(retiredPath(ctx, a.run, broker), pyJson({ reason: a.reason, at: nowRounded() }));
@@ -2125,7 +2227,7 @@ async function cmdTake(a, ctx) {
     if (fullmatch(ID_RE, rid) && !exists(answerPath(ctx, a.run, rid)) && requeueId(ctx, a.run, rid)) requeued++;
   }
   const helperTypes = a.helpers && a.broker === "merge" ? brokerTypes(ctx, "helper") : [];
-  const alive = join9(runDir(ctx, a.run), `broker-${a.broker}.alive`);
+  const alive = join10(runDir(ctx, a.run), `broker-${a.broker}.alive`);
   const deadline = nowSecs() + waitSecs(a.wait);
   for (; ; ) {
     touch(alive);
@@ -2133,14 +2235,14 @@ async function cmdTake(a, ctx) {
     let helperWaits = false;
     const fresh = reqDir(ctx, a.run, "new");
     for (const name of listSorted(fresh).filter((x) => x.endsWith(".json"))) {
-      const p = join9(fresh, name);
+      const p = join10(fresh, name);
       const ev = readJson(p, null);
       if (!isObj2(ev) || !pyTruthy(ev)) continue;
       if (!types.includes(ev.type)) {
         if (helperTypes.includes(ev.type)) helperWaits = true;
         continue;
       }
-      if (!moveIfThere(p, join9(reqDir(ctx, a.run, "taken"), basename4(p)))) continue;
+      if (!moveIfThere(p, join10(reqDir(ctx, a.run, "taken"), basename4(p)))) continue;
       events.push({ id: ev.id, type: ev.type, from: ev.from, worktree: Object.hasOwn(ev, "worktree") ? ev.worktree : "", question: ev.question });
     }
     if (events.length) {
@@ -2166,20 +2268,20 @@ async function cmdTake(a, ctx) {
 }
 async function cmdRequest(a, ctx) {
   const id = check(a.id, ID_RE, "request id");
-  let p = join9(reqDir(ctx, a.run, "taken"), `${id}.json`);
-  if (!exists(p)) p = join9(reqDir(ctx, a.run, "new"), `${id}.json`);
+  let p = join10(reqDir(ctx, a.run, "taken"), `${id}.json`);
+  if (!exists(p)) p = join10(reqDir(ctx, a.run, "new"), `${id}.json`);
   out(ctx, readJson(p, { error: "no such request" }));
 }
 
 // src/cli/gates.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
-import { mkdirSync as mkdirSync9, readFileSync as readFileSync7, rmSync as rmSync5 } from "node:fs";
-import { join as join13 } from "node:path";
+import { mkdirSync as mkdirSync10, readFileSync as readFileSync7, rmSync as rmSync5 } from "node:fs";
+import { join as join14 } from "node:path";
 import { setTimeout as sleep7 } from "node:timers/promises";
 
 // src/cli/gatestop.ts
 import { rmSync as rmSync3 } from "node:fs";
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 
 // src/cli/proc.ts
 import { spawn, spawnSync } from "node:child_process";
@@ -2347,13 +2449,13 @@ async function stopGates(gatesDir) {
   for (const old of globSorted(gatesDir, "*.pid")) await stopGate(old);
 }
 async function stopLaneGates(ctx, run, lane2) {
-  await stopGates(join10(laneDir(ctx, run, lane2), "gates"));
+  await stopGates(join11(laneDir(ctx, run, lane2), "gates"));
 }
 
 // src/cli/git.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { mkdirSync as mkdirSync8, readFileSync as readFileSync6, rmSync as rmSync4 } from "node:fs";
-import { join as join11 } from "node:path";
+import { mkdirSync as mkdirSync9, readFileSync as readFileSync6, rmSync as rmSync4 } from "node:fs";
+import { join as join12 } from "node:path";
 import { setTimeout as sleep5 } from "node:timers/promises";
 var GIT_TIMEOUT_MS = 6e5;
 function git(args, opts = {}) {
@@ -2382,7 +2484,7 @@ function runGates(ctx, run) {
 }
 var isLocal = (ctx, run) => runMode(ctx, run) === "local";
 function laneState(ctx, run, lane2) {
-  return asObj(readJson(join11(laneDir(ctx, run, lane2), "state.json"), {}));
+  return asObj(readJson(join12(laneDir(ctx, run, lane2), "state.json"), {}));
 }
 function branchOf(ctx, run, lane2) {
   const b = laneState(ctx, run, lane2).branch;
@@ -2411,9 +2513,9 @@ function readText(p) {
 }
 async function runSetup(ctx, path, run, slug, kind, start) {
   const d = laneDir(ctx, run, slug);
-  const log = join11(d, `setup-${kind}.log`);
-  const rc = join11(d, `setup-${kind}.rc`);
-  const pidf = join11(d, `setup-${kind}.pid`);
+  const log = join12(d, `setup-${kind}.log`);
+  const rc = join12(d, `setup-${kind}.rc`);
+  const pidf = join12(d, `setup-${kind}.pid`);
   let proc = null;
   const raw = readJson(pidf, null);
   let saved = isObj2(raw) ? raw : { pid: raw };
@@ -2451,11 +2553,11 @@ async function cmdWorktree(a, ctx) {
   const localMode = isLocal(ctx, a.run);
   const baseRef = localMode ? base : `origin/${base}`;
   const wtRoot = worktreesRoot(ctx);
-  mkdirSync8(wtRoot, { recursive: true });
+  mkdirSync9(wtRoot, { recursive: true });
   const branch = pyTruthy(a.branch) ? a.branch : branchOf(ctx, a.run, slug);
   check(branch, BRANCH_RE, "branch");
   const br = branch;
-  const path = join11(wtRoot, a.review ? reviewWorktreeName(slug) : laneWorktreeName(slug));
+  const path = join12(wtRoot, a.review ? reviewWorktreeName(slug) : laneWorktreeName(slug));
   const budget = new LockBudget();
   if (a.remove) {
     const removed = [];
@@ -2469,8 +2571,8 @@ async function cmdWorktree(a, ctx) {
     drop(path, true);
     if (!a.review) {
       await stopLaneGates(ctx, a.run, slug);
-      drop(join11(wtRoot, reviewWorktreeName(slug)), false);
-      drop(join11(wtRoot, gateWorktreeName(slug)), false);
+      drop(join12(wtRoot, reviewWorktreeName(slug)), false);
+      drop(join12(wtRoot, gateWorktreeName(slug)), false);
       git(["-C", go, "branch", "-D", br], { check: false });
     }
     git(["-C", go, "worktree", "prune"], { check: false });
@@ -2502,7 +2604,7 @@ async function cmdWorktree(a, ctx) {
     reviewRef = `origin/${br}`;
   }
   let created = false;
-  const isWorktree = () => exists(join11(path, ".git"));
+  const isWorktree = () => exists(join12(path, ".git"));
   if (a.review) {
     if (!localMode && !remote) throw new CliError(`origin/${br} does not exist yet`);
     if (isWorktree() && pyTruthy(ctx.config.worktreeSetup)) {
@@ -2524,7 +2626,7 @@ async function cmdWorktree(a, ctx) {
       created = true;
     }
   } else if (!isWorktree()) {
-    if (exists(join11(runDir(ctx, a.run), "DRAIN"))) {
+    if (exists(join12(runDir(ctx, a.run), "DRAIN"))) {
       out(ctx, { stop: true, drain: true, error: `run ${String(a.run)} is draining: lane ${slug} must not start` });
       return;
     }
@@ -2693,7 +2795,7 @@ async function cmdLocalMerge(a, ctx) {
 
 // src/cli/github.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { join as join12 } from "node:path";
+import { join as join13 } from "node:path";
 import { setTimeout as sleep6 } from "node:timers/promises";
 var GH_TIMEOUT_MS = 12e4;
 var SHOWN = 300;
@@ -2828,7 +2930,7 @@ function checkSummary(ctx, head) {
   return res;
 }
 function keepBrokerAlive(ctx, a) {
-  if (pyTruthy(a.broker)) touch(join12(runDir(ctx, a.run), `broker-${String(a.broker)}.alive`));
+  if (pyTruthy(a.broker)) touch(join13(runDir(ctx, a.run), `broker-${String(a.broker)}.alive`));
 }
 async function cmdCiWait(a, ctx) {
   const deadline = nowSecs() + waitSecs(a.wait);
@@ -2929,8 +3031,8 @@ function gateSpec(ctx, run, name) {
   throw new CliError(`unknown gate ${pyRepr(name)}; this run's gates: ${gates.map((x) => pyStr(x.name)).join(", ") || "none"}`);
 }
 function ciFirstSeen(ctx, a) {
-  const d = join13(laneDir(ctx, a.run, a.lane), "gates");
-  const p = join13(d, `ci-${String(a.head).slice(0, 12)}.seen`);
+  const d = join14(laneDir(ctx, a.run, a.lane), "gates");
+  const p = join14(d, `ci-${String(a.head).slice(0, 12)}.seen`);
   const s = readJson(p, null);
   if (isObj2(s) && typeof s.first_seen === "number") return s.first_seen;
   const now = nowSecs();
@@ -2966,12 +3068,12 @@ function readLines(p) {
 async function gateLocal(a, ctx, g, start) {
   const lane2 = a.lane;
   const head = a.head;
-  const d = join13(laneDir(ctx, a.run, lane2), "gates");
-  mkdirSync9(d, { recursive: true });
+  const d = join14(laneDir(ctx, a.run, lane2), "gates");
+  mkdirSync10(d, { recursive: true });
   const key = `${check(g.name, NAME_RE, "gate name")}-${head.slice(0, 12)}`;
-  const resF = join13(d, `${key}.json`);
-  const logF = join13(d, `${key}.log`);
-  const pidF = join13(d, `${key}.pid`);
+  const resF = join14(d, `${key}.json`);
+  const logF = join14(d, `${key}.log`);
+  const pidF = join14(d, `${key}.pid`);
   const info = asObj(readJson(pidF, {}));
   const running = pidAlive(info.pid, info.started);
   const res = readJson(resF, null);
@@ -2979,9 +3081,9 @@ async function gateLocal(a, ctx, g, start) {
     const r = asObj(res);
     if (r.rc === 0) return { state: "pass" };
     const tail = readLines(logF).slice(-80);
-    const ci = join13(laneDir(ctx, a.run, lane2), "ci");
-    mkdirSync9(ci, { recursive: true });
-    const f = join13(ci, `gate-${key}.md`);
+    const ci = join14(laneDir(ctx, a.run, lane2), "ci");
+    mkdirSync10(ci, { recursive: true });
+    const f = join14(ci, `gate-${key}.md`);
     const rc = Object.hasOwn(r, "rc") ? pyStr(r.rc) : "None";
     writeAtomic(f, `# Gate ${pyStr(g.name)} failed at ${head}
 
@@ -2997,12 +3099,12 @@ ${tail.join("\n")}
   if (!start) return { state: "pending", queued: g.name };
   await stopGates(d);
   const go = ctx.config.needRepo();
-  const path = join13(worktreesRoot(ctx), gateWorktreeName(lane2));
+  const path = join14(worktreesRoot(ctx), gateWorktreeName(lane2));
   if (!isLocal(ctx, a.run)) {
     const branch = branchOf(ctx, a.run, lane2);
     git(["-C", go, "fetch", "-q", "origin", `${branch}:refs/remotes/origin/${branch}`], { check: false });
   }
-  if (exists(join13(path, ".git"))) {
+  if (exists(join14(path, ".git"))) {
     git(["-C", path, "reset", "-q", "--hard"]);
     git(["-C", path, "clean", "-fdq"]);
     git(["-C", path, "checkout", "-q", "--detach", head]);
@@ -3020,12 +3122,12 @@ function gateScript(setup, run, timeoutMin, resF) {
   const q = shellQuote(resF);
   const result = (rc) => `printf '{"rc": %d}' ${rc} > ${q}.tmp && mv ${q}.tmp ${q}`;
   const cmd = `bash -c ${shellQuote(run)}`;
-  const secs = Number.isFinite(timeoutMin) ? Math.max(timeoutMin > 0 ? 1 : 0, Math.round(timeoutMin * 60)) : 30 * 60;
-  const timed = secs > 0 ? `( trap 'kill $s 2>/dev/null; exit 0' TERM; sleep ${secs} & s=$!; wait $s && { ${result("124")}; kill -TERM 0; } ) & w=$!; ${cmd}; rc=$?; kill $w 2>/dev/null` : `${cmd}; rc=$?`;
+  const secs2 = Number.isFinite(timeoutMin) ? Math.max(timeoutMin > 0 ? 1 : 0, Math.round(timeoutMin * 60)) : 30 * 60;
+  const timed = secs2 > 0 ? `( trap 'kill $s 2>/dev/null; exit 0' TERM; sleep ${secs2} & s=$!; wait $s && { ${result("124")}; kill -TERM 0; } ) & w=$!; ${cmd}; rc=$?; kill $w 2>/dev/null` : `${cmd}; rc=$?`;
   return `if ( ${setup} ); then ${timed}; else rc=$?; fi; ${result("$rc")}`;
 }
 async function gateOwner(a, ctx) {
-  const raw = readJson(join13(laneDir(ctx, a.run, a.lane), "owner-approval.json"), null);
+  const raw = readJson(join14(laneDir(ctx, a.run, a.lane), "owner-approval.json"), null);
   const ap = asObj(raw);
   if (!pyTruthy(raw) || !isObj2(raw) || pyTruthy(a.pr) && pyTruthy(ap.pr) && Number(ap.pr) !== Number(a.pr)) {
     return { state: "awaiting_owner", notes: "no owner approval for this PR" };
@@ -3052,7 +3154,7 @@ async function cmdGate(a, ctx) {
   if (a.rerun) {
     for (const g of specs) {
       if (g.kind === "local") {
-        const key = join13(laneDir(ctx, a.run, a.lane), "gates", `${pyStr(g.name)}-${a.head.slice(0, 12)}`);
+        const key = join14(laneDir(ctx, a.run, a.lane), "gates", `${pyStr(g.name)}-${a.head.slice(0, 12)}`);
         await stopGate(`${key}.pid`);
         rmSync5(`${key}.json`, { force: true });
       }
@@ -3111,16 +3213,16 @@ async function cmdOwnerApprove(a, ctx) {
   const slug = check(a.lane, SLUG_RE, "lane slug");
   if (!FULL_SHA_RE.test(typeof a.head === "string" ? a.head : "")) throw new CliError("--head must be the full 40-character head sha the owner approved");
   if (!pyTruthy(a.pr) && !isLocal(ctx, a.run)) throw new CliError("--pr is required: the PR the owner approved");
-  writeAtomic(join13(laneDir(ctx, a.run, slug), "owner-approval.json"), pyJson({ pr: a.pr, head: a.head, ts: nowRounded() }));
+  writeAtomic(join14(laneDir(ctx, a.run, slug), "owner-approval.json"), pyJson({ pr: a.pr, head: a.head, ts: nowRounded() }));
   const rid = `${slug}-owner-${randomUUID3().replaceAll("-", "").slice(0, 8)}`;
   const req = { id: rid, type: "merge", from: `${slug}/owner`, question: pyJson({ pr: a.pr, head: a.head }), worktree: "", ts: nowRounded() };
-  writeAtomic(join13(reqDir(ctx, a.run, "new"), `${rid}.json`), pyJson(req));
+  writeAtomic(join14(reqDir(ctx, a.run, "new"), `${rid}.json`), pyJson(req));
   await updateState(ctx, a.run, slug, { status: "active", stage: "merge", owner_approved: a.head }, new LockBudget());
   out(ctx, { approved: true, id: rid, merger_alive: brokerAlive(ctx, a.run, "merge") });
 }
 
 // src/cli/landed.ts
-import { join as join14 } from "node:path";
+import { join as join15 } from "node:path";
 function laneIssues(ctx, run, slug) {
   const l = planLanes(runPlan(ctx, run)).map(asObj).find((x) => x.slug === slug);
   const issues = l && Array.isArray(l.issues) ? l.issues : [];
@@ -3147,7 +3249,7 @@ async function cmdLanded(a, ctx) {
   const slug = check(a.lane, SLUG_RE, "lane slug");
   const repo = ghRepo(ctx);
   if (!repo) throw new CliError("lw landed: the profile names no repo");
-  const st = asObj(readJson(join14(laneDir(ctx, a.run, slug), "state.json"), {}));
+  const st = asObj(readJson(join15(laneDir(ctx, a.run, slug), "state.json"), {}));
   const pr = pyTruthy(a.pr) ? Number(a.pr) : Number(st.pr);
   if (!Number.isInteger(pr) || pr <= 0) throw new CliError(`lw landed: lane ${slug} has no PR in its state; pass --pr`);
   let p;
@@ -3181,8 +3283,8 @@ async function cmdLanded(a, ctx) {
 }
 
 // src/cli/profile.ts
-import { mkdirSync as mkdirSync10, readFileSync as readFileSync8 } from "node:fs";
-import { basename as basename5, dirname as dirname6, isAbsolute as isAbsolute2, join as join15 } from "node:path";
+import { mkdirSync as mkdirSync11, readFileSync as readFileSync8 } from "node:fs";
+import { basename as basename5, dirname as dirname6, isAbsolute as isAbsolute2, join as join16 } from "node:path";
 var isObj3 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function readText2(path) {
   try {
@@ -3223,7 +3325,7 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
   if (!fullmatch(REPO_RE, prof.repo)) errs.push("repo must be owner/name of the GitHub repository");
   prof.root = absp(pyTruthy(prof.root) ? prof.root : ".");
   const root = pyStr(prof.root);
-  if (!exists(join15(root, ".git"))) errs.push(`root ${root} is not a git checkout`);
+  if (!exists(join16(root, ".git"))) errs.push(`root ${root} is not a git checkout`);
   prof.worktrees = pyTruthy(absp(prof.worktrees)) ? absp(prof.worktrees) : `${root}-worktrees`;
   prof.state = pyTruthy(absp(prof.state)) ? absp(prof.state) : `${pyStr(prof.worktrees)}/.lanewright`;
   if (pyTruthy(prof.toolsDir)) prof.toolsDir = absp(prof.toolsDir);
@@ -3251,6 +3353,7 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
   if (cg !== null && cg !== void 0 && !(typeof cg === "number" && Number.isFinite(cg) && cg >= 0)) {
     errs.push("ciGraceSecs must be a number of seconds, 0 or more (0: no grace period)");
   }
+  if (prof.metrics !== null && prof.metrics !== void 0 && typeof prof.metrics !== "boolean") errs.push("metrics must be true or false");
   for (const [k, min] of [["checkpointCalls", 1], ["maxCheckpoints", 0]]) {
     const v = prof[k];
     if (v !== null && v !== void 0 && !(typeof v === "number" && Number.isInteger(v) && v >= min)) {
@@ -3355,15 +3458,15 @@ async function cmdProfile(a, ctx) {
   }
   if (a.write) {
     const st = prof.state;
-    mkdirSync10(st, { recursive: true });
-    writeAtomic(join15(st, "profile.json"), pyJson(prof, 1));
+    mkdirSync11(st, { recursive: true });
+    writeAtomic(join16(st, "profile.json"), pyJson(prof, 1));
   }
   out(ctx, a.quiet ? { ok: true, state: prof.state, cli: prof.cli } : prof);
   return 0;
 }
 
 // src/cli/watch.ts
-import { join as join16 } from "node:path";
+import { join as join17 } from "node:path";
 var RUNNING = /* @__PURE__ */ new Set(["active", "claimed"]);
 var str = (v) => v === null || v === void 0 ? "" : pyStr(v);
 function snapshot(st, stateOf) {
@@ -3402,11 +3505,11 @@ function diff(states, cursor) {
   return { changes, next };
 }
 async function cmdWatch(a, ctx) {
-  const cursorFile = join16(runDir(ctx, a.run), "watch.json");
+  const cursorFile = join17(runDir(ctx, a.run), "watch.json");
   const budget = new LockBudget(a.wait);
   const deadline = nowSecs() + waitSecs(a.wait);
   for (; ; ) {
-    const found = await budget.with(join16(runDir(ctx, a.run), "watch.lock"), () => {
+    const found = await budget.with(join17(runDir(ctx, a.run), "watch.lock"), () => {
       const states = allStates(ctx, a.run);
       const cursor = asObj(readJson(cursorFile, {}));
       const { changes, next } = diff(states, cursor);
@@ -3463,6 +3566,12 @@ var HANDLERS = {
   landed: cmdLanded
 };
 var needsState = (a) => !NO_STATE_COMMANDS.has(a.cmd) && !(a.cmd === "agents" && (!a.install || pyTruthy(a.dir)));
+function exitCodeOf(e) {
+  if (e instanceof UsageError) return 2;
+  if (e instanceof CliError) return e.code;
+  if (e instanceof LockError) return e.exitCode;
+  return 1;
+}
 async function main(argv, opts) {
   const { io } = opts;
   try {
@@ -3479,28 +3588,31 @@ async function main(argv, opts) {
     if (!handler) throw new CliError(`lw ${a.cmd}: not available in this version of the Node CLI yet`);
     const stopRun = typeof a.run === "string" && a.run ? a.run : null;
     const ctx = { config, stopRun, io, env: opts.env, cwd: opts.cwd, cliPath: opts.cliPath };
+    const call = beginCall(ctx, a);
+    if (call) ctx.io = call.io;
     if (stopRun) adoptSilently(ctx, stopRun);
-    return await handler(a, ctx) ?? 0;
+    let code;
+    try {
+      code = await handler(a, ctx) ?? 0;
+    } catch (e) {
+      call?.end(exitCodeOf(e));
+      throw e;
+    }
+    call?.end(code);
+    return code;
   } catch (e) {
     if (e instanceof UsageError) {
       io.stderr(`${e.usage}
 ${e.prog}: error: ${e.message}
 `);
-      return 2;
-    }
-    if (e instanceof CliError) {
+    } else if (e instanceof CliError || e instanceof LockError) {
       io.stderr(`${e.message}
 `);
-      return e.code;
-    }
-    if (e instanceof LockError) {
-      io.stderr(`${e.message}
+    } else {
+      io.stderr(`lw: internal error: ${e instanceof Error ? e.stack ?? e.message : String(e)}
 `);
-      return e.exitCode;
     }
-    io.stderr(`lw: internal error: ${e instanceof Error ? e.stack ?? e.message : String(e)}
-`);
-    return 1;
+    return exitCodeOf(e);
   }
 }
 function entryPath() {

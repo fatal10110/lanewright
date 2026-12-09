@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Optional run metrics: with `"metrics": true` in the profile the CLI appends one JSON line per `lw` call that has
+  a `--run`, and one per change of a lane's status, stage, round or pr, to `<state>/<run>/metrics.jsonl`:
+  names and ids only. Off by default: no file, same output (#90).
+
 ## 0.5.1
 
 - A worker starts a lane only when the claim answer carries the grant `lw claim` printed for that
