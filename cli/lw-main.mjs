@@ -457,7 +457,7 @@ var COMMANDS = [
     { name: "--kinds", help: "comma-separated kinds to discard; default all" },
     { name: "--history", type: "flag", help: "also retire messages of these kinds already read" }
   ] },
-  { name: "state", help: "read or update a lane's state", args: [lane, { name: "--set", extend: true, help: "key=value [key=value ...]" }] },
+  { name: "state", help: "read or update a lane's state (--set prints touched as a count, plus outside_touches)", args: [lane, { name: "--set", extend: true, help: "key=value [key=value ...]" }] },
   { name: "status", help: "every lane's state of a run" },
   { name: "watch", help: "wait for the next change of a run (a lane ended, its first PR, a wait on a holder, the run end)", args: [wait()] },
   { name: "ask", help: "ask a helper agent through the helper broker", args: [
@@ -555,7 +555,7 @@ var COMMANDS = [
   ] },
   { name: "validate", run: false, help: "check a plan", args: [{ name: "plan" }] },
   { name: "graph", run: false, help: "a plan's levels, conflicts and mermaid diagram", args: [{ name: "plan" }] },
-  { name: "claim", help: "a worker claims the next ready lane", args: [
+  { name: "claim", help: "a worker claims the next ready lane (prev lists touched as a count, plus outside_touches)", args: [
     { name: "--worker", required: true },
     epoch,
     { name: "--done", help: "lanes this worker finished since its last claim: slug=status,..." },
@@ -1280,6 +1280,11 @@ function withTouched(l, st) {
   const touched = Array.isArray(st.touched) ? st.touched : [];
   return touched.length ? { ...l, touches: [...pyGet(l, "touches", []), ...touched] } : l;
 }
+function boundTouched(l, st) {
+  if (!Array.isArray(st.touched)) return st;
+  const outside = l ? outsideTouches(l, st) : [];
+  return { ...st, touched: st.touched.length, ...outside.length ? { outside_touches: outside } : {} };
+}
 function outsideTouches(l, st) {
   const declared = pyGet(l, "touches", []).map(normPath);
   if (!declared.length) return [];
@@ -1404,8 +1409,8 @@ async function recordDone(a, ctx, budget) {
     await updateState(ctx, a.run, slug, changes, budget);
   }
 }
-function claimAnswer(a, s, prev, retried, extra) {
-  return { lane: s, grant: claimGrant(String(a.run), s, String(a.worker), String(a.epoch)), prev, prev_line: pyTruthy(prev) ? statusLine(s, prev) : "", retried, skipped: [], ...extra };
+function claimAnswer(a, s, l, prev, retried, extra) {
+  return { lane: s, grant: claimGrant(String(a.run), s, String(a.worker), String(a.epoch)), prev: boundTouched(l, prev), prev_line: pyTruthy(prev) ? statusLine(s, prev) : "", retried, skipped: [], ...extra };
 }
 async function claimOnce(a, ctx, plan, retry, holding, budget) {
   const lanes = planLanes(plan).map(asObj);
@@ -1449,7 +1454,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
   for (const s of running) {
     if (pyEq(claim(s).worker, a.worker) && !holding.has(s)) {
       const from = claim(s).retried_from;
-      return claimAnswer(a, s, { ...state(s), ...pyTruthy(from) ? { status: from } : {} }, pyTruthy(claim(s).retried), { reclaimed: true });
+      return claimAnswer(a, s, by.get(s), { ...state(s), ...pyTruthy(from) ? { status: from } : {} }, pyTruthy(claim(s).retried), { reclaimed: true });
     }
   }
   const draining = () => exists(join5(runDir(ctx, a.run), "DRAIN"));
@@ -1515,7 +1520,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
       ...retried || recovered ? { status: "active" } : {},
       ...pyTruthy(state(s).waits_on) ? { waits_on: null } : {}
     }, budget);
-    return claimAnswer(a, s, prev, retried, { skipped });
+    return claimAnswer(a, s, by.get(s), prev, retried, { skipped });
   }
   const memoWaiting = /* @__PURE__ */ new Map();
   const waiting = (s) => {
@@ -1690,7 +1695,8 @@ async function cmdState(a, ctx) {
   const sets = parseSets(a.set);
   if (Object.keys(sets).length) {
     const st = await updateState(ctx, a.run, a.lane, sets, new LockBudget());
-    out(ctx, { ...st, ...keptMerged(st, a.lane) });
+    const l = planLanes(runPlan(ctx, a.run)).filter(isObj2).find((x) => x.slug === a.lane);
+    out(ctx, { ...boundTouched(l, st), ...keptMerged(st, a.lane) });
   } else out(ctx, readJson(join6(laneDir(ctx, a.run, a.lane), "state.json"), { lane: a.lane }));
 }
 function allStates(ctx, run) {
