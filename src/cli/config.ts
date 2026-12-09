@@ -51,6 +51,9 @@ export function branchPatternError(src: unknown): string | null {
   return null
 }
 
+/** Seconds the ci gate waits for a check to start on a head when the profile sets no ciGraceSecs. */
+export const DEFAULT_CI_GRACE = 300
+
 export class Config {
   /** The state dir, resolved; runs live in state/<run>. Null: no --state (a no-state command). */
   state: string | null = null
@@ -67,6 +70,8 @@ export class Config {
   worktreeSetup: unknown = ''
   /** Seconds one worktree call waits for the setup (0: the default). */
   worktreeSetupWait = 0
+  /** Seconds the ci gate waits for the first check to start on a head (0: no grace). */
+  ciGraceSecs = DEFAULT_CI_GRACE
   helperTypes: string[] = []
   integrate: unknown = 'squash'
   /** The profile's gates as written; null: the default for the run's mode. */
@@ -101,6 +106,8 @@ export class Config {
     c.worktreeSetup = pyTruthy(p.worktreeSetup) ? p.worktreeSetup : ''
     const w = p.worktreeSetupWait
     c.worktreeSetupWait = typeof w === 'number' && w > 0 ? w : 0 // a bool is not a number here
+    const g = p.ciGraceSecs
+    c.ciGraceSecs = typeof g === 'number' && g >= 0 ? g : DEFAULT_CI_GRACE
     const helpers = p.helpers
     c.helperTypes = helpers && typeof helpers === 'object' && !Array.isArray(helpers) ? pySorted(Object.keys(helpers)) : []
     c.integrate = get('integrate', 'squash')

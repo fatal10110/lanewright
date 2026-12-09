@@ -89,6 +89,10 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
   if (ws !== null && ws !== undefined && !(typeof ws === 'number' && Number.isInteger(ws) && ws >= 1 && ws <= MAX_WAIT)) {
     errs.push(`waitSecs must be a whole number of seconds from 1 to ${MAX_WAIT} (the CLI's longest wait)`)
   }
+  const cg = prof.ciGraceSecs
+  if (cg !== null && cg !== undefined && !(typeof cg === 'number' && Number.isFinite(cg) && cg >= 0)) {
+    errs.push('ciGraceSecs must be a number of seconds, 0 or more (0: no grace period)')
+  }
   for (const [k, min] of [['checkpointCalls', 1], ['maxCheckpoints', 0]] as const) {
     const v = prof[k]
     if (v !== null && v !== undefined && !(typeof v === 'number' && Number.isInteger(v) && v >= min)) {
