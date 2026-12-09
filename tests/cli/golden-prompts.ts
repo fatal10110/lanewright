@@ -4,7 +4,7 @@
 // `node --import tsx scripts/capture-golden.ts` rewrites them after a deliberate prompt change.
 import { buildConfig, type RunConfig } from '../../src/engine/context.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from '../../src/engine/prompts/lane.ts'
-import { deliverPrompt, helperPrompt, mergePrompt, takePrompt } from '../../src/engine/prompts/broker.ts'
+import { deliverPrompt, helperPrompt, mergePrompt, retirePrompt, takePrompt } from '../../src/engine/prompts/broker.ts'
 import {
   barrierPrompt, claimPrompt, deliverFinalPrompt, retryDrainPrompt, statusPrompt, stopPrompt, watchPrompt, workerFinishPrompt,
   workerStartPrompt,
@@ -111,6 +111,7 @@ export function prompts(c: RunConfig, L: any): Array<[string, string]> {
     ['helperPrompt(describe)', helperPrompt(c, { id: 'q1', type: 'lookup', from: `${L.slug}/impl` })],
     ['helperPrompt(task)', helperPrompt(c, { id: 'q2', type: 'runner', from: `${L.slug}/review` })],
     ['deliverPrompt', deliverPrompt(c, 'q1', 'The answer: src/parser.ts:10.')],
+    ['retirePrompt', retirePrompt(c, 'merge', 'the merge broker reached the agent limit (900 of 1000): relaunch it with the same epoch')],
     ['mergePrompt(merge)', mergePrompt(c, ev, L, 'merge')],
     ['mergePrompt(gate)', mergePrompt(c, ev, L, 'gate')],
     ['mergePrompt(owner)', mergePrompt(c, { ...ev, from: `${L.slug}/owner` }, L, 'owner')],

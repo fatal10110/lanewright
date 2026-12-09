@@ -98,5 +98,5 @@ Return: status, answered (true once the answer command printed "written": true),
 // The marker a broker leaves when it ends on its own at the Workflow's agent limit: lw status lists
 // it until the broker is relaunched (its first take clears it). The reason carries no single quote.
 export function retirePrompt(c: RunConfig, broker: string, reason: string) {
-  return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${lw.retire(c, { broker, reason: `'${reason}'` })}`
+  return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${lw.retire(c, { broker, reason })}`
 }

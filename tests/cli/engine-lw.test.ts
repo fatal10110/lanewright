@@ -47,7 +47,7 @@ const CASES: Case[] = [
   ['stop', lw.stop(C), { cmd: 'stop', run: 'r1', drain: false }],
   ['status', lw.status(C), { cmd: 'status', run: 'r1' }],
   ['state', lw.state(C, { lane: 'alpha' }), { cmd: 'state', lane: 'alpha', set: null }],
-  ['retire', lw.retire(C, { broker: 'merge', reason: "'reached the agent limit'" }), { cmd: 'retire', broker: 'merge', reason: 'reached the agent limit' }],
+  ['retire', lw.retire(C, { broker: 'merge', reason: 'reached the agent limit' }), { cmd: 'retire', broker: 'merge', reason: 'reached the agent limit' }],
   ['state', lw.state(C, { lane: 'alpha', set: ['status=awaiting_owner', '"notes=ci_failed: a b"'] }), { set: ['status=awaiting_owner', 'notes=ci_failed: a b'] }],
   ['send', lw.send(C, { lane: 'alpha', box: 'impl', kind: 'final', once: true, data, set: ['status=merged'] }),
     { cmd: 'send', lane: 'alpha', box: 'impl', kind: 'final', once: true, data: JSON.stringify(data).replace(/'/g, '\\u0027'), set: ['status=merged'] }],

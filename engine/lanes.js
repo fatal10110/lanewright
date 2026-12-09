@@ -409,8 +409,8 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
   var jsonArg = (data) => `'${sq(data)}'`;
   var lw = {
     stop: (c) => line(c, "stop", {}),
-    // reason: quoted by the caller (it has spaces).
-    retire: (c, o) => line(c, "retire", { broker: o.broker, reason: o.reason }),
+    // reason: free text, single-quoted here (sq keeps single quotes out).
+    retire: (c, o) => line(c, "retire", { broker: o.broker, reason: `'${sq(o.reason)}'` }),
     status: (c) => line(c, "status", {}),
     state: (c, o) => line(c, "state", { lane: o.lane, set: o.set }),
     // data: an object (quoted with jsonArg) or a placeholder written as given.
@@ -511,7 +511,7 @@ PR state comes from a compact command (use it instead of polling gh pr view):
 Return: status, answered (true once the answer command printed "written": true), merge_sha, notes.`;
   }
   function retirePrompt(c, broker, reason) {
-    return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${lw.retire(c, { broker, reason: `'${reason}'` })}`;
+    return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${lw.retire(c, { broker, reason })}`;
   }
 
   // src/engine/prompts/coord.ts
