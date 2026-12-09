@@ -93,6 +93,7 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
   if (cg !== null && cg !== undefined && !(typeof cg === 'number' && Number.isFinite(cg) && cg >= 0)) {
     errs.push('ciGraceSecs must be a number of seconds, 0 or more (0: no grace period)')
   }
+  if (prof.metrics !== null && prof.metrics !== undefined && typeof prof.metrics !== 'boolean') errs.push('metrics must be true or false')
   for (const [k, min] of [['checkpointCalls', 1], ['maxCheckpoints', 0]] as const) {
     const v = prof[k]
     if (v !== null && v !== undefined && !(typeof v === 'number' && Number.isInteger(v) && v >= min)) {

@@ -11,6 +11,7 @@ import { FINISHED, SATISFIED } from '../shared/status.ts'
 import type { Args } from './args.ts'
 import { CliError } from './errors.ts'
 import { globSorted, listSorted, readJson, readStdin, writeAtomic } from './fsx.ts'
+import { logStateChange } from './metrics.ts'
 import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { boundTouched, outsideTouches, planLanes, runPlan } from './plan.ts'
@@ -64,7 +65,9 @@ export async function updateState(ctx: Ctx, run: unknown, lane: unknown, changes
     // A status change drops the notes of the old status ("deps did not land: ..." on a lane that
     // runs after all), unless the same update sets new ones.
     if (Object.hasOwn(changes, 'status') && !Object.hasOwn(changes, 'notes') && changes.status !== st.status) delete st.notes
+    const before = { ...st }
     setKeys(st, changes)
+    logStateChange(ctx, run, lane, changes, before)
     st.updated = nowRounded()
     writeAtomic(file, pyJson(pySortKeys(st), 1))
     return kept ? { ...st, kept_merged: kept } : st
