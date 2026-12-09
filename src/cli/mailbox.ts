@@ -13,7 +13,7 @@ import { CliError } from './errors.ts'
 import { globSorted, listSorted, readJson, readStdin, writeAtomic } from './fsx.ts'
 import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
-import { outsideTouches, planLanes, runPlan } from './plan.ts'
+import { boundTouched, outsideTouches, planLanes, runPlan } from './plan.ts'
 import { parseData, parseSets, pyEq, pyGet, pyJson, pySortKeys, pyStr, pyTruthy } from './pycompat.ts'
 import { LockBudget, nowRounded, nowSecs, poll, waitSecs } from './wait.ts'
 
@@ -170,7 +170,9 @@ export async function cmdState(a: Args, ctx: Ctx): Promise<void> {
   const sets = parseSets(a.set as string[] | null)
   if (Object.keys(sets).length) {
     const st = await updateState(ctx, a.run, a.lane, sets, new LockBudget())
-    out(ctx, { ...st, ...keptMerged(st, a.lane) })
+    // The printed state carries `touched` as a count (the list stays in state.json and in a plain lw state).
+    const l = planLanes(runPlan(ctx, a.run)).filter(isObj).find((x) => x.slug === a.lane)
+    out(ctx, { ...boundTouched(l, st), ...keptMerged(st, a.lane) })
   }
   else out(ctx, readJson(join(laneDir(ctx, a.run, a.lane), 'state.json'), { lane: a.lane }))
 }

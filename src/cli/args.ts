@@ -229,7 +229,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: 'drain', help: 'discard unread messages of a lane box', args: [lane, { name: '--box', required: true },
     { name: '--kinds', help: 'comma-separated kinds to discard; default all' },
     { name: '--history', type: 'flag', help: 'also retire messages of these kinds already read' }] },
-  { name: 'state', help: "read or update a lane's state", args: [lane, { name: '--set', extend: true, help: 'key=value [key=value ...]' }] },
+  { name: 'state', help: "read or update a lane's state (--set prints touched as a count, plus outside_touches)", args: [lane, { name: '--set', extend: true, help: 'key=value [key=value ...]' }] },
   { name: 'status', help: "every lane's state of a run" },
   { name: 'watch', help: 'wait for the next change of a run (a lane ended, its first PR, a wait on a holder, the run end)', args: [wait()] },
   { name: 'ask', help: 'ask a helper agent through the helper broker', args: [
@@ -283,7 +283,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--run', help: "with --broker: refresh that broker's alive marker while pausing" }, { name: '--broker', choices: BROKERS }] },
   { name: 'validate', run: false, help: 'check a plan', args: [{ name: 'plan' }] },
   { name: 'graph', run: false, help: "a plan's levels, conflicts and mermaid diagram", args: [{ name: 'plan' }] },
-  { name: 'claim', help: 'a worker claims the next ready lane', args: [{ name: '--worker', required: true }, epoch,
+  { name: 'claim', help: 'a worker claims the next ready lane (prev lists touched as a count, plus outside_touches)', args: [{ name: '--worker', required: true }, epoch,
     { name: '--done', help: 'lanes this worker finished since its last claim: slug=status,...' },
     { name: '--retry', help: 'comma-separated slugs to run again although their state says they ended' },
     { name: '--record-only', type: 'flag', help: 'only record --done; claim nothing' },

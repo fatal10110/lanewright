@@ -457,7 +457,7 @@ var COMMANDS = [
     { name: "--kinds", help: "comma-separated kinds to discard; default all" },
     { name: "--history", type: "flag", help: "also retire messages of these kinds already read" }
   ] },
-  { name: "state", help: "read or update a lane's state", args: [lane, { name: "--set", extend: true, help: "key=value [key=value ...]" }] },
+  { name: "state", help: "read or update a lane's state (--set prints touched as a count, plus outside_touches)", args: [lane, { name: "--set", extend: true, help: "key=value [key=value ...]" }] },
   { name: "status", help: "every lane's state of a run" },
   { name: "watch", help: "wait for the next change of a run (a lane ended, its first PR, a wait on a holder, the run end)", args: [wait()] },
   { name: "ask", help: "ask a helper agent through the helper broker", args: [
@@ -559,7 +559,7 @@ var COMMANDS = [
   ] },
   { name: "validate", run: false, help: "check a plan", args: [{ name: "plan" }] },
   { name: "graph", run: false, help: "a plan's levels, conflicts and mermaid diagram", args: [{ name: "plan" }] },
-  { name: "claim", help: "a worker claims the next ready lane", args: [
+  { name: "claim", help: "a worker claims the next ready lane (prev lists touched as a count, plus outside_touches)", args: [
     { name: "--worker", required: true },
     epoch,
     { name: "--done", help: "lanes this worker finished since its last claim: slug=status,..." },
@@ -721,6 +721,7 @@ function branchPatternError(src) {
   }
   return null;
 }
+var DEFAULT_CI_GRACE = 300;
 var Config = class _Config {
   /** The state dir, resolved; runs live in state/<run>. Null: no --state (a no-state command). */
   state = null;
@@ -737,6 +738,8 @@ var Config = class _Config {
   worktreeSetup = "";
   /** Seconds one worktree call waits for the setup (0: the default). */
   worktreeSetupWait = 0;
+  /** Seconds the ci gate waits for the first check to start on a head (0: no grace). */
+  ciGraceSecs = DEFAULT_CI_GRACE;
   helperTypes = [];
   integrate = "squash";
   /** The profile's gates as written; null: the default for the run's mode. */
@@ -770,6 +773,8 @@ var Config = class _Config {
     c.worktreeSetup = pyTruthy(p.worktreeSetup) ? p.worktreeSetup : "";
     const w = p.worktreeSetupWait;
     c.worktreeSetupWait = typeof w === "number" && w > 0 ? w : 0;
+    const g = p.ciGraceSecs;
+    c.ciGraceSecs = typeof g === "number" && g >= 0 ? g : DEFAULT_CI_GRACE;
     const helpers = p.helpers;
     c.helperTypes = helpers && typeof helpers === "object" && !Array.isArray(helpers) ? pySorted(Object.keys(helpers)) : [];
     c.integrate = get("integrate", "squash");
@@ -1279,6 +1284,11 @@ function withTouched(l, st) {
   const touched = Array.isArray(st.touched) ? st.touched : [];
   return touched.length ? { ...l, touches: [...pyGet(l, "touches", []), ...touched] } : l;
 }
+function boundTouched(l, st) {
+  if (!Array.isArray(st.touched)) return st;
+  const outside = l ? outsideTouches(l, st) : [];
+  return { ...st, touched: st.touched.length, ...outside.length ? { outside_touches: outside } : {} };
+}
 function outsideTouches(l, st) {
   const declared = pyGet(l, "touches", []).map(normPath);
   if (!declared.length) return [];
@@ -1403,8 +1413,8 @@ async function recordDone(a, ctx, budget) {
     await updateState(ctx, a.run, slug, changes, budget);
   }
 }
-function claimAnswer(a, s, prev, retried, extra) {
-  return { lane: s, grant: claimGrant(String(a.run), s, String(a.worker), String(a.epoch)), prev, prev_line: pyTruthy(prev) ? statusLine(s, prev) : "", retried, skipped: [], ...extra };
+function claimAnswer(a, s, l, prev, retried, extra) {
+  return { lane: s, grant: claimGrant(String(a.run), s, String(a.worker), String(a.epoch)), prev: boundTouched(l, prev), prev_line: pyTruthy(prev) ? statusLine(s, prev) : "", retried, skipped: [], ...extra };
 }
 async function claimOnce(a, ctx, plan, retry, holding, budget) {
   const lanes = planLanes(plan).map(asObj);
@@ -1448,7 +1458,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
   for (const s of running) {
     if (pyEq(claim(s).worker, a.worker) && !holding.has(s)) {
       const from = claim(s).retried_from;
-      return claimAnswer(a, s, { ...state(s), ...pyTruthy(from) ? { status: from } : {} }, pyTruthy(claim(s).retried), { reclaimed: true });
+      return claimAnswer(a, s, by.get(s), { ...state(s), ...pyTruthy(from) ? { status: from } : {} }, pyTruthy(claim(s).retried), { reclaimed: true });
     }
   }
   const draining = () => exists(join5(runDir(ctx, a.run), "DRAIN"));
@@ -1514,7 +1524,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
       ...retried || recovered ? { status: "active" } : {},
       ...pyTruthy(state(s).waits_on) ? { waits_on: null } : {}
     }, budget);
-    return claimAnswer(a, s, prev, retried, { skipped });
+    return claimAnswer(a, s, by.get(s), prev, retried, { skipped });
   }
   const memoWaiting = /* @__PURE__ */ new Map();
   const waiting = (s) => {
@@ -1689,7 +1699,8 @@ async function cmdState(a, ctx) {
   const sets = parseSets(a.set);
   if (Object.keys(sets).length) {
     const st = await updateState(ctx, a.run, a.lane, sets, new LockBudget());
-    out(ctx, { ...st, ...keptMerged(st, a.lane) });
+    const l = planLanes(runPlan(ctx, a.run)).filter(isObj2).find((x) => x.slug === a.lane);
+    out(ctx, { ...boundTouched(l, st), ...keptMerged(st, a.lane) });
   } else out(ctx, readJson(join6(laneDir(ctx, a.run, a.lane), "state.json"), { lane: a.lane }));
 }
 function allStates(ctx, run) {
@@ -2794,7 +2805,7 @@ function checkSummary(ctx, head) {
     const prev = latest.get(n);
     if (prev === void 0 || runId(r) > runId(prev)) latest.set(n, r);
   }
-  const res = { pending: [], failed: [], passed: [], missing: [] };
+  const res = { pending: [], failed: [], passed: [], missing: [], none: false };
   for (const n of pySorted(latest.keys())) {
     const r = latest.get(n);
     if (r.status !== "completed") res.pending.push(n);
@@ -2807,6 +2818,7 @@ function checkSummary(ctx, head) {
   }
   if (!latest.size) {
     res.missing = ["(no check runs yet)"];
+    res.none = true;
     return res;
   }
   const names = [...latest.keys()];
@@ -2914,8 +2926,26 @@ function gateSpec(ctx, run, name) {
   if (g) return g;
   throw new CliError(`unknown gate ${pyRepr(name)}; this run's gates: ${gates.map((x) => pyStr(x.name)).join(", ") || "none"}`);
 }
+function ciFirstSeen(ctx, a) {
+  const d = join13(laneDir(ctx, a.run, a.lane), "gates");
+  const p = join13(d, `ci-${String(a.head).slice(0, 12)}.seen`);
+  const s = readJson(p, null);
+  if (isObj2(s) && typeof s.first_seen === "number") return s.first_seen;
+  const now = nowSecs();
+  writeAtomic(p, pyJson({ head: a.head, first_seen: now }));
+  return now;
+}
 async function gateCi(a, ctx) {
-  const { pending, failed, passed, missing } = checkSummary(ctx, a.head);
+  const first = ciFirstSeen(ctx, a);
+  const { pending, failed, passed, missing, none } = checkSummary(ctx, a.head);
+  if (none) {
+    const grace = ctx.config.ciGraceSecs;
+    const left = first + grace - nowSecs();
+    if (left > 0) return { state: "pending", pending, missing, grace_left_secs: Math.ceil(left) };
+    const required = ctx.config.requiredChecks.map(String);
+    if (!required.length) return { state: "pass", passed: 0, notes: `no CI started within ${grace}s of the first check; no checks are required` };
+    return { state: "fail", failed, missing: required, notes: `no CI started: no check run or status on ${String(a.head)} ${grace}s after the gate first saw it; required: ${required.join(", ")}` };
+  }
   if (failed.length && !pending.length) return { state: "fail", failed };
   if (!pending.length && !missing.length) return { state: "pass", passed: passed.length };
   return { state: "pending", pending, missing };
@@ -3214,6 +3244,10 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
   const ws = prof.waitSecs;
   if (ws !== null && ws !== void 0 && !(typeof ws === "number" && Number.isInteger(ws) && ws >= 1 && ws <= MAX_WAIT)) {
     errs.push(`waitSecs must be a whole number of seconds from 1 to ${MAX_WAIT} (the CLI's longest wait)`);
+  }
+  const cg = prof.ciGraceSecs;
+  if (cg !== null && cg !== void 0 && !(typeof cg === "number" && Number.isFinite(cg) && cg >= 0)) {
+    errs.push("ciGraceSecs must be a number of seconds, 0 or more (0: no grace period)");
   }
   for (const [k, min] of [["checkpointCalls", 1], ["maxCheckpoints", 0]]) {
     const v = prof[k];
