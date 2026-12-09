@@ -154,6 +154,21 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
       if (['no_change', 'blocked', 'stopped'].includes(done.impl.status)) return settle({ slug, status: done.impl.status, history, impl: done.impl })
       if (checkpointed(done.impl)) {
         history.push(`impl#${runs.impl} checkpoint`)
+        if (done.impl.pr_number) {
+          // The checkpoint follows the first push: its ready is in the mailbox, the watcher has not
+          // reported it yet. Wait for it and hand the lane to the idle watcher, not a second session-model agent.
+          let late: any = null
+          for (let i = 0; i < 3 && !(late && (late.messages || []).some((m: any) => m.kind === 'ready')); i++) {
+            if (!watching) watching = agentAs(ctx, 'coord', watchPrompt(ctx, L, firstWatch), { label: `watch:${slug}`, phase: 'Coordinate', model: M.coord, schema: WAIT_SCHEMA }).catch(() => null).then(w => ({ w }))
+            late = (await watching).w
+            watching = null
+            if (late && late.stop) { ctx.STOPPING = true; return { slug, status: 'stopped', history, impl: done.impl } }
+          }
+          if (late && (late.messages || []).some((m: any) => m.kind === 'ready')) {
+            reviewing = pushed = implIdle = true
+            break
+          }
+        }
         start('impl', implResume(ctx, L, ckptWhy))
         idleMin = 0
         continue
@@ -201,6 +216,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     } catch (e) { log(`${slug}: could not end the lane through a coordinator: ${String(e).slice(0, 200)}`) }
     return res()
   }
+  if (implIdle) watchImpl()
   for (let guard = 0; guard < 50; guard++) {
     // Handle an exit the loop has not seen yet before waiting on anything: an agent can finish
     // while the other one is still being started, or both in the same tick.

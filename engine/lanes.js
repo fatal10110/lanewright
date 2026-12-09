@@ -1123,6 +1123,22 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         if (["no_change", "blocked", "stopped"].includes(done.impl.status)) return settle({ slug, status: done.impl.status, history, impl: done.impl });
         if (checkpointed(done.impl)) {
           history.push(`impl#${runs.impl} checkpoint`);
+          if (done.impl.pr_number) {
+            let late = null;
+            for (let i = 0; i < 3 && !(late && (late.messages || []).some((m) => m.kind === "ready")); i++) {
+              if (!watching) watching = agentAs(ctx, "coord", watchPrompt(ctx, L, firstWatch), { label: `watch:${slug}`, phase: "Coordinate", model: M.coord, schema: WAIT_SCHEMA }).catch(() => null).then((w2) => ({ w: w2 }));
+              late = (await watching).w;
+              watching = null;
+              if (late && late.stop) {
+                ctx.STOPPING = true;
+                return { slug, status: "stopped", history, impl: done.impl };
+              }
+            }
+            if (late && (late.messages || []).some((m) => m.kind === "ready")) {
+              reviewing = pushed = implIdle = true;
+              break;
+            }
+          }
           start("impl", implResume(ctx, L, ckptWhy));
           idleMin = 0;
           continue;
@@ -1165,6 +1181,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       }
       return res();
     };
+    if (implIdle) watchImpl();
     for (let guard = 0; guard < 50; guard++) {
       const exitOf = (role2) => done[role2] && seen[role2] < runs[role2] ? { role: role2, n: runs[role2], r: done[role2] } : null;
       let ev = exitOf("review") || exitOf("impl");

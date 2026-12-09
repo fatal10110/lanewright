@@ -21,6 +21,14 @@ test("46. After a checkpoint past the first push a cheap watcher holds the imple
   assert.equal(rc.res[0].summary, 'checkpoint while allowed', 'the result carries the last implementation agent\'s summary (its checkpoint)')
   assert.equal(rc.res[0].history.some((h: string) => h.includes('checkpoint')), true)
 
+  // The checkpoint returns before the watcher reports the first ready: still ONE session-model agent, the idle watcher takes over.
+  const fast: any = { ckptWhenAllowed: true, ckptFast: true, reviewRounds: 0, reviewDelay: 10 }
+  const rf = await run(base, { a: fast })
+  assert.equal(rf.res[0].status, 'merged', JSON.stringify(rf.res[0]))
+  assert.equal(count(rf.w, 'impl:a'), 1, 'an early checkpoint return starts no second agent')
+  assert.equal(count(rf.w, 'laneend:a'), 1)
+  assert.ok(count(rf.w, 'implwatch:a') >= 1)
+
   // One review round: the message starts the second agent; it is the only one started for it.
   const sr: any = { ckptWhenAllowed: true, reviewRounds: 1, reviewDelay: 10 }
   const rr = await run({ ...base, maxCheckpoints: 1 }, { a: sr })

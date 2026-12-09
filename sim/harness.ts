@@ -84,7 +84,7 @@ export function world(cap: number, scen: any) {
     if (sc.ckptWhenAllowed && prompt.includes('\n' + CHECKPOINTS)) {
       if (!resume) post(slug, 'review', 'ready', { reason: 'initial', pr: 100, head: 'h1' })
       // The worklog update after the push takes a while: the watcher reports the ready first.
-      if (!resume) await tick(3)
+      if (!resume && !sc.ckptFast) await tick(3)
       return { status: 'checkpoint', ...(resume ? {} : { pr_number: 100 }), summary: 'checkpoint while allowed' }
     }
     // A fresh agent pushes its first head; a resumed one finishes the saved stage and pushes again;
