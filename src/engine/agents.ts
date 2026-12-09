@@ -19,6 +19,8 @@ export const atAgentLimit = (ctx: RunContext) => ctx.AGENTS.n >= Math.floor(ctx.
 // from the run's candidates (ctx.AT) once.
 export async function agentAs(ctx: RunContext, role: any, prompt: any, opts: any) {
   const { AT, rt } = ctx
+  // The role's effort unless the call names one (impl and review have none: the lane's, else the session's).
+  if (!opts.effort && ctx.EF[role]) opts = Object.assign({}, opts, { effort: ctx.EF[role] })
   while ((AT[role] || []).length) {
     const type = AT[role]![0]
     try {

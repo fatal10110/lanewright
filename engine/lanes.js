@@ -66,6 +66,7 @@ var __lw = (() => {
   var atAgentLimit = (ctx) => ctx.AGENTS.n >= Math.floor(ctx.AGENT_LIMIT * 0.9);
   async function agentAs(ctx, role, prompt, opts) {
     const { AT, rt } = ctx;
+    if (!opts.effort && ctx.EF[role]) opts = Object.assign({}, opts, { effort: ctx.EF[role] });
     while ((AT[role] || []).length) {
       const type = AT[role][0];
       try {
@@ -207,6 +208,8 @@ ${lane}`;
   }
 
   // src/shared/models.ts
+  var ROLE_EFFORTS = { coord: "low", deliver: "low", merge: "low", brief: "low", scout: "low", runner: "low" };
+  var EFFORT_ROLES = Object.keys(ROLE_EFFORTS);
   var ESCALATE_FROM = ["failed", "stalled"];
   function whenMatches(when, lane) {
     return Object.entries(when || {}).every(([k, re]) => {
@@ -290,6 +293,9 @@ ${lane}`;
       // on its agent type's own model (agents/lw-<role>.md). impl/review: a lane's implModel/reviewModel,
       // else the first profile `laneModels` rule that matches the lane, overrides them (laneModels below).
       M: Object.assign({ merge: null, coord: null, deliver: null, scout: null, runner: null, brief: null, impl: null, review: null }, P.models || {}, A.models || {}),
+      // Efforts per role: ROLE_EFFORTS, then the profile's `efforts` (lw profile checks it). An effort a
+      // role does not have (impl, review) is the lane's, else the session's.
+      EF: Object.assign({}, ROLE_EFFORTS, P.efforts || {}),
       LANES: A.lanesPerTrack || Math.max(1, Math.floor(SLOTS / 2)),
       MAX_ROUNDS: A.maxRounds || 8,
       REVIEW_CI_FIXES: A.reviewCiFixes !== false,
@@ -573,7 +579,7 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
   async function deliverAnswer(ctx, id, text, phaseName) {
     const { M, RETAKE, rt: { log } } = ctx;
     for (let i = 0; i < 2; i++) {
-      const r = await agentAs(ctx, "deliver", deliverPrompt(ctx, id, text), { label: `deliver:${id}`, phase: phaseName, model: M.deliver, effort: "low", schema: WRITTEN_SCHEMA }).catch((e) => {
+      const r = await agentAs(ctx, "deliver", deliverPrompt(ctx, id, text), { label: `deliver:${id}`, phase: phaseName, model: M.deliver, schema: WRITTEN_SCHEMA }).catch((e) => {
         log(`answer for ${id} failed: ${String(e).slice(0, 200)}`);
         return null;
       });
@@ -583,7 +589,7 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
   }
   async function confirmStop(ctx, broker, phaseName, acked) {
     const { M, rt: { log } } = ctx;
-    const c = await agentAs(ctx, "coord", takePrompt(ctx, broker, false, true, acked, [...ctx.RETAKE]), { label: "take:confirm-stop", phase: phaseName, model: M.coord, effort: "low", schema: TAKE_SCHEMA }).catch((e) => {
+    const c = await agentAs(ctx, "coord", takePrompt(ctx, broker, false, true, acked, [...ctx.RETAKE]), { label: "take:confirm-stop", phase: phaseName, model: M.coord, schema: TAKE_SCHEMA }).catch((e) => {
       log(`${broker} broker: the stop check failed: ${String(e).slice(0, 200)}`);
       return null;
     });
@@ -595,7 +601,7 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
     const { M, rt: { log } } = ctx;
     const reason = `the ${broker} broker reached the agent limit (${ctx.AGENTS.n} of ${ctx.AGENT_LIMIT}): relaunch it with the same epoch`;
     log(`${broker} broker: ${reason}`);
-    await agentAs(ctx, "coord", retirePrompt(ctx, broker, reason), { label: "retire", phase: phaseName, model: M.coord, effort: "low", schema: LINES_SCHEMA }).catch((e) => log(`${broker} broker: the limit marker failed: ${String(e).slice(0, 200)}`));
+    await agentAs(ctx, "coord", retirePrompt(ctx, broker, reason), { label: "retire", phase: phaseName, model: M.coord, schema: LINES_SCHEMA }).catch((e) => log(`${broker} broker: the limit marker failed: ${String(e).slice(0, 200)}`));
   }
   async function serve(ctx, broker, phaseName, onEvents, helpers) {
     const { M, RETAKE, rt: { log } } = ctx;
@@ -608,14 +614,14 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
         return true;
       }
       const retaking = [...RETAKE];
-      let t = await agentAs(ctx, "coord", takePrompt(ctx, broker, !requeued, false, acked, retaking, !!helpers && helpers.want()), { label: "take", phase: phaseName, model: M.coord, effort: "low", schema: TAKE_SCHEMA }).catch((e) => {
+      let t = await agentAs(ctx, "coord", takePrompt(ctx, broker, !requeued, false, acked, retaking, !!helpers && helpers.want()), { label: "take", phase: phaseName, model: M.coord, schema: TAKE_SCHEMA }).catch((e) => {
         log(`${broker} broker: take failed: ${String(e).slice(0, 200)}`);
         return null;
       });
       if (!t) {
         if (++takeFails % 30 === 0) {
           log(`${broker} broker: the take step failed ${takeFails} times in a row; stopping the run (lw resume, then relaunch)`);
-          const s = await agentAs(ctx, "coord", stopPrompt(ctx, true), { label: "stop", phase: phaseName, effort: "low", schema: LINES_SCHEMA }).catch(() => null);
+          const s = await agentAs(ctx, "coord", stopPrompt(ctx, true), { label: "stop", phase: phaseName, schema: LINES_SCHEMA }).catch(() => null);
           if (s && s.stop) return false;
           if (takeFails >= 3e3) {
             log(`${broker} broker: no agent could run for ${takeFails} tries; giving up`);
@@ -686,7 +692,8 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
       const opts = { label: `${ev.type}:${ev.from}`, phase: "Helpers" };
       const model = h.model || (h.agentType ? null : M[h.role || "scout"]);
       if (model) opts.model = model;
-      if (h.effort) opts.effort = h.effort;
+      const effort = h.effort || ctx.EF[h.role || "scout"];
+      if (effort) opts.effort = effort;
       if (h.agentType) {
         return callAgent(ctx, helperPrompt(ctx, ev), Object.assign({}, opts, { agentType: h.agentType })).catch((e) => {
           if (!/agent type .* not found/i.test(String(e))) throw e;
@@ -972,7 +979,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     }
   }
   async function deliverFinal(ctx, slug, data) {
-    await agentAs(ctx, "coord", deliverFinalPrompt(ctx, { slug }, data), { label: `final:${slug}`, phase: "Coordinate", model: ctx.M.coord, effort: "low" });
+    await agentAs(ctx, "coord", deliverFinalPrompt(ctx, { slug }, data), { label: `final:${slug}`, phase: "Coordinate", model: ctx.M.coord });
   }
   async function lifecycle(ctx, L, prev, retried, deferFinal = false) {
     const { BRIEF, M, MAX_CHECKPOINTS, MAX_IMPL_MIN, MAX_ROUNDS, RESTARTS, WAIT_CALLS, WAIT_SECS, rt: { log } } = ctx;
@@ -1024,7 +1031,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       log(`${slug}: lw worktree refused the lane (${by}): a finished lane does not run again; ended as ${status}`);
       return { slug, status, pr: prev && prev.pr, refused: true, resumed: true, notes: "lw worktree refused a finished lane", history };
     };
-    if (retried) await agentAs(ctx, "coord", retryDrainPrompt(ctx, L), { label: `drain:${slug}`, phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
+    if (retried) await agentAs(ctx, "coord", retryDrainPrompt(ctx, L), { label: `drain:${slug}`, phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA });
     if (BRIEF && !resuming) {
       const b = await agentAs(ctx, "brief", briefPrompt(ctx, L), { label: `brief:${slug}`, phase: "Implement", model: M.brief });
       if (typeof b === "string" && b.trim() === "STOP") {
@@ -1048,7 +1055,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       return res;
     };
     while (!reviewing) {
-      if (!watching) watching = agentAs(ctx, "coord", watchPrompt(ctx, L, firstWatch), { label: `watch:${slug}`, phase: "Coordinate", model: M.coord, effort: "low", schema: WAIT_SCHEMA }).catch(() => null).then((w2) => ({ w: w2 }));
+      if (!watching) watching = agentAs(ctx, "coord", watchPrompt(ctx, L, firstWatch), { label: `watch:${slug}`, phase: "Coordinate", model: M.coord, schema: WAIT_SCHEMA }).catch(() => null).then((w2) => ({ w: w2 }));
       const ev = await Promise.race([watching, live.impl.then(() => null)]);
       const w = ev && ev.w;
       if (ev) watching = null;
@@ -1158,7 +1165,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
   async function trackMain(ctx) {
     const { LANES, M, PLAN, RETRY, TRACK, rt: { log, parallel, phase } } = ctx;
     phase("Coordinate");
-    const st0 = await agentAs(ctx, "coord", statusPrompt(ctx), { label: "status", phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
+    const st0 = await agentAs(ctx, "coord", statusPrompt(ctx), { label: "status", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA });
     let STATE = parseLines(st0 && st0.lines);
     const laneSem = sem(LANES);
     const results = [];
@@ -1209,7 +1216,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       log(`track ${TRACK}: wave ${wi + 1} done (${rs.filter((r) => r && r.status === "merged").length}/${mine.length} merged); waiting for the other tracks`);
       let b = null;
       for (let tries = 0; tries < 20; tries++) {
-        b = await agentAs(ctx, "coord", barrierPrompt(ctx, wi, wi === waves.length - 1), { label: `barrier:w${wi + 1}`, phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
+        b = await agentAs(ctx, "coord", barrierPrompt(ctx, wi, wi === waves.length - 1), { label: `barrier:w${wi + 1}`, phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA });
         if (b && (b.passed || b.stop)) break;
       }
       if (!b || b.stop || !b.passed) {
@@ -1237,7 +1244,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     const { EPOCH, LANES, LANE_BY, M, RUN, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx;
     const grantedLane = (c) => c && !c.done && !c.stop && typeof c.lane === "string" && LANE_BY[c.lane] && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null;
     phase("Coordinate");
-    await agentAs(ctx, "coord", workerStartPrompt(ctx), { label: "release", phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
+    await agentAs(ctx, "coord", workerStartPrompt(ctx), { label: "release", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA });
     const active = /* @__PURE__ */ new Map();
     const results = [];
     let done = [];
@@ -1253,7 +1260,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         const sentFinals = finals;
         done = [];
         finals = [];
-        const c = await agentAs(ctx, "coord", claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, [...active.keys()], sentFinals), { label: "claim", phase: "Coordinate", model: M.coord, effort: "low", schema: CLAIM_SCHEMA });
+        const c = await agentAs(ctx, "coord", claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, [...active.keys()], sentFinals), { label: "claim", phase: "Coordinate", model: M.coord, schema: CLAIM_SCHEMA });
         const L = grantedLane(c);
         if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} without its grant for this worker and epoch${c.done || c.stop ? " and says it is done" : ""}: not started`);
         if (!c || !(L || c.stop || c.done || c.wait)) {
@@ -1301,7 +1308,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       for (const f of finals.splice(0)) await deliverFinal(ctx, f.slug, f.data);
       await Promise.race(active.values());
     }
-    const end = await agentAs(ctx, "coord", workerFinishPrompt(ctx, { finals, done, release: gaveUp }), { label: "finish", phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA }).catch((e) => ({ error: e }));
+    const end = await agentAs(ctx, "coord", workerFinishPrompt(ctx, { finals, done, release: gaveUp }), { label: "finish", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA }).catch((e) => ({ error: e }));
     if (!end || end.error) for (const f of finals) await deliverFinal(ctx, f.slug, f.data);
     await Promise.all(exits);
     if (end && end.error) throw end.error;
@@ -1339,7 +1346,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     }
     if (!missing.length) return;
     if (!missing.includes("coord")) {
-      await agentAs(ctx, "coord", stopPrompt(ctx, false), { label: "stop", phase: "Coordinate", effort: "low", schema: LINES_SCHEMA }).catch(() => null);
+      await agentAs(ctx, "coord", stopPrompt(ctx, false), { label: "stop", phase: "Coordinate", schema: LINES_SCHEMA }).catch(() => null);
     }
     throw new Error(MISSING + missing.map((r) => MISSING_TYPES(ctx, r)).join(" "));
   }

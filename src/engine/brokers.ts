@@ -16,7 +16,7 @@ export async function deliverAnswer(ctx: RunContext, id: any, text: any, phaseNa
   for (let i = 0; i < 2; i++) {
     // Written only when the agent says its mv succeeded: an agent that died, hit its turn cap or
     // failed the move did not write the answer.
-    const r = await agentAs(ctx, 'deliver', deliverPrompt(ctx, id, text), { label: `deliver:${id}`, phase: phaseName, model: M.deliver, effort: 'low', schema: WRITTEN_SCHEMA })
+    const r = await agentAs(ctx, 'deliver', deliverPrompt(ctx, id, text), { label: `deliver:${id}`, phase: phaseName, model: M.deliver, schema: WRITTEN_SCHEMA })
       .catch(e => { log(`answer for ${id} failed: ${String(e).slice(0, 200)}`); return null })
     if (r && r.written) return
   }
@@ -25,7 +25,7 @@ export async function deliverAnswer(ctx: RunContext, id: any, text: any, phaseNa
 
 export async function confirmStop(ctx: RunContext, broker: any, phaseName: any, acked: any) {
   const { M, rt: { log } } = ctx
-  const c = await agentAs(ctx, 'coord', takePrompt(ctx, broker, false, true, acked, [...ctx.RETAKE]), { label: 'take:confirm-stop', phase: phaseName, model: M.coord, effort: 'low', schema: TAKE_SCHEMA })
+  const c = await agentAs(ctx, 'coord', takePrompt(ctx, broker, false, true, acked, [...ctx.RETAKE]), { label: 'take:confirm-stop', phase: phaseName, model: M.coord, schema: TAKE_SCHEMA })
     .catch(e => { log(`${broker} broker: the stop check failed: ${String(e).slice(0, 200)}`); return null })
   if (c && c.stop) return null
   log(`${broker} broker: a poller reported stop but the check did not confirm it; serving on`)
@@ -38,7 +38,7 @@ async function retire(ctx: RunContext, broker: string, phaseName: string) {
   const { M, rt: { log } } = ctx
   const reason = `the ${broker} broker reached the agent limit (${ctx.AGENTS.n} of ${ctx.AGENT_LIMIT}): relaunch it with the same epoch`
   log(`${broker} broker: ${reason}`)
-  await agentAs(ctx, 'coord', retirePrompt(ctx, broker, reason), { label: 'retire', phase: phaseName, model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  await agentAs(ctx, 'coord', retirePrompt(ctx, broker, reason), { label: 'retire', phase: phaseName, model: M.coord, schema: LINES_SCHEMA })
     .catch(e => log(`${broker} broker: the limit marker failed: ${String(e).slice(0, 200)}`))
 }
 
@@ -54,7 +54,7 @@ export async function serve(ctx: RunContext, broker: any, phaseName: any, onEven
   for (;;) {
     if (atAgentLimit(ctx)) { log(`${broker} broker: ${ctx.AGENTS.n} of ${ctx.AGENT_LIMIT} agents used; taking no new request`); return true }
     const retaking = [...RETAKE]
-    let t: any = await agentAs(ctx, 'coord', takePrompt(ctx, broker, !requeued, false, acked, retaking, !!helpers && helpers.want()), { label: 'take', phase: phaseName, model: M.coord, effort: 'low', schema: TAKE_SCHEMA })
+    let t: any = await agentAs(ctx, 'coord', takePrompt(ctx, broker, !requeued, false, acked, retaking, !!helpers && helpers.want()), { label: 'take', phase: phaseName, model: M.coord, schema: TAKE_SCHEMA })
       .catch(e => { log(`${broker} broker: take failed: ${String(e).slice(0, 200)}`); return null })
     if (!t) {
       // An outage: the queue keeps every request while no take runs, so try again. After many
@@ -63,7 +63,7 @@ export async function serve(ctx: RunContext, broker: any, phaseName: any, onEven
       // failing it serves on, so lanes never wait on a broker that left without a STOP marker.
       if (++takeFails % 30 === 0) {
         log(`${broker} broker: the take step failed ${takeFails} times in a row; stopping the run (lw resume, then relaunch)`)
-        const s = await agentAs(ctx, 'coord', stopPrompt(ctx, true), { label: 'stop', phase: phaseName, effort: 'low', schema: LINES_SCHEMA }).catch(() => null)
+        const s = await agentAs(ctx, 'coord', stopPrompt(ctx, true), { label: 'stop', phase: phaseName, schema: LINES_SCHEMA }).catch(() => null)
         if (s && s.stop) return false
         // Every agent has been failing for a very long time: nothing in this run can work any more.
         if (takeFails >= 3000) { log(`${broker} broker: no agent could run for ${takeFails} tries; giving up`); return false }
@@ -140,7 +140,9 @@ export async function helperMain(ctx: RunContext, own = true) {
     const opts: any = { label: `${ev.type}:${ev.from}`, phase: 'Helpers' }
     const model = h.model || (h.agentType ? null : M[h.role || 'scout'])
     if (model) opts.model = model
-    if (h.effort) opts.effort = h.effort
+    // The helper's own effort, else efforts.<role>; a project agentType (callAgent below) gets it too.
+    const effort = h.effort || ctx.EF[h.role || 'scout']
+    if (effort) opts.effort = effort
     if (h.agentType) {
       // A project helper type that is missing never falls back to the default subagent (every tool):
       // the lane gets an error answer and does the lookup itself.

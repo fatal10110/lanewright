@@ -6,6 +6,16 @@
 export const LANE_MODEL_FIELDS = ['implModel', 'implEffort', 'reviewModel', 'reviewEffort'] as const
 /** The efforts an agent can run at. */
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+/**
+ * The effort each coordination and helper agent runs at when nothing says otherwise (an omitted effort
+ * inherits the session's, and a mechanical agent should not think at a high one). The profile's
+ * `efforts.<role>` overrides a role; a helper's own `effort` wins over both. impl and review are
+ * not here: they follow the lane's efforts (`resolveLaneModels`) or the session's. `brief` is `low`
+ * until run metrics show a brief that needs `medium`.
+ */
+export const ROLE_EFFORTS = { coord: 'low', deliver: 'low', merge: 'low', brief: 'low', scout: 'low', runner: 'low' } as const
+/** The roles `efforts` accepts (the profile field, validated by `lw profile`). */
+export const EFFORT_ROLES = Object.keys(ROLE_EFFORTS) as (keyof typeof ROLE_EFFORTS)[]
 export type LaneModelField = typeof LANE_MODEL_FIELDS[number]
 export type LaneModels = Record<LaneModelField, string | null>
 /**

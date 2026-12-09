@@ -64,3 +64,14 @@ test('checkpointCalls and maxCheckpoints must be whole numbers in range', () => 
   const str = project('ckpt-str', { repo: 'acme/app', checkpointCalls: '25' })
   assert.deepEqual(resolveProfile('.lanewright/profile.json', '/cli', str)[1], ['checkpointCalls must be a whole number of at least 1'])
 })
+
+test('efforts maps a role that has a default effort to an effort', () => {
+  const ok = project('eff-ok', { repo: 'acme/app', efforts: { merge: 'medium', brief: 'low', scout: 'xhigh' } })
+  assert.deepEqual(resolveProfile('.lanewright/profile.json', '/cli', ok)[1], [])
+  const msg = /^efforts maps a role \(coord, deliver, merge, brief, scout, runner\) to an effort \(low, medium, high, xhigh, max\)/
+  for (const [name, efforts] of [['role', { nobody: 'low' }], ['impl', { impl: 'low' }], ['value', { merge: 'fast' }], ['type', ['low']], ['str', 'low']] as const) {
+    const errs = resolveProfile('.lanewright/profile.json', '/cli', project('eff-' + name, { repo: 'acme/app', efforts }))[1]
+    assert.equal(errs.length, 1, name)
+    assert.match(errs[0]!, msg, name)
+  }
+})
