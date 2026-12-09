@@ -195,7 +195,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
         log(`${slug}: ${r.status}${r.pr_number ? ' (PR #' + r.pr_number + ')' : ''}${r.merge_sha ? ' ' + r.merge_sha : ''}`)
         // A blocked answer after the implementation agent gave up is the lane's failure, not the owner's to unblock.
         const gaveUpBlocked = r.status === 'blocked' && fails.impl > RESTARTS
-        const res = () => ({ slug, status: gaveUpBlocked ? 'failed' : r.status, ...(gaveUpBlocked ? { notes: GIVE_UP_REASON } : {}), pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r })
+        const res = () => ({ slug, status: gaveUpBlocked ? 'failed' : r.status, ...(gaveUpBlocked ? { notes: GIVE_UP_REASON, record: true } : {}), pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r })
         if (done.impl) return res()
         if (r.status === 'stopped') { await live.impl; return res() } // it sees the stop itself
         return endWith({ reason: r.status, merge_sha: r.merge_sha || '' }, res)

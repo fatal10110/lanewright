@@ -293,7 +293,7 @@ Run only this command in one Bash call with timeout 600000, copied exactly, and 
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane beta --box impl --kind final --once --data '{"reason":"merged","merge_sha":"it\u0027s-abc123"}' --set status=merged
 ======== giveUpPrompt ========
 Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
-node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane beta --box review --kind blocked --once --data '{"reason":"implementation agent exited too often"}' --set status=failed --set 'notes=implementation agent exited too often'
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane beta --box review --kind blocked --once --data '{"reason":"implementation agent exited too often"}'
 ======== retryDrainPrompt ========
 Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright drain --run r2 --lane beta --box impl --kinds final --history ; node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright drain --run r2 --lane beta --box review --kinds no_change,blocked ; node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright state --run r2 --lane beta --set status=active

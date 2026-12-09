@@ -538,7 +538,7 @@ ${finalLine(c, { slug: L.slug, data })}`;
   }
   var GIVE_UP_REASON = "implementation agent exited too often";
   function giveUpPrompt(c, L) {
-    const send = lw.send(c, { lane: L.slug, box: "review", kind: "blocked", once: true, data: { reason: GIVE_UP_REASON }, set: ["status=failed", `'notes=${GIVE_UP_REASON}'`] });
+    const send = lw.send(c, { lane: L.slug, box: "review", kind: "blocked", once: true, data: { reason: GIVE_UP_REASON } });
     return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
 ${send}`;
   }
@@ -1151,7 +1151,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
           history.push(`review: ${r.status} — ${(r.summary || "").slice(0, 300)}`);
           log(`${slug}: ${r.status}${r.pr_number ? " (PR #" + r.pr_number + ")" : ""}${r.merge_sha ? " " + r.merge_sha : ""}`);
           const gaveUpBlocked = r.status === "blocked" && fails.impl > RESTARTS;
-          const res = () => ({ slug, status: gaveUpBlocked ? "failed" : r.status, ...gaveUpBlocked ? { notes: GIVE_UP_REASON } : {}, pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r });
+          const res = () => ({ slug, status: gaveUpBlocked ? "failed" : r.status, ...gaveUpBlocked ? { notes: GIVE_UP_REASON, record: true } : {}, pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r });
           if (done.impl) return res();
           if (r.status === "stopped") {
             await live.impl;

@@ -15,6 +15,8 @@ test("45. An implementation agent that exits on every restart after its first pu
   assert.equal(count(p1.w, 'review:a'), 1)
   assert.equal(count(p1.w, 'giveup:a'), 1)
   assert.deepEqual(scen1.$blocked.map((b: any) => b.reason), ['implementation agent exited too often'])
+  assert.equal(p1.w.state.a.status, 'failed', 'the barrier recorded the lane failed')
+  assert.equal(p1.w.state.a.notes, 'implementation agent exited too often')
   assert.equal(count(p1.w, 'final:a'), 0, 'the review agent is gone, so no final is sent')
 
   // The last exit follows the push before the watcher reports it (scenario 13's shape): the review side is told too.
