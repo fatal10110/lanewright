@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------------
 // Shared prompt blocks
 // ---------------------------------------------------------------------------
-import { commitTrailer, fill, type RunConfig } from '../context.ts'
+import { advisorText, commitTrailer, fill, type RunConfig } from '../context.ts'
+import { profileAdvisor } from '../../shared/models.ts'
 import { lw } from '../lw.ts'
 
 export const TESTRULE = (c: RunConfig, L: any) => `CHECKS (HIGHEST PRIORITY; they override every skill and doc on what to run and when):
@@ -48,3 +49,18 @@ export const REVIEW_OVERRIDES = (c: RunConfig, L: any) => `LANE OVERRIDES for th
 - Review in the review worktree below, not with gh pr checkout; verify as CHECKS says.
 - Do not show the user anything first: ${c.LOCAL ? 'write the round file below; nothing goes to GitHub' : 'post the review directly (event COMMENT, verdict on the first line of the body), then write the round file below'}.
 - A lane with several issues or tasks was approved in the plan: one PR for them is not a finding; check every issue's and task's acceptance.${c.T.reviewOverrides ? '\n' + fill(c, c.T.reviewOverrides, L) : ''}`
+
+// The advisor is a session setting (/advisor, claude --advisor, advisorModel): every subagent inherits it
+// and no agent file or Workflow call can switch it off or cap its calls. So when the profile declares an
+// advisor on a laneModels rule, each prompt but a matching lane's first implementation agent says not to call it.
+export const NO_ADVISOR = (c: RunConfig) => profileAdvisor(c.P.laneModels)
+  ? '- Advisor: do not call the advisor tool, even when one is listed. It is session-wide, a call re-reads your whole context at its price, and this agent has no use for it.'
+  : ''
+// What the implementation agent is told about the advisor: the first agent of a lane whose rule carries
+// the project's text consults once, early (never for a continuation agent); everyone else does not call it.
+export const IMPL_ADVISOR = (c: RunConfig, L: any, resume: any) => {
+  const text = resume ? null : advisorText(c, L)
+  return text
+    ? `- Advisor: a session-wide advisor tool may be listed (a stronger model that reads your whole conversation; every call re-reads all of it, about as costly as ten ordinary turns). Consult it ONCE, after you read the brief and the code you will change and before you write code, and a second time only when you are stuck (an error that keeps coming back, results that do not fit). Never before the first push or before declaring done. ${text}\n`
+    : NO_ADVISOR(c) ? NO_ADVISOR(c) + '\n' : ''
+}

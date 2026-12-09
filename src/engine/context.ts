@@ -2,7 +2,7 @@
 // the run's mutable state. Nothing here is a module binding: main() builds one RunContext per
 // Workflow run and passes it down, so a prompt function is a pure function of (ctx, lane, ...).
 import { DEFAULT_BRANCH, INTEGRATE_MODES, MAX_WAIT, REPO_RE, SLUG_RE, AGENT_ROLES, NAME_RE, fullmatch, laneBranch, laneWorktreeName, normalizeGates, reviewWorktreeName } from '../shared/names.ts'
-import { ROLE_EFFORTS, resolveLaneModels, whenMatches } from '../shared/models.ts'
+import { ROLE_EFFORTS, laneAdvisor, resolveLaneModels, whenMatches } from '../shared/models.ts'
 import type { Runtime } from './runtime.ts'
 import { sem, type Sem } from './sync.ts'
 
@@ -255,6 +255,8 @@ export const matches = whenMatches
 // L.retriedFrom (set by the engine on its copy of a retried lane): the status the lane ended with
 // before, so a rule with `escalate: true` moves a lane retried after failed/stalled to the session model.
 export const laneModels = (c: RunConfig, L: any) => resolveLaneModels(L, c.P.laneModels, c.M, L.retriedFrom)
+// The advisor text of a lane's `laneModels` rule (null: none, or the lane runs on the session model after an escalation).
+export const advisorText = (c: RunConfig, L: any) => laneAdvisor(L, c.P.laneModels, L.retriedFrom)
 // Lane-specific text: entries whose `when` matches the lane.
 export function laneText(c: RunConfig, L: any) {
   return (c.T.lanes || []).filter((e: any) => matches(e.when, L)).map((e: any) => fill(c, e.text, L)).join('\n')

@@ -55,106 +55,6 @@ var __lw = (() => {
     rolesUsed: () => rolesUsed
   });
 
-  // src/engine/agents.ts
-  var MISSING = "lanewright: missing agent type. ";
-  var MISSING_TYPES = (ctx, role) => `no agent type for the ${role} role is installed in this session (tried ${ctx.TRIED[role].join(", ")}). ${ctx.TRIED[role].some((t) => /lw-/.test(t)) ? "Install the lanewright plugin, or copy its agents into the project with lw agents --install" : "Install that project agent"}, start a new session, run lw resume and relaunch. To run ${role} agents on the default subagent with every tool anyway, set agentTypes.${role} to [] in the profile.`;
-  var clean = (opts) => Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== null && v !== void 0));
-  function callAgent(ctx, prompt, opts) {
-    ctx.AGENTS.n++;
-    return ctx.rt.agent(prompt, opts);
-  }
-  var atAgentLimit = (ctx) => ctx.AGENTS.n >= Math.floor(ctx.AGENT_LIMIT * 0.9);
-  async function agentAs(ctx, role, prompt, opts) {
-    const { AT, rt } = ctx;
-    if (!opts.effort && ctx.EF[role]) opts = Object.assign({}, opts, { effort: ctx.EF[role] });
-    while ((AT[role] || []).length) {
-      const type = AT[role][0];
-      try {
-        return await callAgent(ctx, prompt, clean(Object.assign({}, opts, { agentType: type })));
-      } catch (e) {
-        if (!/agent type .* not found/i.test(String(e))) throw e;
-        rt.log(`agent type ${type} is not in this session's registry; ${role} agents try the next candidate`);
-        AT[role] = AT[role].filter((t) => t !== type);
-      }
-    }
-    if (!ctx.DEFAULT_OK.has(role)) throw new Error(MISSING + MISSING_TYPES(ctx, role));
-    return callAgent(ctx, prompt, clean(opts));
-  }
-  var IMPL_SCHEMA = {
-    type: "object",
-    properties: {
-      status: { type: "string", enum: ["merged", "no_change", "blocked", "unresolved", "stalled", "merge_blocked", "failed", "stopped", "idle_exit", "checkpoint", "awaiting_owner", "ready", "refused"] },
-      pr_number: { type: "integer" },
-      closes: { type: "array", items: { type: "integer" } },
-      summary: { type: "string" },
-      followups_filed: { type: "array", items: { type: "string" } }
-    },
-    required: ["status", "summary"]
-  };
-  var REVIEWER_SCHEMA = {
-    type: "object",
-    properties: {
-      status: { type: "string", enum: ["merged", "unresolved", "stalled", "merge_blocked", "failed", "stopped", "idle_exit", "no_change", "blocked", "awaiting_owner", "ready"] },
-      pr_number: { type: "integer" },
-      rounds: { type: "integer" },
-      merge_sha: { type: "string" },
-      summary: { type: "string", description: "one line per round: verdict and item count; merge attempts and outcomes" }
-    },
-    required: ["status", "summary"]
-  };
-  var WAIT_SCHEMA = {
-    type: "object",
-    properties: {
-      messages: { type: "array", items: { type: "object", properties: { seq: { type: "integer" }, kind: { type: "string" }, data: { type: "string", description: "the message data object, as a JSON string" } }, required: ["seq", "kind", "data"] } },
-      timeout: { type: "boolean" },
-      stop: { type: "boolean" }
-    },
-    required: ["messages", "timeout"]
-  };
-  var MERGE_SCHEMA = {
-    type: "object",
-    properties: {
-      status: { type: "string", enum: ["merged", "ready", "conflict", "ci_failed", "threads_open", "awaiting_owner", "head_moved", "merge_blocked", "retry"] },
-      answered: { type: "boolean", description: "true once the answer file was written" },
-      merge_sha: { type: "string" },
-      notes: { type: "string" }
-    },
-    required: ["status", "answered", "notes"]
-  };
-  var LINES_SCHEMA = {
-    type: "object",
-    properties: { passed: { type: "boolean" }, stop: { type: "boolean" }, lines: { type: "array", items: { type: "string" } } },
-    required: ["lines"]
-  };
-  var CLAIM_SCHEMA = {
-    type: "object",
-    properties: {
-      lane: { type: "string" },
-      grant: { type: "string" },
-      prev_line: { type: "string" },
-      retried: { type: "boolean" },
-      done: { type: "boolean" },
-      wait: { type: "boolean" },
-      stop: { type: "boolean" },
-      drain: { type: "boolean" },
-      recorded: { type: "boolean" },
-      skipped: { type: "array", items: { type: "string" } },
-      waiting_owner: { type: "array", items: { type: "string" } },
-      waiting_on: { type: "array", items: { type: "string" } }
-    }
-  };
-  var WRITTEN_SCHEMA = { type: "object", properties: { written: { type: "boolean" } }, required: ["written"] };
-  var TAKE_SCHEMA = {
-    type: "object",
-    properties: {
-      events: { type: "array", items: { type: "object", properties: { id: { type: "string" }, type: { type: "string" }, from: { type: "string" } }, required: ["id", "type", "from"] } },
-      timeout: { type: "boolean" },
-      stop: { type: "boolean" },
-      helpers: { type: "boolean" }
-    },
-    required: ["events", "stop"]
-  };
-
   // src/shared/names.ts
   var MAX_WAIT = 570;
   function fullRe(source, flags = "") {
@@ -217,8 +117,17 @@ ${lane}`;
       return v !== void 0 && [].concat(v).some((x) => new RegExp(String(re)).test(String(x)));
     });
   }
+  var firstRule = (lane, rules) => (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane)) || {};
+  function laneAdvisor(lane, rules, retriedFrom) {
+    const rule = firstRule(lane, rules);
+    const text = typeof rule.advisor === "string" ? rule.advisor.trim() : "";
+    if (!text) return null;
+    const escalated = rule.escalate === true && !lane.implModel && ESCALATE_FROM.includes(retriedFrom || "");
+    return escalated ? null : text;
+  }
+  var profileAdvisor = (rules) => Array.isArray(rules) && rules.some((r) => r && typeof r === "object" && typeof r.advisor === "string" && r.advisor.trim() !== "");
   function resolveLaneModels(lane, rules, models, retriedFrom) {
-    const rule = (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane)) || {};
+    const rule = firstRule(lane, rules);
     const M = models || {};
     const pick = (k, dflt) => lane[k] || rule[k] || dflt || null;
     const escalated = rule.escalate === true && !lane.implModel && ESCALATE_FROM.includes(retriedFrom || "");
@@ -386,6 +295,7 @@ ${lane}`;
   }
   var matches = whenMatches;
   var laneModels = (c, L) => resolveLaneModels(L, c.P.laneModels, c.M, L.retriedFrom);
+  var advisorText = (c, L) => laneAdvisor(L, c.P.laneModels, L.retriedFrom);
   function laneText(c, L) {
     return (c.T.lanes || []).filter((e) => matches(e.when, L)).map((e) => fill(c, e.text, L)).join("\n");
   }
@@ -442,6 +352,159 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
     // The two commands that take no --run.
     prState: (c, o) => line(c, "pr-state", { pr: o.pr }, false),
     pause: (c, o) => line(c, "pause", { secs: o.secs }, false)
+  };
+
+  // src/engine/prompts/common.ts
+  var TESTRULE = (c, L) => `CHECKS (HIGHEST PRIORITY; they override every skill and doc on what to run and when):
+${fill(c, c.T.checks, L) || (c.LOCAL ? `- Run only the checks your change can affect while iterating, and the project's local gate before every commit you send for review. The run's gates check every head before it lands.
+- Report the checks you ran and their results in the lane worklog.` : `- Run only the checks your change can affect while iterating, and the project's local gate before every push. PR CI runs the full suite on every push.
+- Report in the PR body the checks you ran and their results.`)}
+`;
+  var HELPERS = (c, slug, role) => c.HELPER_NAMES.length ? `
+Cheap helper agents: you cannot spawn subagents, so a broker workflow runs them for you on cheaper models. One Bash call (timeout 600000):
+  ${lw.ask(c, { from: `${slug}/${role}`, type: "<type>", worktree: "<your worktree or ''>", question: "-" })} <<'EOF_ASK'
+  <self-contained question: what you need, the leads you already have (paths, symbols), the answer shape you want>
+  EOF_ASK
+Types:
+${c.HELPER_NAMES.map((n) => `- ${n}: ${fill(c, c.HELPERS_DEF[n].describe)}${c.HELPERS_DEF[n].perLane ? ` At most ${c.HELPERS_DEF[n].perLane} per lane: put everything in one question.` : ""}`).join("\n")}
+The call prints {"answer": ...}, or {"pending": true, "id": ...} (keep waiting with \`${lw.answerWait(c, { id: "<id>", wait: c.WAIT_SECS })}\`, or work on and check later with --wait 0), or {"error": ...} (broker down: do it inline), or {"stop": true} (the run is stopping: wrap up as your stop rule says). Add --nowait to fire a request and keep working. Answer inline when a search or a targeted read settles it in a few calls. Verify a helper's evidence paths before relying on them.
+` : "";
+  var ENV = (c, L) => `
+Environment rules (all agents):
+- Repository: ${c.ROOT} is the primary checkout of GitHub ${c.GH_REPO} (base branch ${c.BASE}). Never write in the primary checkout; edits happen only in lane worktrees under ${c.WT}/, based on ${c.BASE_REF}. Your inherited cwd may be an unrelated worktree: ignore it and use absolute paths.
+- Working directory: start every shell call with \`cd <worktree> &&\` (the worktree ROOT, never a subdirectory) and write every path root-relative, or use \`git -C <worktree>\`. Tools are always called by the absolute paths in this prompt.
+- Never guess a path. When you do not know a file's location, find it in the same call (\`rg --files <dir> -g '<Name>*'\`). "No such file" means look it up, not try a variant.
+${fill(c, c.T.env, L)}
+- GitHub: the gh CLI with REST calls (\`gh api repos/${c.GH_REPO}/...\`), Bash timeout 300000, up to two retries on HTTP 401 or a network error. gh porcelain (gh pr view/list/ready/checks, gh issue view/list) goes through GraphQL, which some environments refuse with HTTP 403 "GraphQL is not available": use the REST calls named here. Issues: \`gh api repos/${c.GH_REPO}/issues/<n> --jq '{number,title,state,body,labels:[.labels[].name]}' and gh api repos/${c.GH_REPO}/issues/<n>/comments --jq '.[]|{user:.user.login,created_at,body}'\`. A PR: \`gh api repos/${c.GH_REPO}/pulls/<n> --jq '{number,state,draft,head:.head.sha,body}'\`. Review threads (list, resolve): \`gh api graphql\` where it is allowed; where GraphQL is refused, gh api repos/${c.GH_REPO}/pulls/<n>/ccr/review_threads and gh api -X POST repos/${c.GH_REPO}/pulls/<n>/ccr/comments/<comment id>/resolve. Read each issue once per agent and keep what you need in your notes or worklog.
+- Cost model: every tool call re-sends your WHOLE context (often 100k+ tokens), so the number of calls matters far more than their size. Put every lookup you need right now into ONE call, and never spend a call on something another call can carry.
+- Output caps (every output stays in your context and is re-read on every later turn): searches always bounded by path and glob, with \`-m 5\` and \`| head -60\`; git diff of named files or \`--stat\` first; test output through \`| tail -40\`; a known range with the Read tool (offset + limit), at most 80 lines; never print a generated file, a golden or a whole test file.
+- Batching: before you look anything up, list every lookup the next step needs and fetch them all in ONE call. Two single-lookup calls in a row is a mistake; so is a lookup the lane brief already answers.
+- Editing: the Edit tool needs a Read of that file first (a cat/sed view does not count): Read the range, then Edit. For several mechanical edits at once a heredoc script in one call is fine.
+- Waiting: never use sleep loops; wait only through the ${c.MB} commands named in your instructions, each in one Bash call with timeout 600000.
+${c.LOCAL ? "- This run is local: write nothing to GitHub (no comments, issues or closes). List follow-ups in your result and the worklog instead." : `- Follow-up issues: dedupe with \`gh api -X GET search/issues -f q='repo:${c.GH_REPO} is:issue <terms>' --jq '.items[]|{number,title,state}'\` and amend a matching issue instead of duplicating.`}
+- Where an issue offers several options, choose the one the project's rules or references settle, else the conservative one, and record it in ${c.DECISIONS}.
+${c.LOCAL ? "" : `- PRs: one "Closes #n" line per fully resolved issue, "Part of #n" for a partial one.${c.T.pr ? " " + fill(c, c.T.pr, L) : ""}
+`}${commitTrailer(c, "", L) ? `- Commit messages end with a blank line then the trailer your lane instructions name.
+` : ""}${c.P.prFooter ? `- PR bodies end with: ${fill(c, c.P.prFooter, L)}
+` : ""}- Put new tests in new or small test files to avoid conflicts between lanes.
+${c.PLAN.exclusions ? "- Never touch (other sessions / owner decisions): " + fill(c, c.PLAN.exclusions, L) + "\n" : ""}${c.PLAN.env ? fill(c, c.PLAN.env, L) + "\n" : ""}- Other lanes run concurrently or later; stay within your lane and do not implement what other lanes own: ${c.ALL_LANES.map((l) => l.slug + "=" + (l.issues || []).concat(l.tasks && l.tasks.length ? ["tasks"] : []).join("/")).join("; ")}.
+`;
+  var STOP_TOOLS = (c, L) => c.T.stopTools ? ` ${fill(c, c.T.stopTools, L)}` : "";
+  var NO_USER = (c) => `- No user is watching: never stop to ask or to show something first. Where a skill says to ask, decide by the project's rules and references, record the decision in ${c.DECISIONS}, and go on; where the decision is genuinely the owner's, ${c.LOCAL ? "send blocked with the question in its reason" : "comment the question on the issue and send blocked"}.
+- Branches and worktrees come from the worktree command below, never from git checkout or a skill's own branch step.`;
+  var IMPL_OVERRIDES = (c, L) => `LANE OVERRIDES for the skills (they win over the skill text):
+${NO_USER(c)}${c.T.implOverrides ? "\n" + fill(c, c.T.implOverrides, L) : ""}`;
+  var REVIEW_OVERRIDES = (c, L) => `LANE OVERRIDES for the review skill (they win over the skill text):
+- Review in the review worktree below, not with gh pr checkout; verify as CHECKS says.
+- Do not show the user anything first: ${c.LOCAL ? "write the round file below; nothing goes to GitHub" : "post the review directly (event COMMENT, verdict on the first line of the body), then write the round file below"}.
+- A lane with several issues or tasks was approved in the plan: one PR for them is not a finding; check every issue's and task's acceptance.${c.T.reviewOverrides ? "\n" + fill(c, c.T.reviewOverrides, L) : ""}`;
+  var NO_ADVISOR = (c) => profileAdvisor(c.P.laneModels) ? "- Advisor: do not call the advisor tool, even when one is listed. It is session-wide, a call re-reads your whole context at its price, and this agent has no use for it." : "";
+  var IMPL_ADVISOR = (c, L, resume) => {
+    const text = resume ? null : advisorText(c, L);
+    return text ? `- Advisor: a session-wide advisor tool may be listed (a stronger model that reads your whole conversation; every call re-reads all of it, about as costly as ten ordinary turns). Consult it ONCE, after you read the brief and the code you will change and before you write code, and a second time only when you are stuck (an error that keeps coming back, results that do not fit). Never before the first push or before declaring done. ${text}
+` : NO_ADVISOR(c) ? NO_ADVISOR(c) + "\n" : "";
+  };
+
+  // src/engine/agents.ts
+  var MISSING = "lanewright: missing agent type. ";
+  var MISSING_TYPES = (ctx, role) => `no agent type for the ${role} role is installed in this session (tried ${ctx.TRIED[role].join(", ")}). ${ctx.TRIED[role].some((t) => /lw-/.test(t)) ? "Install the lanewright plugin, or copy its agents into the project with lw agents --install" : "Install that project agent"}, start a new session, run lw resume and relaunch. To run ${role} agents on the default subagent with every tool anyway, set agentTypes.${role} to [] in the profile.`;
+  var clean = (opts) => Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== null && v !== void 0));
+  function callAgent(ctx, prompt, opts) {
+    ctx.AGENTS.n++;
+    return ctx.rt.agent(prompt, opts);
+  }
+  var atAgentLimit = (ctx) => ctx.AGENTS.n >= Math.floor(ctx.AGENT_LIMIT * 0.9);
+  async function agentAs(ctx, role, prompt, opts) {
+    const { AT, rt } = ctx;
+    if (role !== "impl" && NO_ADVISOR(ctx)) prompt = `${prompt}
+${NO_ADVISOR(ctx)}`;
+    if (!opts.effort && ctx.EF[role]) opts = Object.assign({}, opts, { effort: ctx.EF[role] });
+    while ((AT[role] || []).length) {
+      const type = AT[role][0];
+      try {
+        return await callAgent(ctx, prompt, clean(Object.assign({}, opts, { agentType: type })));
+      } catch (e) {
+        if (!/agent type .* not found/i.test(String(e))) throw e;
+        rt.log(`agent type ${type} is not in this session's registry; ${role} agents try the next candidate`);
+        AT[role] = AT[role].filter((t) => t !== type);
+      }
+    }
+    if (!ctx.DEFAULT_OK.has(role)) throw new Error(MISSING + MISSING_TYPES(ctx, role));
+    return callAgent(ctx, prompt, clean(opts));
+  }
+  var IMPL_SCHEMA = {
+    type: "object",
+    properties: {
+      status: { type: "string", enum: ["merged", "no_change", "blocked", "unresolved", "stalled", "merge_blocked", "failed", "stopped", "idle_exit", "checkpoint", "awaiting_owner", "ready", "refused"] },
+      pr_number: { type: "integer" },
+      closes: { type: "array", items: { type: "integer" } },
+      summary: { type: "string" },
+      followups_filed: { type: "array", items: { type: "string" } }
+    },
+    required: ["status", "summary"]
+  };
+  var REVIEWER_SCHEMA = {
+    type: "object",
+    properties: {
+      status: { type: "string", enum: ["merged", "unresolved", "stalled", "merge_blocked", "failed", "stopped", "idle_exit", "no_change", "blocked", "awaiting_owner", "ready"] },
+      pr_number: { type: "integer" },
+      rounds: { type: "integer" },
+      merge_sha: { type: "string" },
+      summary: { type: "string", description: "one line per round: verdict and item count; merge attempts and outcomes" }
+    },
+    required: ["status", "summary"]
+  };
+  var WAIT_SCHEMA = {
+    type: "object",
+    properties: {
+      messages: { type: "array", items: { type: "object", properties: { seq: { type: "integer" }, kind: { type: "string" }, data: { type: "string", description: "the message data object, as a JSON string" } }, required: ["seq", "kind", "data"] } },
+      timeout: { type: "boolean" },
+      stop: { type: "boolean" }
+    },
+    required: ["messages", "timeout"]
+  };
+  var MERGE_SCHEMA = {
+    type: "object",
+    properties: {
+      status: { type: "string", enum: ["merged", "ready", "conflict", "ci_failed", "threads_open", "awaiting_owner", "head_moved", "merge_blocked", "retry"] },
+      answered: { type: "boolean", description: "true once the answer file was written" },
+      merge_sha: { type: "string" },
+      notes: { type: "string" }
+    },
+    required: ["status", "answered", "notes"]
+  };
+  var LINES_SCHEMA = {
+    type: "object",
+    properties: { passed: { type: "boolean" }, stop: { type: "boolean" }, lines: { type: "array", items: { type: "string" } } },
+    required: ["lines"]
+  };
+  var CLAIM_SCHEMA = {
+    type: "object",
+    properties: {
+      lane: { type: "string" },
+      grant: { type: "string" },
+      prev_line: { type: "string" },
+      retried: { type: "boolean" },
+      done: { type: "boolean" },
+      wait: { type: "boolean" },
+      stop: { type: "boolean" },
+      drain: { type: "boolean" },
+      recorded: { type: "boolean" },
+      skipped: { type: "array", items: { type: "string" } },
+      waiting_owner: { type: "array", items: { type: "string" } },
+      waiting_on: { type: "array", items: { type: "string" } }
+    }
+  };
+  var WRITTEN_SCHEMA = { type: "object", properties: { written: { type: "boolean" } }, required: ["written"] };
+  var TAKE_SCHEMA = {
+    type: "object",
+    properties: {
+      events: { type: "array", items: { type: "object", properties: { id: { type: "string" }, type: { type: "string" }, from: { type: "string" } }, required: ["id", "type", "from"] } },
+      timeout: { type: "boolean" },
+      stop: { type: "boolean" },
+      helpers: { type: "boolean" }
+    },
+    required: ["events", "stop"]
   };
 
   // src/engine/prompts/broker.ts
@@ -812,51 +875,6 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
   var ROUND_LIMIT = (n) => `N >= ${n}: send final`;
   var REFUSED = "REFUSED";
 
-  // src/engine/prompts/common.ts
-  var TESTRULE = (c, L) => `CHECKS (HIGHEST PRIORITY; they override every skill and doc on what to run and when):
-${fill(c, c.T.checks, L) || (c.LOCAL ? `- Run only the checks your change can affect while iterating, and the project's local gate before every commit you send for review. The run's gates check every head before it lands.
-- Report the checks you ran and their results in the lane worklog.` : `- Run only the checks your change can affect while iterating, and the project's local gate before every push. PR CI runs the full suite on every push.
-- Report in the PR body the checks you ran and their results.`)}
-`;
-  var HELPERS = (c, slug, role) => c.HELPER_NAMES.length ? `
-Cheap helper agents: you cannot spawn subagents, so a broker workflow runs them for you on cheaper models. One Bash call (timeout 600000):
-  ${lw.ask(c, { from: `${slug}/${role}`, type: "<type>", worktree: "<your worktree or ''>", question: "-" })} <<'EOF_ASK'
-  <self-contained question: what you need, the leads you already have (paths, symbols), the answer shape you want>
-  EOF_ASK
-Types:
-${c.HELPER_NAMES.map((n) => `- ${n}: ${fill(c, c.HELPERS_DEF[n].describe)}${c.HELPERS_DEF[n].perLane ? ` At most ${c.HELPERS_DEF[n].perLane} per lane: put everything in one question.` : ""}`).join("\n")}
-The call prints {"answer": ...}, or {"pending": true, "id": ...} (keep waiting with \`${lw.answerWait(c, { id: "<id>", wait: c.WAIT_SECS })}\`, or work on and check later with --wait 0), or {"error": ...} (broker down: do it inline), or {"stop": true} (the run is stopping: wrap up as your stop rule says). Add --nowait to fire a request and keep working. Answer inline when a search or a targeted read settles it in a few calls. Verify a helper's evidence paths before relying on them.
-` : "";
-  var ENV = (c, L) => `
-Environment rules (all agents):
-- Repository: ${c.ROOT} is the primary checkout of GitHub ${c.GH_REPO} (base branch ${c.BASE}). Never write in the primary checkout; edits happen only in lane worktrees under ${c.WT}/, based on ${c.BASE_REF}. Your inherited cwd may be an unrelated worktree: ignore it and use absolute paths.
-- Working directory: start every shell call with \`cd <worktree> &&\` (the worktree ROOT, never a subdirectory) and write every path root-relative, or use \`git -C <worktree>\`. Tools are always called by the absolute paths in this prompt.
-- Never guess a path. When you do not know a file's location, find it in the same call (\`rg --files <dir> -g '<Name>*'\`). "No such file" means look it up, not try a variant.
-${fill(c, c.T.env, L)}
-- GitHub: the gh CLI with REST calls (\`gh api repos/${c.GH_REPO}/...\`), Bash timeout 300000, up to two retries on HTTP 401 or a network error. gh porcelain (gh pr view/list/ready/checks, gh issue view/list) goes through GraphQL, which some environments refuse with HTTP 403 "GraphQL is not available": use the REST calls named here. Issues: \`gh api repos/${c.GH_REPO}/issues/<n> --jq '{number,title,state,body,labels:[.labels[].name]}' and gh api repos/${c.GH_REPO}/issues/<n>/comments --jq '.[]|{user:.user.login,created_at,body}'\`. A PR: \`gh api repos/${c.GH_REPO}/pulls/<n> --jq '{number,state,draft,head:.head.sha,body}'\`. Review threads (list, resolve): \`gh api graphql\` where it is allowed; where GraphQL is refused, gh api repos/${c.GH_REPO}/pulls/<n>/ccr/review_threads and gh api -X POST repos/${c.GH_REPO}/pulls/<n>/ccr/comments/<comment id>/resolve. Read each issue once per agent and keep what you need in your notes or worklog.
-- Cost model: every tool call re-sends your WHOLE context (often 100k+ tokens), so the number of calls matters far more than their size. Put every lookup you need right now into ONE call, and never spend a call on something another call can carry.
-- Output caps (every output stays in your context and is re-read on every later turn): searches always bounded by path and glob, with \`-m 5\` and \`| head -60\`; git diff of named files or \`--stat\` first; test output through \`| tail -40\`; a known range with the Read tool (offset + limit), at most 80 lines; never print a generated file, a golden or a whole test file.
-- Batching: before you look anything up, list every lookup the next step needs and fetch them all in ONE call. Two single-lookup calls in a row is a mistake; so is a lookup the lane brief already answers.
-- Editing: the Edit tool needs a Read of that file first (a cat/sed view does not count): Read the range, then Edit. For several mechanical edits at once a heredoc script in one call is fine.
-- Waiting: never use sleep loops; wait only through the ${c.MB} commands named in your instructions, each in one Bash call with timeout 600000.
-${c.LOCAL ? "- This run is local: write nothing to GitHub (no comments, issues or closes). List follow-ups in your result and the worklog instead." : `- Follow-up issues: dedupe with \`gh api -X GET search/issues -f q='repo:${c.GH_REPO} is:issue <terms>' --jq '.items[]|{number,title,state}'\` and amend a matching issue instead of duplicating.`}
-- Where an issue offers several options, choose the one the project's rules or references settle, else the conservative one, and record it in ${c.DECISIONS}.
-${c.LOCAL ? "" : `- PRs: one "Closes #n" line per fully resolved issue, "Part of #n" for a partial one.${c.T.pr ? " " + fill(c, c.T.pr, L) : ""}
-`}${commitTrailer(c, "", L) ? `- Commit messages end with a blank line then the trailer your lane instructions name.
-` : ""}${c.P.prFooter ? `- PR bodies end with: ${fill(c, c.P.prFooter, L)}
-` : ""}- Put new tests in new or small test files to avoid conflicts between lanes.
-${c.PLAN.exclusions ? "- Never touch (other sessions / owner decisions): " + fill(c, c.PLAN.exclusions, L) + "\n" : ""}${c.PLAN.env ? fill(c, c.PLAN.env, L) + "\n" : ""}- Other lanes run concurrently or later; stay within your lane and do not implement what other lanes own: ${c.ALL_LANES.map((l) => l.slug + "=" + (l.issues || []).concat(l.tasks && l.tasks.length ? ["tasks"] : []).join("/")).join("; ")}.
-`;
-  var STOP_TOOLS = (c, L) => c.T.stopTools ? ` ${fill(c, c.T.stopTools, L)}` : "";
-  var NO_USER = (c) => `- No user is watching: never stop to ask or to show something first. Where a skill says to ask, decide by the project's rules and references, record the decision in ${c.DECISIONS}, and go on; where the decision is genuinely the owner's, ${c.LOCAL ? "send blocked with the question in its reason" : "comment the question on the issue and send blocked"}.
-- Branches and worktrees come from the worktree command below, never from git checkout or a skill's own branch step.`;
-  var IMPL_OVERRIDES = (c, L) => `LANE OVERRIDES for the skills (they win over the skill text):
-${NO_USER(c)}${c.T.implOverrides ? "\n" + fill(c, c.T.implOverrides, L) : ""}`;
-  var REVIEW_OVERRIDES = (c, L) => `LANE OVERRIDES for the review skill (they win over the skill text):
-- Review in the review worktree below, not with gh pr checkout; verify as CHECKS says.
-- Do not show the user anything first: ${c.LOCAL ? "write the round file below; nothing goes to GitHub" : "post the review directly (event COMMENT, verdict on the first line of the body), then write the round file below"}.
-- A lane with several issues or tasks was approved in the plan: one PR for them is not a finding; check every issue's and task's acceptance.${c.T.reviewOverrides ? "\n" + fill(c, c.T.reviewOverrides, L) : ""}`;
-
   // src/engine/prompts/lane.ts
   function implPrompt(c, L, resume, brief, canCheckpoint) {
     const { BASE, BASE_REF, CHECKPOINT_CALLS, GH_REPO, GRAPH, LOCAL, MAX_IDLE_MIN, MB, T, TRACK } = c;
@@ -901,7 +919,7 @@ ${checkpointRules}
 ${IMPL_OVERRIDES(c, L)}
 ${HELPERS(c, L.slug, "impl")}
 ${ENV(c, L)}${commitTrailer(c, laneModels(c, L).implModel, L) ? `- Your commit trailer: ${commitTrailer(c, laneModels(c, L).implModel, L)}
-` : ""}
+` : ""}${IMPL_ADVISOR(c, L, resume)}
 ${resume ? "\n" + RESUME + resume : ""}
 Return: status, pr_number, closes, summary (what changed, key files, decisions), followups_filed.`;
   }

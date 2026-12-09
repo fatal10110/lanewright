@@ -1,6 +1,7 @@
 // Agents: each role runs as a slim agent type, with a fallback to the next candidate type;
 // the result schemas of the agents.
 import type { RunContext } from './context.ts'
+import { NO_ADVISOR } from './prompts/common.ts'
 
 export const MISSING = 'lanewright: missing agent type. '
 export const MISSING_TYPES = (ctx: Pick<RunContext, 'TRIED'>, role: any) => `no agent type for the ${role} role is installed in this session (tried ${ctx.TRIED[role]!.join(', ')}). ${ctx.TRIED[role]!.some((t: any) => /lw-/.test(t)) ? 'Install the lanewright plugin, or copy its agents into the project with lw agents --install' : 'Install that project agent'}, start a new session, run lw resume and relaunch. To run ${role} agents on the default subagent with every tool anyway, set agentTypes.${role} to [] in the profile.`
@@ -19,6 +20,8 @@ export const atAgentLimit = (ctx: RunContext) => ctx.AGENTS.n >= Math.floor(ctx.
 // from the run's candidates (ctx.AT) once.
 export async function agentAs(ctx: RunContext, role: any, prompt: any, opts: any) {
   const { AT, rt } = ctx
+  // The advisor is session-wide: say not to call it (the implementation prompts carry their own advisor line).
+  if (role !== 'impl' && NO_ADVISOR(ctx)) prompt = `${prompt}\n${NO_ADVISOR(ctx)}`
   // The role's effort unless the call names one (impl and review have none: the lane's, else the session's).
   if (!opts.effort && ctx.EF[role]) opts = Object.assign({}, opts, { effort: ctx.EF[role] })
   while ((AT[role] || []).length) {
