@@ -35,6 +35,24 @@ export function whenMatches(when: unknown, lane: any): boolean {
   })
 }
 
+const firstRule = (lane: any, rules: unknown): any => (Array.isArray(rules) ? rules : []).find((r: any) => r && typeof r === 'object' && whenMatches(r.when, lane)) || {}
+
+/**
+ * The text of the FIRST matching rule's `advisor` field: the project's own instruction for when the
+ * lane's first implementation agent consults the session's advisor. Null when the rule has none, and
+ * for a lane `escalate` moves to the session model (a same-rank advisor is pure cost).
+ */
+export function laneAdvisor(lane: any, rules: unknown, retriedFrom?: string | null): string | null {
+  const rule = firstRule(lane, rules)
+  const text = typeof rule.advisor === 'string' ? rule.advisor.trim() : ''
+  if (!text) return null
+  const escalated = rule.escalate === true && !lane.implModel && ESCALATE_FROM.includes(retriedFrom || '')
+  return escalated ? null : text
+}
+
+/** True when any `laneModels` rule declares an `advisor`: every agent but a matching lane's first implementation agent is then told not to call it. */
+export const profileAdvisor = (rules: unknown): boolean => Array.isArray(rules) && rules.some((r: any) => r && typeof r === 'object' && typeof r.advisor === 'string' && r.advisor.trim() !== '')
+
 /**
  * A lane's models and efforts, field by field: the lane's own field, else the FIRST `laneModels` rule
  * whose `when` matches the lane, else `models.impl` / `models.review` (models only; efforts have no
@@ -45,7 +63,7 @@ export function whenMatches(when: unknown, lane: any): boolean {
  * its own; the efforts and the review model stay.
  */
 export function resolveLaneModels(lane: any, rules: unknown, models: any, retriedFrom?: string | null): LaneModels {
-  const rule: any = (Array.isArray(rules) ? rules : []).find((r: any) => r && typeof r === 'object' && whenMatches(r.when, lane)) || {}
+  const rule: any = firstRule(lane, rules)
   const M = models || {}
   const pick = (k: LaneModelField, dflt: unknown) => (lane[k] || rule[k] || dflt || null) as string | null
   const escalated = rule.escalate === true && !lane.implModel && ESCALATE_FROM.includes(retriedFrom || '')

@@ -50,7 +50,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `skills` | `{}` | `dir` (the skills directory), `implement`, `review`, `fixComments`: skill names the agents Read and follow; leave one out and the agent gets generic steps. A skill that names MCP tools works as is: no agent has MCP tools, so a prompt that hands one a skill tells it to do such a step with the matching CLI (`gh api`, REST, for GitHub), and the profile need not translate them. `implOverrides`/`reviewOverrides` remain for anything else a skill says that a lane must not do |
 | `models` | `{}` | model per role: `impl`, `review`, `brief`, `merge`, `coord`, `deliver`, `scout`, `runner`. A role not named runs on its agent type's model: the session model for `impl` and `review`, a small model for the mechanical roles and a mid-size one for `brief` (see Agents below) |
 | `efforts` | `{}` | effort per role: `coord`, `deliver`, `merge`, `brief`, `scout`, `runner` (`low`, `medium`, `high`, `xhigh`, `max`). Every one of them defaults to `low`: an agent that sets no effort inherits the session's, and a mechanical agent (merging, delivering an answer, a brief, a lookup) should not think at a high one. A helper's own `effort` wins over its role's. `impl` and `review` are not accepted: they follow the lane's efforts (`laneModels`) or the session's |
-| `laneModels` | `[]` | rules that pick a lane's `implModel`, `implEffort`, `reviewModel`, `reviewEffort` by its labels, slug or any lane field (below) |
+| `laneModels` | `[]` | rules that pick a lane's `implModel`, `implEffort`, `reviewModel`, `reviewEffort` by its labels, slug or any lane field (below); a rule can also carry `escalate` and an `advisor` text |
 | `agentTypes` | plugin types | agent type (or list of candidates) per role. `[]` or `null` opts that role into the default subagent, which carries every tool: without it, a role whose types are all missing stops the run before any lane starts |
 | `helpers` | `{}` | helper agents lanes can ask for (below) |
 | `commitTrailer` | none | the line implementation agents end commit messages with |
@@ -69,8 +69,8 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 every lane of every plan. Each rule has an optional `when` (lane field name to regular expression,
 the same matching as gates and lane texts below: every listed field must match, a list field such as
 `labels` matches when any item does, no `when` matches every lane) and any of `implModel`,
-`implEffort`, `reviewModel`, `reviewEffort` (efforts: `low`, `medium`, `high`, `xhigh`, `max`) and
-`escalate` (below).
+`implEffort`, `reviewModel`, `reviewEffort` (efforts: `low`, `medium`, `high`, `xhigh`, `max`),
+`escalate` and `advisor` (both below).
 
 ```json
 "laneModels": [
@@ -97,6 +97,43 @@ run (restarts and checkpoint continuations too). The first run, a lane retried f
 (`unresolved`, `merge_blocked`, ...) and a lane that names its own `implModel` stay as above; the
 efforts and the review agent do not change, and the commit trailer is `commitTrailer` (the session
 model has no alias in `commitTrailers`). `lw graph` shows the first-run models.
+
+### Advisor
+
+`"advisor": "<text>"` on a rule (empty by default) lets the implementation agent of the lanes the rule
+matches consult a stronger model through Claude Code's advisor feature. The text is the project's own
+instruction for what to consult about; lanewright adds the timing: the lane's FIRST implementation
+agent consults ONCE, after it read the brief and the code it will change and before it writes code,
+and a second time only when stuck (an error that keeps coming back, results that do not fit), never
+before the first push or before declaring done. Put it on the rule that moves a lane to a weaker
+model (`lw profile` requires `implModel` in the same rule): on a lane that runs on the session model
+a same-rank advisor is allowed and is pure cost. A lane whose rule `escalate` moved to the session
+model gets no consult text either.
+
+```json
+"laneModels": [
+  {"when": {"labels": "^tests$"}, "implModel": "sonnet", "advisor": "Consult on the test design, not on the code."}
+]
+```
+
+The advisor model is a session setting, not lanewright's: it comes from `/advisor <model>`,
+`claude --advisor <model>` or `advisorModel` in the user's settings. Subagents inherit it, and no agent
+file or Workflow `agent()` call can switch it per role or cap its calls, so lanewright cannot choose
+the model, cannot stop a role from seeing the `advisor` tool and only tells agents what to do. The
+engine and the CLI name no model.
+
+Cost caveat (estimates from the owner's analysis in #73, not measured; the live check is #74): the
+advisor's read of the transcript is not cached, so each call processes the whole conversation anew,
+about as much as ten ordinary turns of the strong model, and it grows with the agent's context. One
+early call per lane is the budget the rule is written for; about three calls per agent is break-even
+or a loss, and a single extra review round costs more than a lane's saving on the cheaper model.
+That is why the text steers to one early consult, and why a continuation agent (the one after a
+checkpoint or a restart; its prompt starts with `RESUME:`) is told not to consult at all.
+
+So that no other agent spends calls, once any rule declares an `advisor` every other prompt says
+"do not call the advisor tool": the continuation implementation agents, the lanes no rule with an
+`advisor` matches, and the review, brief, coordination, merge and helper agents. A profile with no
+`advisor` changes no prompt.
 
 ## Gates
 

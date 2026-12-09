@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A `laneModels` rule can carry `advisor`, the project's text for when a lane's first implementation agent
+  consults the session's advisor: once, after the brief and before coding, a second time only when stuck.
+  Continuation agents and every other agent are told not to call the advisor tool once any rule declares
+  one; with no `advisor` no prompt changes. The advisor model is the session's (`/advisor`, `advisorModel`);
+  `docs/profile.md` has the cost caveat (#73).
 - A lane whose implementation agent exited too often after the first push no longer leaves its review
   agent polling until `maxIdleMin`: a coordinator agent sends the review agent a `blocked` message,
   the review agent returns it, and the lane ends `failed` with the note "implementation agent exited too

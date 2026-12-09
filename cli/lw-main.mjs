@@ -1179,8 +1179,9 @@ function whenMatches(when, lane2) {
     return v !== void 0 && [].concat(v).some((x) => new RegExp(String(re)).test(String(x)));
   });
 }
+var firstRule = (lane2, rules) => (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane2)) || {};
 function resolveLaneModels(lane2, rules, models, retriedFrom) {
-  const rule = (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane2)) || {};
+  const rule = firstRule(lane2, rules);
   const M = models || {};
   const pick = (k, dflt) => lane2[k] || rule[k] || dflt || null;
   const escalated = rule.escalate === true && !lane2.implModel && ESCALATE_FROM.includes(retriedFrom || "");
@@ -3848,7 +3849,7 @@ function laneModelsErrors(rules) {
       return;
     }
     for (const k of Object.keys(r)) {
-      if (k !== "when" && k !== "escalate" && !pyIn(k, LANE_MODEL_FIELDS)) errs.push(`${at}: unknown field ${pyRepr(k)}`);
+      if (k !== "when" && k !== "escalate" && k !== "advisor" && !pyIn(k, LANE_MODEL_FIELDS)) errs.push(`${at}: unknown field ${pyRepr(k)}`);
     }
     if (r.when !== void 0 && r.when !== null) {
       if (!isObj4(r.when)) errs.push(`${at}: when maps lane fields (labels, slug, milestone, ...) to regular expressions`);
@@ -3871,6 +3872,8 @@ function laneModelsErrors(rules) {
       if (Object.hasOwn(r, k) && !pyIn(r[k], EFFORTS)) errs.push(`${at}: ${k} must be ${EFFORTS.slice(0, -1).join(", ")} or ${EFFORTS[EFFORTS.length - 1]}`);
     }
     if (Object.hasOwn(r, "escalate") && typeof r.escalate !== "boolean") errs.push(`${at}: escalate must be true or false`);
+    if (Object.hasOwn(r, "advisor") && !(typeof r.advisor === "string" && pyStrip(r.advisor))) errs.push(`${at}: advisor must be the text telling the lane's first implementation agent when to consult the advisor`);
+    else if (Object.hasOwn(r, "advisor") && !Object.hasOwn(r, "implModel")) errs.push(`${at}: advisor needs implModel in the same rule (the rule that moves a lane to a weaker model carries it)`);
     if (!LANE_MODEL_FIELDS.some((k) => Object.hasOwn(r, k)) && r.escalate !== true) errs.push(`${at}: sets none of ${LANE_MODEL_FIELDS.join(", ")}`);
   });
   return errs;
