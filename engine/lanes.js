@@ -1340,6 +1340,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
   // src/engine/main.ts
   function rolesUsed(c) {
     const helpers = Object.values(c.HELPERS_DEF).filter((h) => !h.agentType).map((h) => h.role || "scout");
+    if (c.ROLE === "helper") return ["coord", "deliver"].concat(helpers);
     return ["coord", "merge", "deliver", c.BRIEF ? "brief" : null, "impl", "review"].concat(helpers);
   }
   async function preflight(ctx) {

@@ -10,9 +10,12 @@ import type { Runtime } from './runtime.ts'
 // role. A missing type stops the whole run (lw stop, so the other workflows wind down) instead of
 // failing lane after lane, or killing a broker that lanes then wait on. Agent types are session-wide,
 // so one workflow of a launch probes (args.probe, default true; the run skill passes false to the
-// others) and it probes every role the run uses, not only its own: a worker does not use merge.
-export function rolesUsed(c: Pick<RunConfig, 'HELPERS_DEF' | 'BRIEF'>) {
+// others) and it probes every role the run uses, not only its own (a worker does not use merge); only a
+// standalone helper broker, which runs no lane, keeps to its own roles.
+export function rolesUsed(c: Pick<RunConfig, 'ROLE' | 'HELPERS_DEF' | 'BRIEF'>) {
   const helpers = Object.values(c.HELPERS_DEF).filter((h: any) => !h.agentType).map((h: any) => h.role || 'scout')
+  // A standalone helper broker (no lane, no merge) checks only the roles it runs.
+  if (c.ROLE === 'helper') return ['coord', 'deliver'].concat(helpers)
   return ['coord', 'merge', 'deliver', c.BRIEF ? 'brief' : null, 'impl', 'review'].concat(helpers)
 }
 export async function preflight(ctx: RunContext) {
