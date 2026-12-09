@@ -44,6 +44,7 @@ export interface RunConfig {
   MAX_IMPL_MIN: number
   RESTARTS: number
   BRIEF: boolean
+  PROBE: boolean
   MAX_CHECKPOINTS: number
   CHECKPOINT_CALLS: number
   EPOCH: string
@@ -158,6 +159,9 @@ export function buildConfig(args: any, log: Runtime['log']): RunConfig {
     // A lane brief (a cheap scout gathers the lane's issues, references, code anchors and commands)
     // before the implementation agent starts, so the expensive agent does not explore with dozens of lookups.
     BRIEF: A.brief !== false,
+    // Probe the agent types before any work (see preflight): the run skill passes false to every
+    // workflow of a launch but one, and on a relaunch in the same session.
+    PROBE: A.probe !== false,
     // An implementation agent returns "checkpoint" to hand over to a fresh agent with an empty context;
     // checkpoints are not failures and do not use the restart budget.
     // The arg wins over the profile; a value that is not a whole number in range falls back.

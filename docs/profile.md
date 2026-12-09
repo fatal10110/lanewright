@@ -139,8 +139,10 @@ That records the approval and queues a merge request from `<slug>/owner`; the me
 passes only for the approved head, or for a clean branch update of it (`lw head-check`: merges of
 the base whose tree is exactly the automatic merge; a hand-resolved conflict or extra edits need a
 new approval). If that merge does not happen (a conflict, a failed check), the merge agent records
-`awaiting_owner` with what is left in the lane's notes. Dependents of an `awaiting_owner` lane are
-skipped; relaunch with a new epoch once it has merged.
+`awaiting_owner` with what is left in the lane's notes. Dependents of an `awaiting_owner` lane
+are skipped in a waves or tracks run (a lane whose dep is not merged is recorded `skipped`; a
+relaunch with a new epoch runs it once the dep has merged) and stay pending in a dependency-graph
+run (`lw claim` lists them under `waiting_owner`); relaunch with a new epoch once it has merged.
 
 The protection is in the prompts and the merger: no lane agent is told the approval command, a
 lane's own requests never merge it, and only the session the owner talks to runs `owner-approve`,
@@ -235,10 +237,12 @@ deferred-tool list, and none can spawn agents:
 | `lw-deliver` | Write, Bash | small | 5 |
 | `lw-scout`, `lw-runner` | Bash, Read | small | 25, 20 |
 
-`models` in the profile (or `args.models`) overrides the model per role. Every agent but `impl` and `review` also runs at an effort of its own (`low`; `efforts` in the profile overrides it per role), because an agent that sets none inherits the session's effort, which a mechanical agent does not need. Each workflow first runs a
-one-word probe agent per role it uses: when a type is missing it runs `lw stop` (so the other
-workflows wind down) and fails with the install hint before any lane starts, unless the profile
-sets that role's `agentTypes` to `[]`. After installing, start a new session, `lw resume` and
+`models` in the profile (or `args.models`) overrides the model per role. Every agent but `impl` and `review` also runs at an effort of its own (`low`; `efforts` in the profile overrides it per role), because an agent that sets none inherits the session's effort, which a mechanical agent does not need. The first workflow of a launch
+runs a one-word probe agent per role the run uses (every workflow's roles, not only its own; the
+run arg `probe: false` turns the probes off, and the run skill passes it to every other workflow of
+the launch, since agent types are session-wide): when a type is missing it runs `lw stop` (so the
+other workflows wind down) and fails with the install hint before any lane starts, unless the
+profile sets that role's `agentTypes` to `[]`. After installing, start a new session, `lw resume` and
 relaunch. `lw agents` lists the types and their settings; `lw agents --install` copies them into a
 project and never overwrites a copy edited there unless given `--force`. The polling run args
 (`waitCalls`, `takeCalls`; by default 3420 / `waitSecs`, 12 at 270 s) are capped at 30 to stay under `lw-coord`'s turn cap.

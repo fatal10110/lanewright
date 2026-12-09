@@ -33,11 +33,18 @@ export function statusPrompt(c: RunConfig) {
   return `Run exactly this Bash command (timeout 600000) and return its "lines" array verbatim: ${lw.status(c)}`
 }
 
-export function barrierPrompt(c: RunConfig, wi: any, finish: any) {
+// outcomes: lanes this engine ended without an agent (skipped, failed, not started). The first step
+// records them with one lw state call, so the state shows them; a re-run barrier repeats nothing.
+export function barrierPrompt(c: RunConfig, wi: any, finish: any, outcomes: readonly { slug: string, status: string, notes?: string }[] = []) {
+  const record = outcomes.map(o => {
+    const notes = String(o.notes || '').replace(/\s+/g, ' ').slice(0, 200).replace(/'/g, "'\\''")
+    return lw.state(c, { lane: o.slug, set: [`status=${o.status}`, `'notes=${notes}'`] })
+  }).join(' ; ')
+  const n = record ? 1 : 0
   return `You are a wave barrier. Run only these commands, each in its own Bash call with timeout 600000, copied exactly:
-1. ${lw.barrier(c, { epoch: c.EPOCH, wave: wi, track: c.TRACK, tracks: c.TRACKS, wait: c.WAIT_SECS })}
+${record ? `1. It records lanes this run ended without an agent; run it once and ignore its output: ${record}\n` : ''}${n + 1}. ${lw.barrier(c, { epoch: c.EPOCH, wave: wi, track: c.TRACK, tracks: c.TRACKS, wait: c.WAIT_SECS })}
    While it prints "passed": false without "stop", run it again: at most 30 runs.
-${finish ? `2. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}\n` : ''}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).`
+${finish ? `${n + 2}. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}\n` : ''}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).`
 }
 
 // Worker role: claim lanes from the dependency graph. --done reports the lanes this worker finished

@@ -310,6 +310,9 @@ ${lane}`;
       // A lane brief (a cheap scout gathers the lane's issues, references, code anchors and commands)
       // before the implementation agent starts, so the expensive agent does not explore with dozens of lookups.
       BRIEF: A.brief !== false,
+      // Probe the agent types before any work (see preflight): the run skill passes false to every
+      // workflow of a launch but one, and on a relaunch in the same session.
+      PROBE: A.probe !== false,
       // An implementation agent returns "checkpoint" to hand over to a fresh agent with an empty context;
       // checkpoints are not failures and do not use the restart budget.
       // The arg wins over the profile; a value that is not a whole number in range falls back.
@@ -540,11 +543,17 @@ ${lw.drain(c, { lane: L.slug, box: "impl", kinds: ["final"], history: true })} ;
   function statusPrompt(c) {
     return `Run exactly this Bash command (timeout 600000) and return its "lines" array verbatim: ${lw.status(c)}`;
   }
-  function barrierPrompt(c, wi, finish) {
+  function barrierPrompt(c, wi, finish, outcomes = []) {
+    const record = outcomes.map((o) => {
+      const notes = String(o.notes || "").replace(/\s+/g, " ").slice(0, 200).replace(/'/g, "'\\''");
+      return lw.state(c, { lane: o.slug, set: [`status=${o.status}`, `'notes=${notes}'`] });
+    }).join(" ; ");
+    const n = record ? 1 : 0;
     return `You are a wave barrier. Run only these commands, each in its own Bash call with timeout 600000, copied exactly:
-1. ${lw.barrier(c, { epoch: c.EPOCH, wave: wi, track: c.TRACK, tracks: c.TRACKS, wait: c.WAIT_SECS })}
+${record ? `1. It records lanes this run ended without an agent; run it once and ignore its output: ${record}
+` : ""}${n + 1}. ${lw.barrier(c, { epoch: c.EPOCH, wave: wi, track: c.TRACK, tracks: c.TRACKS, wait: c.WAIT_SECS })}
    While it prints "passed": false without "stop", run it again: at most 30 runs.
-${finish ? `2. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}
+${finish ? `${n + 2}. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}
 ` : ""}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).`;
   }
   function claimPrompt(c, done, calls, holding, finals = []) {
@@ -1182,7 +1191,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       }
       const runOne = async (L) => {
         const prev = STATE[L.slug];
-        const retrying = RETRY.includes(L.slug) && !(prev && prev.status === "merged");
+        const retrying = (RETRY.includes(L.slug) || prev && prev.status === "skipped") && !(prev && prev.status === "merged");
         if (prev && DONE_BEFORE.includes(prev.status) && !retrying) return { slug: L.slug, status: prev.status, pr: prev.pr, resumed: true };
         const same = (L.deps || []).filter((d) => settled[d]);
         const sameSt = await Promise.all(same.map((d) => settled[d].p));
@@ -1192,11 +1201,11 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         });
         if (bad.length) {
           log(`${L.slug}: skipped, deps not merged: ${bad.join(", ")}`);
-          return { slug: L.slug, status: "skipped", notes: "deps not merged: " + bad.join(", ") };
+          return { slug: L.slug, status: "skipped", notes: "deps not merged: " + bad.join(", "), record: true };
         }
         const retryPrev = prev && retrying ? Object.assign({}, prev, { status: "active" }) : prev;
         if (prev && retrying) L.retriedFrom = prev.status;
-        const notStarted = { slug: L.slug, status: "stopped", notes: "run stopping: lane not started" };
+        const notStarted = { slug: L.slug, status: "stopped", notes: "run stopping: lane not started", record: true };
         if (ctx.STOPPING) return notStarted;
         return withHot(ctx, L.hot || [], () => laneSem(() => ctx.STOPPING ? notStarted : lifecycle(ctx, L, retryPrev, retrying)));
       };
@@ -1205,7 +1214,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         try {
           r = await runOne(L);
         } catch (e) {
-          r = { slug: L.slug, status: "failed", notes: String(e) };
+          r = { slug: L.slug, status: "failed", notes: String(e), record: true };
         }
         if (r.status === "stopped") ctx.STOPPING = true;
         settled[L.slug].res(r.status);
@@ -1213,10 +1222,11 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         return r;
       }));
       results.push(...rs.filter(Boolean));
+      const outcomes = rs.filter((r) => r && r.record).map((r) => ({ slug: r.slug, status: r.status, notes: r.notes }));
       log(`track ${TRACK}: wave ${wi + 1} done (${rs.filter((r) => r && r.status === "merged").length}/${mine.length} merged); waiting for the other tracks`);
       let b = null;
       for (let tries = 0; tries < 20; tries++) {
-        b = await agentAs(ctx, "coord", barrierPrompt(ctx, wi, wi === waves.length - 1), { label: `barrier:w${wi + 1}`, phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA });
+        b = await agentAs(ctx, "coord", barrierPrompt(ctx, wi, wi === waves.length - 1, outcomes), { label: `barrier:w${wi + 1}`, phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA });
         if (b && (b.passed || b.stop)) break;
       }
       if (!b || b.stop || !b.passed) {
@@ -1329,9 +1339,8 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
 
   // src/engine/main.ts
   function rolesUsed(c) {
-    if (c.ROLE === "merger") return ["coord", "merge", "deliver"];
-    if (c.ROLE === "helper") return ["coord", "deliver"].concat(Object.values(c.HELPERS_DEF).filter((h) => !h.agentType).map((h) => h.role || "scout"));
-    return ["coord", c.BRIEF ? "brief" : null, "impl", "review"];
+    const helpers = Object.values(c.HELPERS_DEF).filter((h) => !h.agentType).map((h) => h.role || "scout");
+    return ["coord", "merge", "deliver", c.BRIEF ? "brief" : null, "impl", "review"].concat(helpers);
   }
   async function preflight(ctx) {
     const roles = [...new Set(rolesUsed(ctx).filter((r) => r && !ctx.DEFAULT_OK.has(r)))];
@@ -1352,7 +1361,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
   }
   async function main(rt, args) {
     const ctx = buildContext(args, rt);
-    await preflight(ctx);
+    if (ctx.PROBE) await preflight(ctx);
     if (ctx.ROLE === "merger") return await mergerMain(ctx);
     if (ctx.ROLE === "helper") return await helperMain(ctx);
     if (ctx.ROLE === "worker") return await workerMain(ctx);

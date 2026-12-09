@@ -187,6 +187,13 @@ export function world(cap: number, scen: any) {
       assert.equal(postFinals(prompt), 1, 'the engine\'s final carries its data')
       return 'ok'
     }
+    if (kind === 'barrier') {
+      // The outcomes the engine decided alone ride in the barrier prompt as lw state calls; lw state
+      // keeps a merged lane as it is (kept_merged), like fakeClaim's --done.
+      for (const m of prompt.matchAll(/ state --run \S+ --lane (\S+) --set status=(\S+) --set 'notes=((?:[^']|'\\'')*)'/g)) {
+        if (!['merged', 'no_change'].includes((state[m[1]] || {}).status)) set(m[1], { status: m[2], notes: m[3].replace(/'\\''/g, "'") })
+      }
+    }
     if (kind === 'barrier') return { passed: !scen.$stop, stop: !!scen.$stop, lines: Object.entries(state).map(([k, v]) => `${k}|${v.status || 'active'}|${v.stage || ''}|${v.pr || ''}|${v.round || ''}`) }
     if (kind === 'take') {
       takes.push(prompt)

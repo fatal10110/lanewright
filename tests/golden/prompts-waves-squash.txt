@@ -400,6 +400,13 @@ You are a wave barrier. Run only these commands, each in its own Bash call with 
    While it prints "passed": false without "stop", run it again: at most 30 runs.
 2. If it passed: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run r1 --epoch 2 --track t1
 Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).
+======== barrierPrompt(last wave, outcomes) ========
+You are a wave barrier. Run only these commands, each in its own Bash call with timeout 600000, copied exactly:
+1. It records lanes this run ended without an agent; run it once and ignore its output: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright state --run r1 --lane beta --set status=skipped --set 'notes=deps not merged: alpha' ; node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright state --run r1 --lane gamma --set status=failed --set 'notes=Error: it'\''s broken'
+2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright barrier --run r1 --epoch 2 --wave 1 --track t1 --tracks t1,t2 --wait 270
+   While it prints "passed": false without "stop", run it again: at most 30 runs.
+3. If it passed: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run r1 --epoch 2 --track t1
+Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).
 ======== claimPrompt(first claim) ========
 You are a lane claimer. Run only this Bash command (timeout 600000), copied exactly:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r1 --worker t1 --epoch 2 --holding - --wait 270

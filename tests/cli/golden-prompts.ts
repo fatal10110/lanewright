@@ -93,6 +93,7 @@ export function prompts(c: RunConfig, L: any): Array<[string, string]> {
     ['statusPrompt', statusPrompt(c)],
     ['barrierPrompt(wave 0)', barrierPrompt(c, 0, false)],
     ['barrierPrompt(last wave)', barrierPrompt(c, 1, true)],
+    ['barrierPrompt(last wave, outcomes)', barrierPrompt(c, 1, true, [{ slug: 'beta', status: 'skipped', notes: 'deps not merged: alpha' }, { slug: 'gamma', status: 'failed', notes: "Error: it's\nbroken" }])],
     ['claimPrompt(first claim)', claimPrompt(c, [], c.WAIT_CALLS, [])],
     ['claimPrompt(with done and holding)', claimPrompt(c, ['alpha=merged', 'gamma=failed'], 1, ['beta'])],
     ['claimPrompt(with a final)', claimPrompt(c, ['alpha=merged'], c.WAIT_CALLS, [], [{ slug: 'alpha', data: { reason: 'merged', merge_sha: "it's-abc123" } }])],
