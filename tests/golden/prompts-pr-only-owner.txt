@@ -352,6 +352,17 @@ Return the last output: messages (seq, kind, and data re-encoded as a JSON strin
 ======== deliverFinalPrompt ========
 Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r3 --lane beta --box impl --kind final --once --data '{"reason":"merged","merge_sha":"it\u0027s-abc123"}' --set status=merged
+======== implWatchPrompt ========
+You are a mailbox watcher. Run only this command in one Bash call with timeout 600000, copied exactly; do nothing else:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r3 --lane beta --box impl --peek --wait 270
+While its output has "timeout": true and no "stop", run it again: at most 12 recv runs in total.
+Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.
+======== laneEndPrompt(merged) ========
+Run only these commands in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r3 --lane beta --box impl --kind final --once --data '{"reason":"merged","merge_sha":"it\u0027s-abc123"}' --set status=merged ; node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright worktree --run r3 --lane beta --remove
+======== laneEndPrompt(not merged) ========
+Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r3 --lane beta --box impl --kind final --once --data '{"reason":"ready"}' --set status=ready
 ======== giveUpPrompt ========
 Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r3 --lane beta --box review --kind blocked --once --data '{"reason":"implementation agent exited too often"}'
