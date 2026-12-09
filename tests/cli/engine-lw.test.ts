@@ -52,6 +52,8 @@ const CASES: Case[] = [
   ['send', lw.send(C, { lane: 'alpha', box: 'impl', kind: 'final', once: true, data, set: ['status=merged'] }),
     { cmd: 'send', lane: 'alpha', box: 'impl', kind: 'final', once: true, data: JSON.stringify(data).replace(/'/g, '\\u0027'), set: ['status=merged'] }],
   ['send', lw.send(C, { lane: 'alpha', box: 'review', kind: 'ready', data: { pr: 7 } }), { once: false, set: null }],
+  ['state', lw.state(C, { lane: 'alpha', set: ['round=<N>', 'stage=merge'] }), { cmd: 'state', set: ['round=<N>', 'stage=merge'] }],
+  ['send', lw.send(C, { lane: 'alpha', box: 'impl', kind: 'review', data: "'{\"round\":<N>}'", set: ['round=<N>', 'stage=fix'] }), { cmd: 'send', kind: 'review', data: '{"round":<N>}', set: ['round=<N>', 'stage=fix'] }],
   ['recv', lw.recv(C, { lane: 'alpha', box: 'review', peek: true, wait: 570 }), { cmd: 'recv', peek: true, wait: 570 }],
   ['recv', lw.recv(C, { lane: 'alpha', box: 'impl', wait: 570 }), { peek: false, box: 'impl' }],
   ['drain', lw.drain(C, { lane: 'alpha', box: 'impl', kinds: ['final'], history: true }), { cmd: 'drain', kinds: 'final', history: true }],
