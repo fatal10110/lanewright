@@ -231,6 +231,16 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--history', type: 'flag', help: 'also retire messages of these kinds already read' }] },
   { name: 'state', help: "read or update a lane's state (--set prints touched as a count, plus outside_touches)", args: [lane, { name: '--set', extend: true, help: 'key=value [key=value ...]' }] },
   { name: 'status', help: "every lane's state of a run" },
+  { name: 'metrics', run: false, help: "report what a run's agents cost, per role, lane and model, from the agent transcripts (read-only)", args: [
+    { name: '--run', dest: 'report_run', required: true },
+    { name: '--transcripts', required: true, help: 'a directory holding the agents\' transcripts (agent-*.jsonl and agent-*.meta.json), searched recursively' },
+    { name: '--compare', help: 'a second run to report beside the first, with the differences' },
+    { name: '--compare-transcripts', help: "the second run's transcripts, when not in --transcripts" },
+    { name: '--gap', type: 'float', default: 300, help: 'seconds between two responses above which the later one follows a wait' },
+    { name: '--w-input', type: 'float', default: 1, help: 'weight of an input token' },
+    { name: '--w-cache-read', type: 'float', default: 0.1, help: 'weight of a cache read token' },
+    { name: '--w-cache-write', type: 'float', default: 1.25, help: 'weight of a cache write token' },
+    { name: '--w-output', type: 'float', default: 5, help: 'weight of an output token' }] },
   { name: 'watch', help: 'wait for the next change of a run (a lane ended, its first PR, a wait on a holder, the run end)', args: [wait()] },
   { name: 'ask', help: 'ask a helper agent through the helper broker', args: [
     { name: '--from', dest: 'sender', required: true, help: '<lane>/<role>' }, { name: '--type', required: true },

@@ -97,9 +97,9 @@ function pyGet(obj, key, dflt = null) {
   return isObject(obj) && Object.hasOwn(obj, key) ? obj[key] : dflt;
 }
 function pyEq(a, b) {
-  const num = (v) => typeof v === "boolean" ? Number(v) : v;
+  const num2 = (v) => typeof v === "boolean" ? Number(v) : v;
   if ((typeof a === "number" || typeof a === "boolean") && (typeof b === "number" || typeof b === "boolean")) {
-    return num(a) === num(b);
+    return num2(a) === num2(b);
   }
   if (a === void 0) a = null;
   if (b === void 0) b = null;
@@ -459,6 +459,17 @@ var COMMANDS = [
   ] },
   { name: "state", help: "read or update a lane's state (--set prints touched as a count, plus outside_touches)", args: [lane, { name: "--set", extend: true, help: "key=value [key=value ...]" }] },
   { name: "status", help: "every lane's state of a run" },
+  { name: "metrics", run: false, help: "report what a run's agents cost, per role, lane and model, from the agent transcripts (read-only)", args: [
+    { name: "--run", dest: "report_run", required: true },
+    { name: "--transcripts", required: true, help: "a directory holding the agents' transcripts (agent-*.jsonl and agent-*.meta.json), searched recursively" },
+    { name: "--compare", help: "a second run to report beside the first, with the differences" },
+    { name: "--compare-transcripts", help: "the second run's transcripts, when not in --transcripts" },
+    { name: "--gap", type: "float", default: 300, help: "seconds between two responses above which the later one follows a wait" },
+    { name: "--w-input", type: "float", default: 1, help: "weight of an input token" },
+    { name: "--w-cache-read", type: "float", default: 0.1, help: "weight of a cache read token" },
+    { name: "--w-cache-write", type: "float", default: 1.25, help: "weight of a cache write token" },
+    { name: "--w-output", type: "float", default: 5, help: "weight of an output token" }
+  ] },
   { name: "watch", help: "wait for the next change of a run (a lane ended, its first PR, a wait on a holder, the run end)", args: [wait()] },
   { name: "ask", help: "ask a helper agent through the helper broker", args: [
     { name: "--from", dest: "sender", required: true, help: "<lane>/<role>" },
@@ -687,7 +698,7 @@ async function readStdin(stream = process.stdin) {
 }
 
 // src/cli/config.ts
-var NO_STATE_COMMANDS = /* @__PURE__ */ new Set(["profile", "validate", "pause", "graph"]);
+var NO_STATE_COMMANDS = /* @__PURE__ */ new Set(["profile", "validate", "pause", "graph", "metrics"]);
 var STATE_REQUIRED = "--state (or LW_STATE) is required: the state dir that `lw profile --write` printed";
 function branchPatternError(src) {
   if (typeof src !== "string") return `must be a string, not ${pyRepr(src)}`;
@@ -3282,13 +3293,415 @@ async function cmdLanded(a, ctx) {
   return c.failed.length ? 1 : 0;
 }
 
-// src/cli/profile.ts
-import { mkdirSync as mkdirSync11, readFileSync as readFileSync8 } from "node:fs";
-import { basename as basename5, dirname as dirname6, isAbsolute as isAbsolute2, join as join16 } from "node:path";
+// src/cli/metrics-report.ts
+import { readdirSync as readdirSync3, readFileSync as readFileSync8 } from "node:fs";
+import { join as join16 } from "node:path";
 var isObj3 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+var num = (v) => typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+function ratesOf(pricing) {
+  const res = /* @__PURE__ */ new Map();
+  if (!isObj3(pricing)) return res;
+  for (const [model, r] of Object.entries(pricing)) {
+    if (!isObj3(r) || typeof r.input !== "number" || typeof r.output !== "number") continue;
+    const rate = (k, ratio) => typeof r[k] === "number" ? r[k] : r.input * ratio;
+    res.set(model, { input: r.input, output: r.output, cacheRead: rate("cacheRead", 0.1), cacheWrite: rate("cacheWrite", 1.25) });
+  }
+  return res;
+}
+function pricingError(pricing) {
+  if (pricing === null || pricing === void 0) return null;
+  const what = 'pricing maps a model name to its prices per million tokens: {"input": n, "output": n} and optionally "cacheRead" and "cacheWrite", numbers of at least 0';
+  if (!isObj3(pricing)) return what;
+  for (const r of Object.values(pricing)) {
+    if (!isObj3(r) || !Object.keys(r).every((k) => ["input", "output", "cacheRead", "cacheWrite"].includes(k))) return what;
+    if (!["input", "output"].every((k) => typeof r[k] === "number")) return what;
+    if (!Object.values(r).every((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)) return what;
+  }
+  return null;
+}
+function agentFiles(dir) {
+  const found = [];
+  const walk = (d) => {
+    let entries;
+    try {
+      entries = readdirSync3(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries.sort((x, y) => x.name < y.name ? -1 : x.name > y.name ? 1 : 0)) {
+      if (e.isDirectory()) walk(join16(d, e.name));
+      else if (e.isFile() && /^agent-.+\.jsonl$/.test(e.name)) found.push(join16(d, e.name));
+    }
+  };
+  walk(dir);
+  return found;
+}
+function promptText(rec) {
+  const m = rec.message;
+  const c = isObj3(m) ? m.content : void 0;
+  if (typeof c === "string") return c;
+  if (!Array.isArray(c)) return "";
+  return c.map((b) => isObj3(b) && b.type === "text" && typeof b.text === "string" ? b.text : "").join("\n");
+}
+var runOf = (text) => /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null;
+function laneOf(label, prompt) {
+  const l = /^([a-z][a-z-]*):([a-z0-9][a-z0-9-]*)(#\d+)?$/.exec(label);
+  if (l && l[1] !== "probe" && fullmatch(SLUG_RE, l[2])) return l[2];
+  const p = /--lane[ =]["']?([a-z0-9][a-z0-9-]*)/.exec(prompt) ?? /lanes\/([a-z0-9][a-z0-9-]*)/.exec(prompt);
+  return p ? p[1] : null;
+}
+var roleOf = (agentType) => {
+  if (typeof agentType !== "string" || !agentType) return "unknown";
+  const t = agentType.slice(agentType.lastIndexOf(":") + 1);
+  return t.startsWith("lw-") && t.length > 3 ? t.slice(3) : t;
+};
+function parseResponse(rec, ts) {
+  const msg = rec.message;
+  const u = isObj3(msg.usage) ? msg.usage : {};
+  const model = typeof msg.model === "string" ? msg.model : "unknown";
+  const details = isObj3(u.output_tokens_details) ? u.output_tokens_details : {};
+  const extras = [];
+  if (Array.isArray(u.iterations)) {
+    for (const it of u.iterations) {
+      if (!isObj3(it) || it.type === "message") continue;
+      extras.push({
+        model: typeof it.model === "string" ? it.model : model,
+        input: num(it.input_tokens),
+        cacheRead: num(it.cache_read_input_tokens),
+        cacheWrite: num(it.cache_creation_input_tokens),
+        output: num(it.output_tokens)
+      });
+    }
+  }
+  return {
+    ts,
+    model,
+    input: num(u.input_tokens),
+    cacheRead: num(u.cache_read_input_tokens),
+    cacheWrite: num(u.cache_creation_input_tokens),
+    output: num(u.output_tokens),
+    thinking: num(details.thinking_tokens),
+    extras
+  };
+}
+function readAgent(file) {
+  const meta = readJson(file.replace(/\.jsonl$/, ".meta.json"), null);
+  const m = isObj3(meta) ? meta : {};
+  const label = typeof m.description === "string" ? m.description : "";
+  const responses = [];
+  const seen = /* @__PURE__ */ new Set();
+  const prompts = [];
+  let text = "";
+  try {
+    text = readFileSync8(file, "utf8");
+  } catch {
+  }
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let rec;
+    try {
+      rec = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isObj3(rec)) continue;
+    if (rec.type === "user") {
+      if (prompts.length < 5) prompts.push(promptText(rec));
+      continue;
+    }
+    if (rec.type !== "assistant" || !isObj3(rec.message)) continue;
+    const id = rec.message.id ?? rec.requestId;
+    if (typeof id === "string" && id) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
+    const t = typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) / 1e3 : NaN;
+    responses.push(parseResponse(rec, Number.isFinite(t) ? t : null));
+  }
+  const prompt = prompts.join("\n");
+  return { file, role: roleOf(m.agentType), lane: laneOf(label, prompt), run: runOf(prompt), responses };
+}
+var Tally = class {
+  agents = 0;
+  turns = 0;
+  contextSum = 0;
+  contextMax = 0;
+  input = 0;
+  cacheRead = 0;
+  cacheWrite = 0;
+  output = 0;
+  thinking = 0;
+  weighted = 0;
+  afterWait = 0;
+  cacheMisses = 0;
+  advisorCalls = 0;
+  advisorInput = 0;
+  advisorOutput = 0;
+  advisorWeighted = 0;
+  cost = 0;
+  models = /* @__PURE__ */ new Set();
+  stage = /* @__PURE__ */ new Map();
+  round = /* @__PURE__ */ new Map();
+};
+var weigh = (w, x) => w.input * x.input + w.cacheRead * x.cacheRead + w.cacheWrite * x.cacheWrite + w.output * x.output;
+var costOf = (r, x) => (r.input * x.input + r.cacheRead * x.cacheRead + r.cacheWrite * x.cacheWrite + r.output * x.output) / 1e6;
+var round = (n, places) => Math.round(n * 10 ** places) / 10 ** places;
+function readEvents(state, run) {
+  if (state === null) return null;
+  const file = join16(state, run, METRICS_FILE);
+  if (!exists(file)) return null;
+  const ev = { calls: 0, stateChanges: 0, byCmd: /* @__PURE__ */ new Map(), lanes: /* @__PURE__ */ new Map() };
+  const cur = /* @__PURE__ */ new Map();
+  let text = "";
+  try {
+    text = readFileSync8(file, "utf8");
+  } catch {
+    return null;
+  }
+  for (const line of text.split("\n")) {
+    let rec;
+    try {
+      rec = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isObj3(rec) || typeof rec.ts !== "number") continue;
+    if (rec.ev === "state" && typeof rec.lane === "string") {
+      const now = cur.get(rec.lane) ?? { stage: "-", round: "-" };
+      if (rec.stage !== void 0) now.stage = String(rec.stage);
+      if (rec.round !== void 0) now.round = String(rec.round);
+      cur.set(rec.lane, now);
+      const tl = ev.lanes.get(rec.lane) ?? [];
+      tl.push({ ts: rec.ts, ...now });
+      ev.lanes.set(rec.lane, tl);
+      ev.stateChanges++;
+    } else if (typeof rec.cmd === "string") {
+      const c = ev.byCmd.get(rec.cmd) ?? { calls: 0, took: 0, timeouts: 0 };
+      c.calls++;
+      c.took += num(rec.took);
+      if (rec.outcome === "timeout") c.timeouts++;
+      ev.byCmd.set(rec.cmd, c);
+      ev.calls++;
+    }
+  }
+  for (const tl of ev.lanes.values()) tl.sort((a, b) => a.ts - b.ts);
+  return ev;
+}
+function report(run, agents, o) {
+  const mine = agents.filter((a) => a.run === run);
+  const roles = /* @__PURE__ */ new Map();
+  const lanes = /* @__PURE__ */ new Map();
+  const models = /* @__PURE__ */ new Map();
+  const total = new Tally();
+  const unpriced = /* @__PURE__ */ new Set();
+  const at = (m, k) => {
+    let t = m.get(k);
+    if (!t) m.set(k, t = new Tally());
+    return t;
+  };
+  const priced = o.rates.size > 0;
+  for (const a of mine) {
+    const groups = [total, at(roles, a.role)];
+    if (a.lane !== null) groups.push(at(lanes, a.lane));
+    for (const g of groups) g.agents++;
+    const timeline = a.lane !== null ? o.events?.lanes.get(a.lane) : void 0;
+    let prev = null;
+    for (const r of a.responses) {
+      const context = r.input + r.cacheRead + r.cacheWrite;
+      const w = weigh(o.weights, r);
+      const rate = o.rates.get(r.model);
+      const cost = rate ? costOf(rate, r) : 0;
+      if (priced && !rate) unpriced.add(r.model);
+      const waited = prev !== null && r.ts !== null && r.ts - prev > o.gap;
+      const miss = waited && r.cacheWrite > context / 2;
+      let weighted = w;
+      let stageKey = null;
+      let roundKey = null;
+      if (timeline && r.ts !== null) {
+        let now = { stage: "-", round: "-" };
+        for (const s of timeline) if (s.ts <= r.ts) now = s;
+        stageKey = now.stage;
+        roundKey = now.round;
+      }
+      const mt = at(models, r.model);
+      mt.turns++;
+      mt.input += r.input;
+      mt.cacheRead += r.cacheRead;
+      mt.cacheWrite += r.cacheWrite;
+      mt.output += r.output;
+      mt.weighted += w;
+      mt.cost += cost;
+      for (const x of r.extras) {
+        const xw = weigh(o.weights, x);
+        const xr = o.rates.get(x.model);
+        if (priced && !xr) unpriced.add(x.model);
+        const xc = xr ? costOf(xr, x) : 0;
+        weighted += xw;
+        const et = at(models, x.model);
+        et.input += x.input;
+        et.cacheRead += x.cacheRead;
+        et.cacheWrite += x.cacheWrite;
+        et.output += x.output;
+        et.weighted += xw;
+        et.cost += xc;
+        for (const g of groups) {
+          g.advisorCalls++;
+          g.advisorInput += x.input + x.cacheRead + x.cacheWrite;
+          g.advisorOutput += x.output;
+          g.advisorWeighted += xw;
+          g.cost += xc;
+        }
+      }
+      for (const g of groups) {
+        g.turns++;
+        g.contextSum += context;
+        g.contextMax = Math.max(g.contextMax, context);
+        g.input += r.input;
+        g.cacheRead += r.cacheRead;
+        g.cacheWrite += r.cacheWrite;
+        g.output += r.output;
+        g.thinking += r.thinking;
+        g.weighted += weighted;
+        g.cost += cost;
+        if (waited) g.afterWait++;
+        if (miss) g.cacheMisses++;
+        g.models.add(r.model);
+      }
+      if (stageKey !== null && roundKey !== null && a.lane !== null) {
+        const lt = at(lanes, a.lane);
+        lt.stage.set(stageKey, (lt.stage.get(stageKey) ?? 0) + weighted);
+        lt.round.set(roundKey, (lt.round.get(roundKey) ?? 0) + weighted);
+      }
+      if (r.ts !== null) prev = r.ts;
+    }
+  }
+  const row = (t, share = true) => {
+    const res2 = {
+      agents: t.agents,
+      turns: t.turns,
+      turns_per_agent: t.agents ? round(t.turns / t.agents, 1) : 0,
+      context_per_turn: t.turns ? Math.round(t.contextSum / t.turns) : 0,
+      max_context: t.contextMax,
+      input: t.input,
+      cache_read: t.cacheRead,
+      cache_write: t.cacheWrite,
+      output: t.output,
+      thinking: t.thinking,
+      weighted: round(t.weighted, 2)
+    };
+    if (share) res2.share = total.weighted ? round(t.weighted / total.weighted, 4) : 0;
+    res2.after_wait = t.afterWait;
+    res2.cache_misses = t.cacheMisses;
+    res2.advisor = { calls: t.advisorCalls, input: t.advisorInput, output: t.advisorOutput, weighted: round(t.advisorWeighted, 2) };
+    res2.models = [...t.models].sort();
+    if (priced) res2.cost = round(t.cost, 4);
+    return res2;
+  };
+  const sorted = (m, key) => [...m.entries()].sort((x, y) => y[1].weighted - x[1].weighted || (x[0] < y[0] ? -1 : 1)).map(([k, t]) => ({ [key]: k, ...row(t) }));
+  const laneRows = [...lanes.entries()].sort((x, y) => y[1].weighted - x[1].weighted || (x[0] < y[0] ? -1 : 1)).map(([lane2, t]) => {
+    const r = { lane: lane2, ...row(t) };
+    if (o.events?.lanes.has(lane2)) {
+      r.by_stage = Object.fromEntries([...t.stage.entries()].map(([k, v]) => [k, round(v, 2)]));
+      r.by_round = Object.fromEntries([...t.round.entries()].map(([k, v]) => [k, round(v, 2)]));
+    }
+    return r;
+  });
+  const modelRows = [...models.entries()].sort((x, y) => x[0] < y[0] ? -1 : 1).map(([model, t]) => {
+    const r = row(t);
+    return {
+      model,
+      responses: t.turns,
+      input: r.input,
+      cache_read: r.cache_read,
+      cache_write: r.cache_write,
+      output: r.output,
+      weighted: r.weighted,
+      ...priced ? { cost: r.cost } : {}
+    };
+  });
+  const res = {
+    run,
+    agents: mine.length,
+    responses: total.turns,
+    total: row(total, false),
+    roles: sorted(roles, "role"),
+    lanes: laneRows,
+    models: modelRows
+  };
+  if (priced) res.unpriced_models = [...unpriced].sort();
+  if (o.events) {
+    res.events = {
+      calls: o.events.calls,
+      state_changes: o.events.stateChanges,
+      by_cmd: Object.fromEntries([...o.events.byCmd.entries()].sort((x, y) => x[0] < y[0] ? -1 : 1).map(([cmd, c]) => [cmd, { calls: c.calls, took: round(c.took, 1), timeouts: c.timeouts }]))
+    };
+  }
+  return res;
+}
+function delta(a, b) {
+  const pick = (r) => ({
+    agents: Number(r?.agents ?? 0),
+    turns: Number(r?.turns ?? 0),
+    context_per_turn: Number(r?.context_per_turn ?? 0),
+    weighted: Number(r?.weighted ?? 0),
+    thinking: Number(r?.thinking ?? 0)
+  });
+  const diff2 = (x, y) => {
+    const p = pick(x);
+    const q = pick(y);
+    return {
+      agents: q.agents - p.agents,
+      turns: q.turns - p.turns,
+      context_per_turn: q.context_per_turn - p.context_per_turn,
+      weighted: round(q.weighted - p.weighted, 2),
+      thinking: q.thinking - p.thinking
+    };
+  };
+  const rolesA = new Map(a.roles.map((r) => [r.role, r]));
+  const rolesB = new Map(b.roles.map((r) => [r.role, r]));
+  const names = [.../* @__PURE__ */ new Set([...rolesA.keys(), ...rolesB.keys()])].sort();
+  return {
+    total: diff2(a.total, b.total),
+    roles: names.map((role) => ({ role, ...diff2(rolesA.get(role), rolesB.get(role)) }))
+  };
+}
+async function cmdMetrics(a, ctx) {
+  const run = String(a.report_run);
+  if (!fullmatch(NAME_RE, run)) throw new CliError(`lw metrics: --run ${JSON.stringify(run)} is not a run id`);
+  const compare = typeof a.compare === "string" && a.compare ? a.compare : null;
+  if (compare !== null && !fullmatch(NAME_RE, compare)) throw new CliError(`lw metrics: --compare ${JSON.stringify(compare)} is not a run id`);
+  const dir = resolvePath(String(a.transcripts), ctx.cwd);
+  if (!exists(dir)) throw new CliError(`lw metrics: no such directory: ${dir}`);
+  const weights = { input: Number(a.w_input), cacheRead: Number(a.w_cache_read), cacheWrite: Number(a.w_cache_write), output: Number(a.w_output) };
+  if (Object.values(weights).some((v) => !Number.isFinite(v) || v < 0)) throw new CliError("lw metrics: the weights must be numbers of at least 0");
+  const state = ctx.config.state;
+  const profile = state === null ? null : readJson(join16(state, "profile.json"), null);
+  const rates = ratesOf(isObj3(profile) ? profile.pricing : null);
+  const load = (d) => agentFiles(d).map(readAgent);
+  const agents = load(dir);
+  const base = { weights, gap: Number(a.gap), rates };
+  const res = report(run, agents, { ...base, events: readEvents(state, run) });
+  res.transcripts = dir;
+  res.files = agents.length;
+  res.skipped = { other_runs: agents.filter((x) => x.run !== null && x.run !== run).length, no_run: agents.filter((x) => x.run === null).length };
+  res.weights = { input: weights.input, cache_read: weights.cacheRead, cache_write: weights.cacheWrite, output: weights.output };
+  res.gap_secs = base.gap;
+  if (compare !== null) {
+    const dir2 = typeof a.compare_transcripts === "string" && a.compare_transcripts ? resolvePath(a.compare_transcripts, ctx.cwd) : dir;
+    if (!exists(dir2)) throw new CliError(`lw metrics: no such directory: ${dir2}`);
+    const second = report(compare, dir2 === dir ? agents : load(dir2), { ...base, events: readEvents(state, compare) });
+    res.compare = { ...second, delta: delta(res, second) };
+  }
+  out(ctx, res);
+}
+
+// src/cli/profile.ts
+import { mkdirSync as mkdirSync11, readFileSync as readFileSync9 } from "node:fs";
+import { basename as basename5, dirname as dirname6, isAbsolute as isAbsolute2, join as join17 } from "node:path";
+var isObj4 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function readText2(path) {
   try {
-    return readFileSync8(path, "utf8");
+    return readFileSync9(path, "utf8");
   } catch (e) {
     throw new CliError(`cannot read ${path}: ${e.message}`);
   }
@@ -3305,14 +3718,14 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
     if (e instanceof CliError) throw e;
     throw new CliError(`${f} is not JSON: ${e.message}`);
   }
-  if (!isObj3(raw)) throw new CliError(`${f}: the profile must be a JSON object`);
+  if (!isObj4(raw)) throw new CliError(`${f}: the profile must be a JSON object`);
   const inline = (v) => {
     if (typeof v === "string" && v.startsWith("@")) {
       const rel = v.slice(1);
       return stripNewlines(readText2(isAbsolute2(rel) ? rel : `${dir}/${rel}`));
     }
     if (Array.isArray(v)) return v.map(inline);
-    if (isObj3(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, inline(x)]));
+    if (isObj4(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, inline(x)]));
     return v;
   };
   const prof = inline(raw);
@@ -3325,18 +3738,18 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
   if (!fullmatch(REPO_RE, prof.repo)) errs.push("repo must be owner/name of the GitHub repository");
   prof.root = absp(pyTruthy(prof.root) ? prof.root : ".");
   const root = pyStr(prof.root);
-  if (!exists(join16(root, ".git"))) errs.push(`root ${root} is not a git checkout`);
+  if (!exists(join17(root, ".git"))) errs.push(`root ${root} is not a git checkout`);
   prof.worktrees = pyTruthy(absp(prof.worktrees)) ? absp(prof.worktrees) : `${root}-worktrees`;
   prof.state = pyTruthy(absp(prof.state)) ? absp(prof.state) : `${pyStr(prof.worktrees)}/.lanewright`;
   if (pyTruthy(prof.toolsDir)) prof.toolsDir = absp(prof.toolsDir);
   const paths = setdefault("paths", {});
-  if (!isObj3(paths)) throw new CliError(`${f}: paths must be an object`);
+  if (!isObj4(paths)) throw new CliError(`${f}: paths must be an object`);
   for (const [k, v] of Object.entries(paths)) {
     if (!fullmatch(NAME_RE, k) || typeof v !== "string") errs.push(`bad paths entry ${pyRepr(k)}`);
     else paths[k] = absp(v);
   }
   const skills = setdefault("skills", {});
-  if (!isObj3(skills)) throw new CliError(`${f}: skills must be an object`);
+  if (!isObj4(skills)) throw new CliError(`${f}: skills must be an object`);
   if (pyTruthy(skills.dir)) skills.dir = absp(skills.dir);
   setdefault("base", "main");
   const branch = setdefault("branch", DEFAULT_BRANCH);
@@ -3354,6 +3767,8 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
     errs.push("ciGraceSecs must be a number of seconds, 0 or more (0: no grace period)");
   }
   if (prof.metrics !== null && prof.metrics !== void 0 && typeof prof.metrics !== "boolean") errs.push("metrics must be true or false");
+  const pe = pricingError(prof.pricing);
+  if (pe !== null) errs.push(pe);
   for (const [k, min] of [["checkpointCalls", 1], ["maxCheckpoints", 0]]) {
     const v = prof[k];
     if (v !== null && v !== void 0 && !(typeof v === "number" && Number.isInteger(v) && v >= min)) {
@@ -3366,21 +3781,21 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
   }
   setdefault("requiredChecks", []);
   const helpers = setdefault("helpers", {});
-  if (!isObj3(helpers)) throw new CliError(`${f}: helpers must be an object`);
+  if (!isObj4(helpers)) throw new CliError(`${f}: helpers must be an object`);
   for (const [name, h] of Object.entries(helpers)) {
     if (!fullmatch(NAME_RE, name) || name === "merge") errs.push(`bad helper name ${pyRepr(name)}`);
-    if (!isObj3(h) || typeof h.describe !== "string") errs.push(`helper ${name}: needs a describe line`);
+    if (!isObj4(h) || typeof h.describe !== "string") errs.push(`helper ${name}: needs a describe line`);
     else if (h.role !== null && h.role !== void 0 && !pyIn(h.role, HELPER_ROLES)) {
       errs.push(`helper ${name}: role must be one of ${HELPER_ROLES.join(", ")} (or name a project agentType)`);
     }
   }
   const typeName = (t) => typeof t === "string" && pyStrip(t) !== "";
   const at = pyTruthy(prof.agentTypes) ? prof.agentTypes : {};
-  if (!isObj3(at) || Object.entries(at).some(([r, t]) => !pyIn(r, AGENT_ROLES) || !(t === null || typeName(t) || Array.isArray(t) && t.every(typeName)))) {
+  if (!isObj4(at) || Object.entries(at).some(([r, t]) => !pyIn(r, AGENT_ROLES) || !(t === null || typeName(t) || Array.isArray(t) && t.every(typeName)))) {
     errs.push(`agentTypes maps a role (${AGENT_ROLES.join(", ")}) to a type name, a list of them, or [] (the default subagent, every tool)`);
   }
   if (prof.efforts !== null && prof.efforts !== void 0) {
-    if (!isObj3(prof.efforts) || Object.entries(prof.efforts).some(([r, e]) => !pyIn(r, EFFORT_ROLES) || !pyIn(e, EFFORTS))) {
+    if (!isObj4(prof.efforts) || Object.entries(prof.efforts).some(([r, e]) => !pyIn(r, EFFORT_ROLES) || !pyIn(e, EFFORTS))) {
       errs.push(`efforts maps a role (${EFFORT_ROLES.join(", ")}) to an effort (${EFFORTS.join(", ")}); impl and review follow the lane's efforts (laneModels) or the session's`);
     }
   }
@@ -3418,7 +3833,7 @@ function laneModelsErrors(rules) {
   const errs = [];
   rules.forEach((r, i) => {
     const at = `laneModels[${i}]`;
-    if (!isObj3(r)) {
+    if (!isObj4(r)) {
       errs.push(`${at}: ${shape}`);
       return;
     }
@@ -3426,7 +3841,7 @@ function laneModelsErrors(rules) {
       if (k !== "when" && k !== "escalate" && !pyIn(k, LANE_MODEL_FIELDS)) errs.push(`${at}: unknown field ${pyRepr(k)}`);
     }
     if (r.when !== void 0 && r.when !== null) {
-      if (!isObj3(r.when)) errs.push(`${at}: when maps lane fields (labels, slug, milestone, ...) to regular expressions`);
+      if (!isObj4(r.when)) errs.push(`${at}: when maps lane fields (labels, slug, milestone, ...) to regular expressions`);
       else {
         for (const [f, re] of Object.entries(r.when)) {
           let ok = typeof re === "string";
@@ -3459,14 +3874,14 @@ async function cmdProfile(a, ctx) {
   if (a.write) {
     const st = prof.state;
     mkdirSync11(st, { recursive: true });
-    writeAtomic(join16(st, "profile.json"), pyJson(prof, 1));
+    writeAtomic(join17(st, "profile.json"), pyJson(prof, 1));
   }
   out(ctx, a.quiet ? { ok: true, state: prof.state, cli: prof.cli } : prof);
   return 0;
 }
 
 // src/cli/watch.ts
-import { join as join17 } from "node:path";
+import { join as join18 } from "node:path";
 var RUNNING = /* @__PURE__ */ new Set(["active", "claimed"]);
 var str = (v) => v === null || v === void 0 ? "" : pyStr(v);
 function snapshot(st, stateOf) {
@@ -3505,11 +3920,11 @@ function diff(states, cursor) {
   return { changes, next };
 }
 async function cmdWatch(a, ctx) {
-  const cursorFile = join17(runDir(ctx, a.run), "watch.json");
+  const cursorFile = join18(runDir(ctx, a.run), "watch.json");
   const budget = new LockBudget(a.wait);
   const deadline = nowSecs() + waitSecs(a.wait);
   for (; ; ) {
-    const found = await budget.with(join17(runDir(ctx, a.run), "watch.lock"), () => {
+    const found = await budget.with(join18(runDir(ctx, a.run), "watch.lock"), () => {
       const states = allStates(ctx, a.run);
       const cursor = asObj(readJson(cursorFile, {}));
       const { changes, next } = diff(states, cursor);
@@ -3553,6 +3968,7 @@ var HANDLERS = {
   claim: cmdClaim,
   "release-worker": cmdReleaseWorker,
   agents: cmdAgents,
+  metrics: cmdMetrics,
   profile: cmdProfile,
   worktree: cmdWorktree,
   "pr-state": cmdPrState,

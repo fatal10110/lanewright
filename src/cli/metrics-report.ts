@@ -1,0 +1,476 @@
+// `lw metrics`: a read-only report of what a run's agents cost, from the agent transcripts Claude
+// Code writes (one `agent-<id>.jsonl` and `agent-<id>.meta.json` per agent), not from the run's own
+// files. Per role (the agent type, `lw-<role>`), per lane and per model: agents, turns, context per
+// turn, weighted tokens and their share, turns after a wait and the cache misses among them,
+// thinking tokens, and a cost when the profile prices the models (`pricing`). The model names are
+// printed as the data holds them. The event log (`metrics.jsonl`, profile `metrics`) is joined when
+// the run has one: weighted tokens per lane stage and review round, and the calls per command.
+//
+// What a transcript holds (checked on a real run): a response is written as one record per
+// content block, each repeating the response's `message.id` and an identical `usage`; this reader
+// counts a response once, by that id, at the timestamp of its first record. A response's `usage`
+// covers its own tokens only: a call the model made to an advisor is listed in `usage.iterations`
+// (an item whose type is not `message`, with its own model) and is not in the top-level totals, so
+// those items are added under their own model.
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { NAME_RE, SLUG_RE, fullmatch } from '../shared/names.ts'
+import type { Args } from './args.ts'
+import { CliError } from './errors.ts'
+import { exists, readJson, resolvePath } from './fsx.ts'
+import { out } from './io.ts'
+import type { Ctx } from './io.ts'
+import { METRICS_FILE } from './metrics.ts'
+
+type Obj = Record<string, unknown>
+
+const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
+const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
+
+/** The weights of the weighted token count: what one token of each kind counts as. */
+export interface Weights { input: number, cacheRead: number, cacheWrite: number, output: number }
+
+/** A model's prices per million tokens. */
+export interface Rates { input: number, output: number, cacheRead: number, cacheWrite: number }
+
+/** The profile's `pricing` as rates per model name; a rate left out follows the usual ratio to `input`. */
+export function ratesOf(pricing: unknown): Map<string, Rates> {
+  const res = new Map<string, Rates>()
+  if (!isObj(pricing)) return res
+  for (const [model, r] of Object.entries(pricing)) {
+    if (!isObj(r) || typeof r.input !== 'number' || typeof r.output !== 'number') continue
+    const rate = (k: string, ratio: number) => (typeof r[k] === 'number' ? r[k] as number : r.input as number * ratio)
+    res.set(model, { input: r.input, output: r.output, cacheRead: rate('cacheRead', 0.1), cacheWrite: rate('cacheWrite', 1.25) })
+  }
+  return res
+}
+
+/** What `lw profile` checks of the `pricing` field: model name to `{input, output[, cacheRead, cacheWrite]}`, numbers of at least 0. */
+export function pricingError(pricing: unknown): string | null {
+  if (pricing === null || pricing === undefined) return null
+  const what = 'pricing maps a model name to its prices per million tokens: {"input": n, "output": n} and optionally "cacheRead" and "cacheWrite", numbers of at least 0'
+  if (!isObj(pricing)) return what
+  for (const r of Object.values(pricing)) {
+    if (!isObj(r) || !Object.keys(r).every((k) => ['input', 'output', 'cacheRead', 'cacheWrite'].includes(k))) return what
+    if (!['input', 'output'].every((k) => typeof r[k] === 'number')) return what
+    if (!Object.values(r).every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0)) return what
+  }
+  return null
+}
+
+/** One iteration of a response that is not its own message: an advisor call. */
+interface Extra { model: string, input: number, cacheRead: number, cacheWrite: number, output: number }
+
+/** One response, counted once. */
+interface Resp {
+  /** Seconds since the epoch (the first record of the response), or null when it has none. */
+  ts: number | null
+  model: string
+  input: number
+  cacheRead: number
+  cacheWrite: number
+  output: number
+  thinking: number
+  extras: Extra[]
+}
+
+interface Agent { file: string, role: string, lane: string | null, run: string | null, responses: Resp[] }
+
+/** Every `agent-*.jsonl` under a directory, sorted (a workflow's `journal.jsonl` is not an agent). */
+function agentFiles(dir: string): string[] {
+  const found: string[] = []
+  const walk = (d: string) => {
+    let entries
+    try {
+      entries = readdirSync(d, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries.sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0))) {
+      if (e.isDirectory()) walk(join(d, e.name))
+      else if (e.isFile() && /^agent-.+\.jsonl$/.test(e.name)) found.push(join(d, e.name))
+    }
+  }
+  walk(dir)
+  return found
+}
+
+/** The text of a user record's prompt (a string, or the text blocks of a list), '' for tool results. */
+function promptText(rec: Obj): string {
+  const m = rec.message
+  const c = isObj(m) ? m.content : undefined
+  if (typeof c === 'string') return c
+  if (!Array.isArray(c)) return ''
+  return c.map((b) => (isObj(b) && b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('\n')
+}
+
+/** The run id a prompt names (`--run <id>`), or null. */
+const runOf = (text: string): string | null => /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null
+
+/** The lane of an agent: its label (`impl:<lane>#2`), else `--lane <slug>` or `lanes/<slug>` in its prompt. */
+function laneOf(label: string, prompt: string): string | null {
+  const l = /^([a-z][a-z-]*):([a-z0-9][a-z0-9-]*)(#\d+)?$/.exec(label)
+  if (l && l[1] !== 'probe' && fullmatch(SLUG_RE, l[2]!)) return l[2]!
+  const p = /--lane[ =]["']?([a-z0-9][a-z0-9-]*)/.exec(prompt) ?? /lanes\/([a-z0-9][a-z0-9-]*)/.exec(prompt)
+  return p ? p[1]! : null
+}
+
+/** `plugin:lw-impl` -> `impl`: the role of an agent type. */
+const roleOf = (agentType: unknown): string => {
+  if (typeof agentType !== 'string' || !agentType) return 'unknown'
+  const t = agentType.slice(agentType.lastIndexOf(':') + 1)
+  return t.startsWith('lw-') && t.length > 3 ? t.slice(3) : t
+}
+
+function parseResponse(rec: Obj, ts: number | null): Resp {
+  const msg = rec.message as Obj
+  const u = isObj(msg.usage) ? msg.usage : {}
+  const model = typeof msg.model === 'string' ? msg.model : 'unknown'
+  const details = isObj(u.output_tokens_details) ? u.output_tokens_details : {}
+  const extras: Extra[] = []
+  if (Array.isArray(u.iterations)) {
+    for (const it of u.iterations) {
+      if (!isObj(it) || it.type === 'message') continue
+      extras.push({
+        model: typeof it.model === 'string' ? it.model : model,
+        input: num(it.input_tokens),
+        cacheRead: num(it.cache_read_input_tokens),
+        cacheWrite: num(it.cache_creation_input_tokens),
+        output: num(it.output_tokens),
+      })
+    }
+  }
+  return {
+    ts, model, input: num(u.input_tokens), cacheRead: num(u.cache_read_input_tokens), cacheWrite: num(u.cache_creation_input_tokens),
+    output: num(u.output_tokens), thinking: num(details.thinking_tokens), extras,
+  }
+}
+
+/** One agent's transcript, each response once. An unreadable file or line is skipped. */
+function readAgent(file: string): Agent {
+  const meta = readJson(file.replace(/\.jsonl$/, '.meta.json'), null)
+  const m = isObj(meta) ? meta : {}
+  const label = typeof m.description === 'string' ? m.description : ''
+  const responses: Resp[] = []
+  const seen = new Set<string>()
+  const prompts: string[] = []
+  let text = ''
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    // an unreadable transcript counts as an empty one
+  }
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue
+    let rec: unknown
+    try {
+      rec = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (!isObj(rec)) continue
+    if (rec.type === 'user') {
+      if (prompts.length < 5) prompts.push(promptText(rec))
+      continue
+    }
+    if (rec.type !== 'assistant' || !isObj(rec.message)) continue
+    const id = rec.message.id ?? rec.requestId
+    if (typeof id === 'string' && id) {
+      if (seen.has(id)) continue
+      seen.add(id)
+    }
+    const t = typeof rec.timestamp === 'string' ? Date.parse(rec.timestamp) / 1000 : NaN
+    responses.push(parseResponse(rec, Number.isFinite(t) ? t : null))
+  }
+  const prompt = prompts.join('\n')
+  return { file, role: roleOf(m.agentType), lane: laneOf(label, prompt), run: runOf(prompt), responses }
+}
+
+/** The tokens and counts of a group of agents; `row()` turns them into the printed object. */
+class Tally {
+  agents = 0
+  turns = 0
+  contextSum = 0
+  contextMax = 0
+  input = 0
+  cacheRead = 0
+  cacheWrite = 0
+  output = 0
+  thinking = 0
+  weighted = 0
+  afterWait = 0
+  cacheMisses = 0
+  advisorCalls = 0
+  advisorInput = 0
+  advisorOutput = 0
+  advisorWeighted = 0
+  cost = 0
+  models = new Set<string>()
+  stage = new Map<string, number>()
+  round = new Map<string, number>()
+}
+
+const weigh = (w: Weights, x: { input: number, cacheRead: number, cacheWrite: number, output: number }) =>
+  w.input * x.input + w.cacheRead * x.cacheRead + w.cacheWrite * x.cacheWrite + w.output * x.output
+
+const costOf = (r: Rates, x: { input: number, cacheRead: number, cacheWrite: number, output: number }) =>
+  (r.input * x.input + r.cacheRead * x.cacheRead + r.cacheWrite * x.cacheWrite + r.output * x.output) / 1e6
+
+const round = (n: number, places: number) => Math.round(n * 10 ** places) / 10 ** places
+
+/** A lane's `stage` and `round` over time, from the event log's state lines. */
+type Timeline = { ts: number, stage: string, round: string }[]
+
+interface Events {
+  calls: number
+  stateChanges: number
+  byCmd: Map<string, { calls: number, took: number, timeouts: number }>
+  lanes: Map<string, Timeline>
+}
+
+/** The run's event log, or null when it has none (profile `metrics` off). */
+function readEvents(state: string | null, run: string): Events | null {
+  if (state === null) return null
+  const file = join(state, run, METRICS_FILE)
+  if (!exists(file)) return null
+  const ev: Events = { calls: 0, stateChanges: 0, byCmd: new Map(), lanes: new Map() }
+  const cur = new Map<string, { stage: string, round: string }>()
+  let text = ''
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return null
+  }
+  for (const line of text.split('\n')) {
+    let rec: unknown
+    try {
+      rec = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (!isObj(rec) || typeof rec.ts !== 'number') continue
+    if (rec.ev === 'state' && typeof rec.lane === 'string') {
+      const now = cur.get(rec.lane) ?? { stage: '-', round: '-' }
+      if (rec.stage !== undefined) now.stage = String(rec.stage)
+      if (rec.round !== undefined) now.round = String(rec.round)
+      cur.set(rec.lane, now)
+      const tl = ev.lanes.get(rec.lane) ?? []
+      tl.push({ ts: rec.ts, ...now })
+      ev.lanes.set(rec.lane, tl)
+      ev.stateChanges++
+    } else if (typeof rec.cmd === 'string') {
+      const c = ev.byCmd.get(rec.cmd) ?? { calls: 0, took: 0, timeouts: 0 }
+      c.calls++
+      c.took += num(rec.took)
+      if (rec.outcome === 'timeout') c.timeouts++
+      ev.byCmd.set(rec.cmd, c)
+      ev.calls++
+    }
+  }
+  for (const tl of ev.lanes.values()) tl.sort((a, b) => a.ts - b.ts)
+  return ev
+}
+
+interface Options { weights: Weights, gap: number, rates: Map<string, Rates>, events: Events | null }
+
+/** The report of one run: the agents of `agents` that belong to it. */
+function report(run: string, agents: Agent[], o: Options): Obj {
+  const mine = agents.filter((a) => a.run === run)
+  const roles = new Map<string, Tally>()
+  const lanes = new Map<string, Tally>()
+  const models = new Map<string, Tally>()
+  const total = new Tally()
+  const unpriced = new Set<string>()
+  const at = <K>(m: Map<K, Tally>, k: K) => {
+    let t = m.get(k)
+    if (!t) m.set(k, t = new Tally())
+    return t
+  }
+  const priced = o.rates.size > 0
+  for (const a of mine) {
+    const groups = [total, at(roles, a.role)]
+    if (a.lane !== null) groups.push(at(lanes, a.lane))
+    for (const g of groups) g.agents++
+    const timeline = a.lane !== null ? o.events?.lanes.get(a.lane) : undefined
+    let prev: number | null = null
+    for (const r of a.responses) {
+      const context = r.input + r.cacheRead + r.cacheWrite
+      const w = weigh(o.weights, r)
+      const rate = o.rates.get(r.model)
+      const cost = rate ? costOf(rate, r) : 0
+      if (priced && !rate) unpriced.add(r.model)
+      const waited = prev !== null && r.ts !== null && r.ts - prev > o.gap
+      const miss = waited && r.cacheWrite > context / 2
+      let weighted = w
+      let stageKey: string | null = null
+      let roundKey: string | null = null
+      if (timeline && r.ts !== null) {
+        let now = { stage: '-', round: '-' }
+        for (const s of timeline) if (s.ts <= r.ts) now = s
+        stageKey = now.stage
+        roundKey = now.round
+      }
+      const mt = at(models, r.model)
+      mt.turns++
+      mt.input += r.input
+      mt.cacheRead += r.cacheRead
+      mt.cacheWrite += r.cacheWrite
+      mt.output += r.output
+      mt.weighted += w
+      mt.cost += cost
+      for (const x of r.extras) {
+        const xw = weigh(o.weights, x)
+        const xr = o.rates.get(x.model)
+        if (priced && !xr) unpriced.add(x.model)
+        const xc = xr ? costOf(xr, x) : 0
+        weighted += xw
+        const et = at(models, x.model)
+        et.input += x.input
+        et.cacheRead += x.cacheRead
+        et.cacheWrite += x.cacheWrite
+        et.output += x.output
+        et.weighted += xw
+        et.cost += xc
+        for (const g of groups) {
+          g.advisorCalls++
+          g.advisorInput += x.input + x.cacheRead + x.cacheWrite
+          g.advisorOutput += x.output
+          g.advisorWeighted += xw
+          g.cost += xc
+        }
+      }
+      for (const g of groups) {
+        g.turns++
+        g.contextSum += context
+        g.contextMax = Math.max(g.contextMax, context)
+        g.input += r.input
+        g.cacheRead += r.cacheRead
+        g.cacheWrite += r.cacheWrite
+        g.output += r.output
+        g.thinking += r.thinking
+        g.weighted += weighted
+        g.cost += cost
+        if (waited) g.afterWait++
+        if (miss) g.cacheMisses++
+        g.models.add(r.model)
+      }
+      if (stageKey !== null && roundKey !== null && a.lane !== null) {
+        const lt = at(lanes, a.lane)
+        lt.stage.set(stageKey, (lt.stage.get(stageKey) ?? 0) + weighted)
+        lt.round.set(roundKey, (lt.round.get(roundKey) ?? 0) + weighted)
+      }
+      if (r.ts !== null) prev = r.ts
+    }
+  }
+  const row = (t: Tally, share = true): Obj => {
+    const res: Obj = {
+      agents: t.agents,
+      turns: t.turns,
+      turns_per_agent: t.agents ? round(t.turns / t.agents, 1) : 0,
+      context_per_turn: t.turns ? Math.round(t.contextSum / t.turns) : 0,
+      max_context: t.contextMax,
+      input: t.input,
+      cache_read: t.cacheRead,
+      cache_write: t.cacheWrite,
+      output: t.output,
+      thinking: t.thinking,
+      weighted: round(t.weighted, 2),
+    }
+    if (share) res.share = total.weighted ? round(t.weighted / total.weighted, 4) : 0
+    res.after_wait = t.afterWait
+    res.cache_misses = t.cacheMisses
+    res.advisor = { calls: t.advisorCalls, input: t.advisorInput, output: t.advisorOutput, weighted: round(t.advisorWeighted, 2) }
+    res.models = [...t.models].sort()
+    if (priced) res.cost = round(t.cost, 4)
+    return res
+  }
+  const sorted = <K extends string>(m: Map<K, Tally>, key: string) =>
+    [...m.entries()].sort((x, y) => y[1].weighted - x[1].weighted || (x[0] < y[0] ? -1 : 1)).map(([k, t]) => ({ [key]: k, ...row(t) }))
+  const laneRows = [...lanes.entries()].sort((x, y) => y[1].weighted - x[1].weighted || (x[0] < y[0] ? -1 : 1)).map(([lane, t]) => {
+    const r: Obj = { lane, ...row(t) }
+    if (o.events?.lanes.has(lane)) {
+      r.by_stage = Object.fromEntries([...t.stage.entries()].map(([k, v]) => [k, round(v, 2)]))
+      r.by_round = Object.fromEntries([...t.round.entries()].map(([k, v]) => [k, round(v, 2)]))
+    }
+    return r
+  })
+  const modelRows = [...models.entries()].sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([model, t]) => {
+    const r = row(t)
+    return {
+      model, responses: t.turns, input: r.input, cache_read: r.cache_read, cache_write: r.cache_write, output: r.output,
+      weighted: r.weighted, ...(priced ? { cost: r.cost } : {}),
+    }
+  })
+  const res: Obj = {
+    run,
+    agents: mine.length,
+    responses: total.turns,
+    total: row(total, false),
+    roles: sorted(roles, 'role'),
+    lanes: laneRows,
+    models: modelRows,
+  }
+  if (priced) res.unpriced_models = [...unpriced].sort()
+  if (o.events) {
+    res.events = {
+      calls: o.events.calls,
+      state_changes: o.events.stateChanges,
+      by_cmd: Object.fromEntries([...o.events.byCmd.entries()].sort((x, y) => (x[0] < y[0] ? -1 : 1))
+        .map(([cmd, c]) => [cmd, { calls: c.calls, took: round(c.took, 1), timeouts: c.timeouts }])),
+    }
+  }
+  return res
+}
+
+/** The differences (second minus first) of the totals and per role of two runs' reports. */
+function delta(a: Obj, b: Obj): Obj {
+  const pick = (r: Obj | undefined) => ({
+    agents: Number(r?.agents ?? 0), turns: Number(r?.turns ?? 0), context_per_turn: Number(r?.context_per_turn ?? 0),
+    weighted: Number(r?.weighted ?? 0), thinking: Number(r?.thinking ?? 0),
+  })
+  const diff = (x: Obj | undefined, y: Obj | undefined) => {
+    const p = pick(x)
+    const q = pick(y)
+    return {
+      agents: q.agents - p.agents, turns: q.turns - p.turns, context_per_turn: q.context_per_turn - p.context_per_turn,
+      weighted: round(q.weighted - p.weighted, 2), thinking: q.thinking - p.thinking,
+    }
+  }
+  const rolesA = new Map((a.roles as Obj[]).map((r) => [r.role as string, r]))
+  const rolesB = new Map((b.roles as Obj[]).map((r) => [r.role as string, r]))
+  const names = [...new Set([...rolesA.keys(), ...rolesB.keys()])].sort()
+  return {
+    total: diff(a.total as Obj, b.total as Obj),
+    roles: names.map((role) => ({ role, ...diff(rolesA.get(role), rolesB.get(role)) })),
+  }
+}
+
+export async function cmdMetrics(a: Args, ctx: Ctx): Promise<void> {
+  const run = String(a.report_run)
+  if (!fullmatch(NAME_RE, run)) throw new CliError(`lw metrics: --run ${JSON.stringify(run)} is not a run id`)
+  const compare = typeof a.compare === 'string' && a.compare ? a.compare : null
+  if (compare !== null && !fullmatch(NAME_RE, compare)) throw new CliError(`lw metrics: --compare ${JSON.stringify(compare)} is not a run id`)
+  const dir = resolvePath(String(a.transcripts), ctx.cwd)
+  if (!exists(dir)) throw new CliError(`lw metrics: no such directory: ${dir}`)
+  const weights: Weights = { input: Number(a.w_input), cacheRead: Number(a.w_cache_read), cacheWrite: Number(a.w_cache_write), output: Number(a.w_output) }
+  if (Object.values(weights).some((v) => !Number.isFinite(v) || v < 0)) throw new CliError('lw metrics: the weights must be numbers of at least 0')
+  const state = ctx.config.state
+  const profile = state === null ? null : readJson(join(state, 'profile.json'), null)
+  const rates = ratesOf(isObj(profile) ? profile.pricing : null)
+  const load = (d: string) => agentFiles(d).map(readAgent)
+  const agents = load(dir)
+  const base: Omit<Options, 'events'> = { weights, gap: Number(a.gap), rates }
+  const res = report(run, agents, { ...base, events: readEvents(state, run) })
+  res.transcripts = dir
+  res.files = agents.length
+  res.skipped = { other_runs: agents.filter((x) => x.run !== null && x.run !== run).length, no_run: agents.filter((x) => x.run === null).length }
+  res.weights = { input: weights.input, cache_read: weights.cacheRead, cache_write: weights.cacheWrite, output: weights.output }
+  res.gap_secs = base.gap
+  if (compare !== null) {
+    const dir2 = typeof a.compare_transcripts === 'string' && a.compare_transcripts ? resolvePath(a.compare_transcripts, ctx.cwd) : dir
+    if (!exists(dir2)) throw new CliError(`lw metrics: no such directory: ${dir2}`)
+    const second = report(compare, dir2 === dir ? agents : load(dir2), { ...base, events: readEvents(state, compare) })
+    res.compare = { ...second, delta: delta(res, second) }
+  }
+  out(ctx, res)
+}

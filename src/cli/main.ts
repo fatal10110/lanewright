@@ -23,6 +23,7 @@ import { cmdLanded } from './landed.ts'
 import type { Ctx, Streams } from './io.ts'
 import { LockError } from './lock.ts'
 import { beginCall } from './metrics.ts'
+import { cmdMetrics } from './metrics-report.ts'
 import { cmdDrain, cmdRecv, cmdSend, cmdState, cmdStatus } from './mailbox.ts'
 import { cmdClaim, cmdGraph, cmdReleaseWorker, cmdValidate } from './plan.ts'
 import { cmdProfile } from './profile.ts'
@@ -58,6 +59,7 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   claim: cmdClaim,
   'release-worker': cmdReleaseWorker,
   agents: cmdAgents,
+  metrics: cmdMetrics,
   profile: cmdProfile,
   worktree: cmdWorktree,
   'pr-state': cmdPrState,
