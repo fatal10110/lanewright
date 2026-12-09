@@ -501,6 +501,10 @@ var COMMANDS = [
     { name: "--drain", type: "flag", help: "let lanes under way finish; a lane without a worktree refuses to start" }
   ] },
   { name: "resume", help: "clear a stop request" },
+  { name: "retire", help: "record that a broker ended on its own (e.g. at its Workflow's agent limit); lw status shows it until the broker is relaunched", args: [
+    { name: "--broker", choices: BROKERS, required: true },
+    { name: "--reason", required: true }
+  ] },
   { name: "worktree", help: "create, reuse or remove a lane's worktree", args: [
     lane,
     { name: "--branch", help: "the lane's branch (default: the one in its state, else the profile's branch template)" },
@@ -1724,6 +1728,11 @@ async function cmdStatus(a, ctx) {
   }
   if (Object.keys(waitsOn).length) res.waits_on = waitsOn;
   if (Object.keys(outside).length) res.outside_touches = outside;
+  const retired = {};
+  for (const f of globSorted(runDir(ctx, a.run), "broker-*.retired")) {
+    retired[basename2(f).slice("broker-".length, -".retired".length)] = pyGet(asObj(readJson(f, {})), "reason", "");
+  }
+  if (Object.keys(retired).length) res.retired_brokers = retired;
   out(ctx, res);
 }
 
@@ -1782,7 +1791,7 @@ async function cmdAgents(a, ctx) {
 }
 
 // src/cli/brokers.ts
-import { mkdirSync as mkdirSync7, readFileSync as readFileSync4, renameSync as renameSync3, statSync as statSync2 } from "node:fs";
+import { mkdirSync as mkdirSync7, readFileSync as readFileSync4, renameSync as renameSync3, rmSync as rmSync2, statSync as statSync2 } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 import { basename as basename4, join as join9 } from "node:path";
 
@@ -2080,6 +2089,12 @@ function helperOrphaned(ctx, run, types) {
     return fullmatch(ID_RE, rid) && isObj2(ev) && types.includes(ev.type) && !exists(answerPath(ctx, run, rid)) && takenRecently(ctx, run, rid);
   });
 }
+var retiredPath = (ctx, run, broker) => join9(runDir(ctx, run), `broker-${broker}.retired`);
+async function cmdRetire(a, ctx) {
+  const broker = a.broker;
+  writeAtomic(retiredPath(ctx, a.run, broker), pyJson({ reason: a.reason, at: nowRounded() }));
+  out(ctx, { retired: broker, reason: a.reason });
+}
 async function cmdTake(a, ctx) {
   const tracks = String(a.tracks ?? "").split(",").filter((t) => t);
   const types = brokerTypes(ctx, a.broker);
@@ -2089,6 +2104,7 @@ async function cmdTake(a, ctx) {
     refuseNewWork(ctx, a.run);
     requeued = requeueOrphans(ctx, a.run, types);
     writeAtomic(ledger, "[]");
+    rmSync2(retiredPath(ctx, a.run, a.broker), { force: true });
   } else if (a.ack !== null && a.ack !== void 0) {
     requeued = requeueUnacked(ctx, a.run, a.broker, new Set(idList(a.ack)));
   }
@@ -2144,12 +2160,12 @@ async function cmdRequest(a, ctx) {
 
 // src/cli/gates.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
-import { mkdirSync as mkdirSync9, readFileSync as readFileSync7, rmSync as rmSync4 } from "node:fs";
+import { mkdirSync as mkdirSync9, readFileSync as readFileSync7, rmSync as rmSync5 } from "node:fs";
 import { join as join13 } from "node:path";
 import { setTimeout as sleep7 } from "node:timers/promises";
 
 // src/cli/gatestop.ts
-import { rmSync as rmSync2 } from "node:fs";
+import { rmSync as rmSync3 } from "node:fs";
 import { join as join10 } from "node:path";
 
 // src/cli/proc.ts
@@ -2312,7 +2328,7 @@ async function stopGate(pidFile) {
     const now = signalable(pid) ? procStarted(pid) : null;
     if (!(now && pyTruthy(info.started) && now !== info.started)) await killSession(pid);
   }
-  rmSync2(pidFile, { force: true });
+  rmSync3(pidFile, { force: true });
 }
 async function stopGates(gatesDir) {
   for (const old of globSorted(gatesDir, "*.pid")) await stopGate(old);
@@ -2323,7 +2339,7 @@ async function stopLaneGates(ctx, run, lane2) {
 
 // src/cli/git.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { mkdirSync as mkdirSync8, readFileSync as readFileSync6, rmSync as rmSync3 } from "node:fs";
+import { mkdirSync as mkdirSync8, readFileSync as readFileSync6, rmSync as rmSync4 } from "node:fs";
 import { join as join11 } from "node:path";
 import { setTimeout as sleep5 } from "node:timers/promises";
 var GIT_TIMEOUT_MS = 6e5;
@@ -2392,7 +2408,7 @@ async function runSetup(ctx, path, run, slug, kind, start) {
   const running = !exists(rc) && alive();
   if (!running) {
     if (!start) return exists(rc) ? { ok: pyStrip(readText(rc)) === "0", tail: tailOf(log) } : null;
-    rmSync3(rc, { force: true });
+    rmSync4(rc, { force: true });
     proc = spawnDetached('bash -c "$LW_SETUP_CMD"; echo $? > "$LW_SETUP_RC.tmp" && mv "$LW_SETUP_RC.tmp" "$LW_SETUP_RC"', {
       cwd: path,
       logFile: log,
@@ -3006,7 +3022,7 @@ async function cmdGate(a, ctx) {
       if (g.kind === "local") {
         const key = join13(laneDir(ctx, a.run, a.lane), "gates", `${pyStr(g.name)}-${a.head.slice(0, 12)}`);
         await stopGate(`${key}.pid`);
-        rmSync4(`${key}.json`, { force: true });
+        rmSync5(`${key}.json`, { force: true });
       }
     }
   }
@@ -3379,6 +3395,7 @@ var HANDLERS = {
   "answer-wait": cmdAnswerWait,
   answer: cmdAnswer,
   take: cmdTake,
+  retire: cmdRetire,
   request: cmdRequest,
   lock: cmdLock,
   barrier: cmdBarrier,

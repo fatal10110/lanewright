@@ -13,7 +13,7 @@ import { Config, NO_STATE_COMMANDS, STATE_REQUIRED, stateFromEnv } from './confi
 import type { Env } from './config.ts'
 import { adoptSilently } from './adopt.ts'
 import { cmdAgents } from './agents.ts'
-import { cmdAnswer, cmdAnswerWait, cmdAsk, cmdRequest, cmdTake } from './brokers.ts'
+import { cmdAnswer, cmdAnswerWait, cmdAsk, cmdRequest, cmdRetire, cmdTake } from './brokers.ts'
 import { cmdBarrier, cmdFinishTrack, cmdLock, cmdPause, cmdResume, cmdStop, cmdStopcheck } from './coord.ts'
 import { CliError, UsageError } from './errors.ts'
 import { cmdGate, cmdOwnerApprove } from './gates.ts'
@@ -43,6 +43,7 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   'answer-wait': cmdAnswerWait,
   answer: cmdAnswer,
   take: cmdTake,
+  retire: cmdRetire,
   request: cmdRequest,
   lock: cmdLock,
   barrier: cmdBarrier,

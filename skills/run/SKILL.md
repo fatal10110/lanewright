@@ -172,7 +172,7 @@ Right after launching, start the watcher (Step 4): the Workflow tool notifies yo
 whole workflow ends, so a lane that stops early goes unnoticed without it.
 
 Optional args: `slots` (2), `lanesPerTrack`, `maxRounds` (8), `reviewCiFixes` (true),
-`waitSecs` (270, at most 570: seconds per wait the prompts ask for; under 300 keeps the agents' 5-minute prompt cache warm; wins over the profile's), `waitCalls` (12 at 270 s: about 57 minutes of waits, at most 30), `takeCalls` (same default, at most 30), `maxIdleMin` (240: minutes a lane may wait on its mailbox after
+`waitSecs` (270, at most 570: seconds per wait the prompts ask for; under 300 keeps the agents' 5-minute prompt cache warm; wins over the profile's), `waitCalls` (12 at 270 s: about 57 minutes of waits, at most 30), `takeCalls` (same default, at most 30), `agentLimit` (1000: the agents one Workflow may run, lowered only by tests of the broker's limit exit), `maxIdleMin` (240: minutes a lane may wait on its mailbox after
 the first push), `maxImplMin` (720: minutes before the first push), `restarts` (2), `maxCheckpoints` (6),
 `checkpointCalls` (60: tool calls after which an implementation agent hands over to a fresh one; both win over the profile's),
 `brief` (true), `retry` (slugs to run again; a merged lane is never rerun: a worker starts a lane only on `lw claim`'s grant for its own worker and epoch, `lw worktree` refuses a finished lane that was not retried, and no state write moves a lane off `merged` (only `lw landed` or a merge records it again). Drop the list when you relaunch to resume, or its unfinished lanes get another try), `models` and `agentTypes` (override the profile's).
@@ -181,7 +181,8 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
 
 - `lw status --run <run>` prints `slug|status|stage|pr|round` per lane that began, `waits_on` (the
   lane a pending lane waits on, and the overlap) and `outside_touches` (paths a lane that declares
-  `touches` changed outside them). A lane whose deps wait on an overlap waits with them: the epoch
+  `touches` changed outside them), and `retired_brokers` (a broker that ended on its own at the agent
+  limit, see Step 4; listed until it is relaunched). A lane whose deps wait on an overlap waits with them: the epoch
   ends with both in the claim's `waiting_on`. Each lane directory
   (`<state>/<run>/lanes/<slug>/`) holds `brief.md`, `worklog.md`, `reviews/r<N>.md`, `ci/c<N>.md`
   and the mailboxes.
@@ -233,6 +234,13 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   one (Claude Code removes the old one about 14 days later), and a plugin loaded in place
   (`--plugin-dir`, a local-path marketplace) changes under the running agents, whose
   calls of the old Python CLI then fail.
+- A Workflow may run 1000 agents; the merger counts every agent of its Workflow (takes, merge,
+  deliver, helper, stop; the helper broker it starts shares the count). At 90% it takes no new
+  request, logs why, runs one `lw retire` agent and returns `limit: true`; `lw status` then lists
+  the broker under `retired_brokers` ("... reached the agent limit: relaunch it with the same
+  epoch"). Relaunch it alone with the same `epoch` (the `agentLimit` arg scales the limit down, for
+  tests only). The marker does not stop the run: lanes keep waiting, and the relaunched broker's
+  first take (`--requeue`) clears the marker and serves what is still queued.
 - A dead merger is relaunched alone with the same `epoch`; its first take re-serves what the dead
   one took. It starts a new helper broker once the dead one's has not polled for 10 minutes and a
   helper request waits or was taken and never answered; that broker's first take re-serves them. (A `role: "helper"` Workflow still runs a standalone helper broker, for a run launched

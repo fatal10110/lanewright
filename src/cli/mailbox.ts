@@ -229,5 +229,11 @@ export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
   }
   if (Object.keys(waitsOn).length) res.waits_on = waitsOn
   if (Object.keys(outside).length) res.outside_touches = outside
+  // A broker that ended on its own (lw retire) and has not been relaunched: its reason, by broker.
+  const retired: Obj = {}
+  for (const f of globSorted(runDir(ctx, a.run), 'broker-*.retired')) {
+    retired[basename(f).slice('broker-'.length, -'.retired'.length)] = pyGet(asObj(readJson(f, {})), 'reason', '')
+  }
+  if (Object.keys(retired).length) res.retired_brokers = retired
   out(ctx, res)
 }

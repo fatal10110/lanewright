@@ -254,6 +254,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: 'stop', help: 'ask a run to stop', args: [
     { name: '--drain', type: 'flag', help: 'let lanes under way finish; a lane without a worktree refuses to start' }] },
   { name: 'resume', help: 'clear a stop request' },
+  { name: 'retire', help: 'record that a broker ended on its own (e.g. at its Workflow\'s agent limit); lw status shows it until the broker is relaunched', args: [
+    { name: '--broker', choices: BROKERS, required: true }, { name: '--reason', required: true }] },
   { name: 'worktree', help: "create, reuse or remove a lane's worktree", args: [lane,
     { name: '--branch', help: "the lane's branch (default: the one in its state, else the profile's branch template)" },
     { name: '--review', type: 'flag', help: 'the detached review worktree, moved to origin/<branch>' }, { name: '--remove', type: 'flag', help: 'remove the worktree; without --review also the lane\'s review and gate worktrees and the local branch' }] },

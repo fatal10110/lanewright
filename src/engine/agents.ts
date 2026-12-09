@@ -6,6 +6,15 @@ export const MISSING = 'lanewright: missing agent type. '
 export const MISSING_TYPES = (ctx: Pick<RunContext, 'TRIED'>, role: any) => `no agent type for the ${role} role is installed in this session (tried ${ctx.TRIED[role]!.join(', ')}). ${ctx.TRIED[role]!.some((t: any) => /lw-/.test(t)) ? 'Install the lanewright plugin, or copy its agents into the project with lw agents --install' : 'Install that project agent'}, start a new session, run lw resume and relaunch. To run ${role} agents on the default subagent with every tool anyway, set agentTypes.${role} to [] in the profile.`
 // A null model or effort means "not set": the agent type's own default applies.
 export const clean = (opts: any) => Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== null && v !== undefined))
+// Every agent call of the run goes through here: the Workflow tool allows 1000 agents per run, and
+// the merge loop and the helper broker (one Workflow) share one count (ctx.AGENTS).
+export function callAgent(ctx: RunContext, prompt: any, opts: any) {
+  ctx.AGENTS.n++
+  return ctx.rt.agent(prompt, opts)
+}
+// Past 90% of the limit a broker takes no new request: the merge, deliver, stop and marker agents
+// of what it already holds need the rest.
+export const atAgentLimit = (ctx: RunContext) => ctx.AGENTS.n >= Math.floor(ctx.AGENT_LIMIT * 0.9)
 // Runs an agent as the role's first installed slim type; a type missing from the session is dropped
 // from the run's candidates (ctx.AT) once.
 export async function agentAs(ctx: RunContext, role: any, prompt: any, opts: any) {
@@ -13,7 +22,7 @@ export async function agentAs(ctx: RunContext, role: any, prompt: any, opts: any
   while ((AT[role] || []).length) {
     const type = AT[role]![0]
     try {
-      return await rt.agent(prompt, clean(Object.assign({}, opts, { agentType: type })))
+      return await callAgent(ctx, prompt, clean(Object.assign({}, opts, { agentType: type })))
     } catch (e) {
       if (!/agent type .* not found/i.test(String(e))) throw e
       rt.log(`agent type ${type} is not in this session's registry; ${role} agents try the next candidate`)
@@ -21,7 +30,7 @@ export async function agentAs(ctx: RunContext, role: any, prompt: any, opts: any
     }
   }
   if (!ctx.DEFAULT_OK.has(role)) throw new Error(MISSING + MISSING_TYPES(ctx, role))
-  return rt.agent(prompt, clean(opts))
+  return callAgent(ctx, prompt, clean(opts))
 }
 
 // ---------------------------------------------------------------------------

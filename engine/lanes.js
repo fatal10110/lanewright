@@ -59,12 +59,17 @@ var __lw = (() => {
   var MISSING = "lanewright: missing agent type. ";
   var MISSING_TYPES = (ctx, role) => `no agent type for the ${role} role is installed in this session (tried ${ctx.TRIED[role].join(", ")}). ${ctx.TRIED[role].some((t) => /lw-/.test(t)) ? "Install the lanewright plugin, or copy its agents into the project with lw agents --install" : "Install that project agent"}, start a new session, run lw resume and relaunch. To run ${role} agents on the default subagent with every tool anyway, set agentTypes.${role} to [] in the profile.`;
   var clean = (opts) => Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== null && v !== void 0));
+  function callAgent(ctx, prompt, opts) {
+    ctx.AGENTS.n++;
+    return ctx.rt.agent(prompt, opts);
+  }
+  var atAgentLimit = (ctx) => ctx.AGENTS.n >= Math.floor(ctx.AGENT_LIMIT * 0.9);
   async function agentAs(ctx, role, prompt, opts) {
     const { AT, rt } = ctx;
     while ((AT[role] || []).length) {
       const type = AT[role][0];
       try {
-        return await rt.agent(prompt, clean(Object.assign({}, opts, { agentType: type })));
+        return await callAgent(ctx, prompt, clean(Object.assign({}, opts, { agentType: type })));
       } catch (e) {
         if (!/agent type .* not found/i.test(String(e))) throw e;
         rt.log(`agent type ${type} is not in this session's registry; ${role} agents try the next candidate`);
@@ -72,7 +77,7 @@ var __lw = (() => {
       }
     }
     if (!ctx.DEFAULT_OK.has(role)) throw new Error(MISSING + MISSING_TYPES(ctx, role));
-    return rt.agent(prompt, clean(opts));
+    return callAgent(ctx, prompt, clean(opts));
   }
   var IMPL_SCHEMA = {
     type: "object",
@@ -291,6 +296,7 @@ ${lane}`;
       // lw-coord's turn cap (40) bounds one agent's polls: a few turns go to the output and a first drain.
       WAIT_CALLS: Math.min(A.waitCalls || POLLS, 30),
       TAKE_CALLS: Math.min(A.takeCalls || POLLS, 30),
+      AGENT_LIMIT: Math.min(wholeNumber(A.agentLimit, 1) ?? 1e3, 1e3),
       MAX_IDLE_MIN: A.maxIdleMin || 240,
       // Before the first push the implementation agent is working, not idle: it gets its own budget.
       MAX_IMPL_MIN: A.maxImplMin || 720,
@@ -353,7 +359,7 @@ ${lane}`;
     const TRIED = Object.fromEntries(Object.entries(AT).map(([r, t]) => [r, t.slice()]));
     const hotLocks = {};
     for (const L of cfg.ALL_LANES) for (const h of L.hot || []) if (!hotLocks[h]) hotLocks[h] = sem(1);
-    return { AT, DEFAULT_OK, TRIED, STOPPING: false, hotLocks, RETAKE: /* @__PURE__ */ new Set() };
+    return { AT, DEFAULT_OK, TRIED, STOPPING: false, hotLocks, RETAKE: /* @__PURE__ */ new Set(), AGENTS: { n: 0 } };
   }
   function buildContext(args, rt) {
     const cfg = buildConfig(args, rt.log);
@@ -403,6 +409,8 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
   var jsonArg = (data) => `'${sq(data)}'`;
   var lw = {
     stop: (c) => line(c, "stop", {}),
+    // reason: quoted by the caller (it has spaces).
+    retire: (c, o) => line(c, "retire", { broker: o.broker, reason: o.reason }),
     status: (c) => line(c, "status", {}),
     state: (c, o) => line(c, "state", { lane: o.lane, set: o.set }),
     // data: an object (quoted with jsonArg) or a placeholder written as given.
@@ -502,6 +510,9 @@ PR state comes from a compact command (use it instead of polling gh pr view):
 5. After the merge: the merge SHA from pr-state; git -C ${ROOT} push origin --delete ${branch} (if the remote refuses, note it and go on); confirm every "Closes" issue is closed (gh api repos/${GH_REPO}/issues/<i> --jq .state; close any that did not auto-close, commenting the merge SHA); ${lw.state(c, { lane: slug, set: ["status=merged", "merge_sha=<sha>"] })} ; answer merged with merge_sha.`}
 Return: status, answered (true once the answer command printed "written": true), merge_sha, notes.`;
   }
+  function retirePrompt(c, broker, reason) {
+    return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${lw.retire(c, { broker, reason: `'${reason}'` })}`;
+  }
 
   // src/engine/prompts/coord.ts
   function watchPrompt(c, L, drain) {
@@ -580,12 +591,22 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
     log(`${broker} broker: a poller reported stop but the check did not confirm it; serving on`);
     return c || { events: [], timeout: true };
   }
+  async function retire(ctx, broker, phaseName) {
+    const { M, rt: { log } } = ctx;
+    const reason = `the ${broker} broker reached the agent limit (${ctx.AGENTS.n} of ${ctx.AGENT_LIMIT}): relaunch it with the same epoch`;
+    log(`${broker} broker: ${reason}`);
+    await agentAs(ctx, "coord", retirePrompt(ctx, broker, reason), { label: "retire", phase: phaseName, model: M.coord, effort: "low", schema: LINES_SCHEMA }).catch((e) => log(`${broker} broker: the limit marker failed: ${String(e).slice(0, 200)}`));
+  }
   async function serve(ctx, broker, phaseName, onEvents, helpers) {
     const { M, RETAKE, rt: { log } } = ctx;
     let requeued = false;
     let acked = [];
     let takeFails = 0;
-    for (let polls = 0; polls < 900; ) {
+    for (; ; ) {
+      if (atAgentLimit(ctx)) {
+        log(`${broker} broker: ${ctx.AGENTS.n} of ${ctx.AGENT_LIMIT} agents used; taking no new request`);
+        return true;
+      }
       const retaking = [...RETAKE];
       let t = await agentAs(ctx, "coord", takePrompt(ctx, broker, !requeued, false, acked, retaking, !!helpers && helpers.want()), { label: "take", phase: phaseName, model: M.coord, effort: "low", schema: TAKE_SCHEMA }).catch((e) => {
         log(`${broker} broker: take failed: ${String(e).slice(0, 200)}`);
@@ -595,19 +616,18 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
         if (++takeFails % 30 === 0) {
           log(`${broker} broker: the take step failed ${takeFails} times in a row; stopping the run (lw resume, then relaunch)`);
           const s = await agentAs(ctx, "coord", stopPrompt(ctx, true), { label: "stop", phase: phaseName, effort: "low", schema: LINES_SCHEMA }).catch(() => null);
-          if (s && s.stop) return;
+          if (s && s.stop) return false;
           if (takeFails >= 3e3) {
             log(`${broker} broker: no agent could run for ${takeFails} tries; giving up`);
-            return;
+            return false;
           }
         }
         continue;
       }
       takeFails = 0;
-      polls++;
       for (const id of retaking) RETAKE.delete(id);
       requeued = true;
-      if (t.stop && !(t.events || []).length && !(t = await confirmStop(ctx, broker, phaseName, acked))) break;
+      if (t.stop && !(t.events || []).length && !(t = await confirmStop(ctx, broker, phaseName, acked))) return false;
       if ((t.events || []).length) acked = t.events.map((ev) => String(ev.id));
       if (t.helpers && helpers && helpers.want()) helpers.start();
       await onEvents(t.events || []);
@@ -620,7 +640,7 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
     const helped = [];
     let helperRun = null;
     const helpers = {
-      want: () => HELPER_NAMES.length > 0 && !helperRun,
+      want: () => HELPER_NAMES.length > 0 && !helperRun && !atAgentLimit(ctx),
       start: () => {
         log("merger: a lane asked for a helper; starting the helper broker");
         helperRun = helperMain({ ...ctx, RETAKE: /* @__PURE__ */ new Set() }, false).then((r) => {
@@ -633,7 +653,7 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
       }
     };
     log(`merger: serving merge requests for tracks ${TRACKS.join(",")}`);
-    await serve(ctx, "merge", "Merge", async (events) => {
+    const limit = await serve(ctx, "merge", "Merge", async (events) => {
       for (const ev of events) {
         const slug = String(ev.from).split("/")[0];
         const L = LANE_BY[slug] || { slug, issues: [] };
@@ -649,12 +669,12 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
       }
     }, helpers);
     while (helperRun) await helperRun;
-    return { handled, served: helped };
+    if (limit) await retire(ctx, "merge", "Merge");
+    return { handled, served: helped, ...limit ? { limit: true } : {} };
   }
   async function helperMain(ctx, own = true) {
-    const { HELPERS_DEF, HELPER_NAMES, M, TRACKS, rt: { agent, log, phase } } = ctx;
+    const { HELPERS_DEF, HELPER_NAMES, M, TRACKS, rt: { log, phase } } = ctx;
     if (own) phase("Helpers");
-    const pending = [];
     const perLane = {};
     const counted = /* @__PURE__ */ new Set();
     const denied = /* @__PURE__ */ new Set();
@@ -668,7 +688,7 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
       if (model) opts.model = model;
       if (h.effort) opts.effort = h.effort;
       if (h.agentType) {
-        return agent(helperPrompt(ctx, ev), Object.assign({}, opts, { agentType: h.agentType })).catch((e) => {
+        return callAgent(ctx, helperPrompt(ctx, ev), Object.assign({}, opts, { agentType: h.agentType })).catch((e) => {
           if (!/agent type .* not found/i.test(String(e))) throw e;
           log(`helper agent type ${h.agentType} is not in this session's registry; ${ev.type} requests get an error answer`);
           return `ERROR: the ${ev.type} helper's agent type ${h.agentType} is not installed in this session. Do this lookup inline.`;
@@ -677,34 +697,36 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
       return agentAs(ctx, h.role || "scout", helperPrompt(ctx, ev), opts);
     };
     log(`helper broker: serving ${HELPER_NAMES.join(", ") || "no"} helpers for tracks ${TRACKS.join(",")}`);
-    await serve(ctx, "helper", "Helpers", async (events) => {
+    const limit = await serve(ctx, "helper", "Helpers", async (events) => {
+      const batch = [];
       for (const ev of events) {
         const lane = String(ev.from).split("/")[0];
-        const limit = (HELPERS_DEF[ev.type] || {}).perLane;
+        const limit2 = (HELPERS_DEF[ev.type] || {}).perLane;
         if (denied.has(String(ev.id))) {
-          pending.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`));
+          batch.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit2} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`));
           continue;
         }
-        if (limit && !counted.has(String(ev.id))) {
+        if (limit2 && !counted.has(String(ev.id))) {
           counted.add(String(ev.id));
           const k = lane + "/" + ev.type;
           perLane[k] = (perLane[k] || 0) + 1;
-          if (perLane[k] > limit) {
+          if (perLane[k] > limit2) {
             denied.add(String(ev.id));
-            pending.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`));
+            batch.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit2} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`));
             continue;
           }
         }
         served.push(`${ev.type} ${ev.from}`);
-        pending.push(helperRun(ev).catch((e) => {
+        batch.push(helperRun(ev).catch((e) => {
           log(`helper ${ev.type} for ${ev.from} failed: ${String(e).slice(0, 200)}`);
           return null;
         }).then((ans) => deliver(ev.id, ans ? String(ans) : `ERROR: the ${ev.type} helper failed. Research inline.`)));
       }
+      await Promise.all(batch);
     });
-    await Promise.all(pending);
+    if (limit && own) await retire(ctx, "helper", "Helpers");
     log(`helper broker: served ${served.length} requests`);
-    return { served };
+    return { served, ...limit ? { limit: true } : {} };
   }
 
   // src/shared/status.ts

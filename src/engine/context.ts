@@ -58,6 +58,8 @@ export interface RunConfig {
   SKILL_DIR: string
   HELPER_NAMES: string[]
   DECISIONS: string
+  // The Workflow tool's agent limit per run (1000), scaled down by the agentLimit arg (the simulation).
+  AGENT_LIMIT: number
 }
 
 /** The run's mutable state: every value that changes while the run goes on. */
@@ -75,6 +77,9 @@ export interface RunState {
   // puts them back (--requeue-ids) so they are served again, instead of a lane waiting on an answer
   // nobody writes.
   RETAKE: Set<string>
+  // Agent calls this Workflow has made (every rt.agent call, failed ones too). An object, so the helper
+  // broker the merger starts (a copy of this context) counts into the same total as the merge loop.
+  AGENTS: { n: number }
 }
 
 /** One Workflow run: its configuration, its mutable state and the Workflow runtime it was given. */
@@ -140,6 +145,7 @@ export function buildConfig(args: any, log: Runtime['log']): RunConfig {
     // lw-coord's turn cap (40) bounds one agent's polls: a few turns go to the output and a first drain.
     WAIT_CALLS: Math.min(A.waitCalls || POLLS, 30),
     TAKE_CALLS: Math.min(A.takeCalls || POLLS, 30),
+    AGENT_LIMIT: Math.min(wholeNumber(A.agentLimit, 1) ?? 1000, 1000),
     MAX_IDLE_MIN: A.maxIdleMin || 240,
     // Before the first push the implementation agent is working, not idle: it gets its own budget.
     MAX_IMPL_MIN: A.maxImplMin || 720,
@@ -211,7 +217,7 @@ export function initialState(cfg: RunConfig): RunState {
   const TRIED = Object.fromEntries(Object.entries(AT).map(([r, t]) => [r, t.slice()]))
   const hotLocks: Record<string, Sem> = {}
   for (const L of cfg.ALL_LANES) for (const h of (L.hot || [])) if (!hotLocks[h]) hotLocks[h] = sem(1)
-  return { AT, DEFAULT_OK, TRIED, STOPPING: false, hotLocks, RETAKE: new Set() }
+  return { AT, DEFAULT_OK, TRIED, STOPPING: false, hotLocks, RETAKE: new Set(), AGENTS: { n: 0 } }
 }
 
 /** args + profile -> RunContext, with the Workflow runtime the script was given. */
