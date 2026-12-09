@@ -480,6 +480,8 @@ Deliver a helper answer. Use the Write tool to create /repo-worktrees/.lanewrigh
 <<<ANSWER
 The answer: src/parser.ts:10.
 ANSWER>>>
+======== retirePrompt ========
+Run only this Bash command (timeout 600000), copied exactly, and return lines []: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright retire --run r1 --broker merge --reason 'the merge broker reached the agent limit (900 of 1000): relaunch it with the same epoch'
 ======== mergePrompt(merge) ========
 You are the CI and merge agent for lane "alpha" (branch wf/alpha, #11, #12, 2 task(s)) in acme/widgets. Read the request file /repo-worktrees/.lanewright/r1/requests/taken/alpha-review-1.json with the Read tool: its "question" field is a JSON object {"pr": <number>, "head": "<sha the reviewer or the owner approved>"}. The lane passed review with no action required, and the user explicitly authorized merging lanes that passed this review loop by starting the run. Be mechanical: you never edit code, never resolve conflicts and never run tests yourself (the gates run the checks).
 Every Bash call to node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright uses timeout 600000; every gh call uses timeout 300000 and up to two retries on HTTP 401 or a network error. You answer exactly once, at the end, with:

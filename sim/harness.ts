@@ -167,6 +167,7 @@ export function world(cap: number, scen: any) {
       lane(slug).review = lane(slug).review.filter(m => m.kind !== 'no_change' && m.kind !== 'blocked')
       return { lines: [] }
     }
+    if (kind === 'retire') { (scen.$retired ||= []).push(prompt); return { lines: [] } }
     if (kind === 'brief' && scen.$stopBrief) return 'STOP'
     // $worktreeRefuses: lanes lw worktree refuses (finished, not retried); brief and impl see "refused": true.
     if (kind === 'brief' && (scen.$worktreeRefuses || []).includes(slug)) return REFUSED
@@ -192,6 +193,9 @@ export function world(cap: number, scen: any) {
       if (label === 'take' && scen.$takeFails > 0) { scen.$takeFails--; throw new Error('take crashed') }
       // $helperTake (optional): the helper broker's takes, when the merger runs one beside its own.
       const evs = (scen.$helperTake && /--broker helper/.test(prompt) ? scen.$helperTake : scen.$take).shift()
+      // $holdTakeUntil (a label): a take with nothing to hand out blocks until that agent has started, like
+      // a real take that polls for up to an hour (bounded: a deadlock shows as the take returning).
+      if (!evs && label === 'take' && scen.$holdTakeUntil) for (let i = 0; i < 100 && !labels.includes(scen.$holdTakeUntil); i++) await tick()
       if (evs && evs.$reply) return evs.$reply
       return evs ? { events: evs, stop: false } : { events: [], stop: true }
     }

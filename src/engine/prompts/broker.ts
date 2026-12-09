@@ -94,3 +94,9 @@ PR state comes from a compact command (use it instead of polling gh pr view):
 5. After the merge: the merge SHA from pr-state; git -C ${ROOT} push origin --delete ${branch} (if the remote refuses, note it and go on); confirm every "Closes" issue is closed (gh api repos/${GH_REPO}/issues/<i> --jq .state; close any that did not auto-close, commenting the merge SHA); ${lw.state(c, { lane: slug, set: ['status=merged', 'merge_sha=<sha>'] })} ; answer merged with merge_sha.`}
 Return: status, answered (true once the answer command printed "written": true), merge_sha, notes.`
 }
+
+// The marker a broker leaves when it ends on its own at the Workflow's agent limit: lw status lists
+// it until the broker is relaunched (its first take clears it). The reason carries no single quote.
+export function retirePrompt(c: RunConfig, broker: string, reason: string) {
+  return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${lw.retire(c, { broker, reason })}`
+}
