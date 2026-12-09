@@ -10,4 +10,5 @@ test("4b. An implementation agent that exits right after its first push is repla
   assert.equal(res[0].status, 'merged')
   assert.equal(count(w, 'impl:a'), 2)
   assert.equal(count(w, 'review:a'), 1)
+  assert.equal(count(w, 'implwatch:a'), 0, 'an exit that is no checkpoint restarts the agent at once, with no box watcher')
 })

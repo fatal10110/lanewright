@@ -83,7 +83,9 @@ export function world(cap: number, scen: any) {
     // Checkpoint whenever the prompt still allows it (the first agent pushes first).
     if (sc.ckptWhenAllowed && prompt.includes('\n' + CHECKPOINTS)) {
       if (!resume) post(slug, 'review', 'ready', { reason: 'initial', pr: 100, head: 'h1' })
-      return { status: 'checkpoint', summary: 'checkpoint while allowed' }
+      // The worklog update after the push takes a while: the watcher reports the ready first.
+      if (!resume && !sc.ckptFast) await tick(3)
+      return { status: 'checkpoint', ...(resume ? {} : { pr_number: 100 }), summary: 'checkpoint while allowed' }
     }
     // A fresh agent pushes its first head; a resumed one finishes the saved stage and pushes again;
     // an agent taking over after a checkpoint past the push only serves rounds.
@@ -116,6 +118,7 @@ export function world(cap: number, scen: any) {
       // blocked: the engine's notice that the implementation agent gave up (no fix will come).
       if (m.kind === 'blocked') { (scen.$blocked ||= []).push({ slug, ...m.data }); return { status: 'blocked', summary: m.data.reason } }
       if (m.kind !== 'ready') continue
+      for (let i = 0; i < (sc.reviewDelay || 0); i++) await tick() // a review takes longer than the push's worklog update
       if (m.data.reason !== 'conflict') {
         r.round++
         set(slug, { round: r.round })
@@ -190,6 +193,22 @@ export function world(cap: number, scen: any) {
       for (let i = 0; i < 20 && !lane(slug).review.length; i++) await tick()
       const msgs = lane(slug).review.map((m, i) => ({ seq: i + 1, kind: m.kind, data: JSON.stringify(m.data) }))
       return { messages: msgs, timeout: msgs.length === 0 }
+    }
+    // The implementation-box watcher: reads the box without consuming it (recv --peek).
+    if (kind === 'implwatch') {
+      scen.$implWatches = (scen.$implWatches || 0) + 1
+      assert.ok(/ recv .*--box impl .*--peek/.test(prompt), 'the implementation-box watcher peeks')
+      if (scen.$stop) return { messages: [], timeout: false, stop: true }
+      for (let i = 0; i < 20 && !lane(slug).impl.length; i++) await tick()
+      const msgs = lane(slug).impl.map((m, i) => ({ seq: i + 1, kind: m.kind, data: JSON.stringify(m.data) }))
+      return { messages: msgs, timeout: msgs.length === 0 }
+    }
+    // A lane ended with no implementation agent running: the final (once) and, when merged, the worktree removal.
+    if (kind === 'laneend') {
+      assert.ok(prompt.includes(FINAL_ONCE), 'the lane-end coordinator sends the final once')
+      ;(scen.$laneEnds ||= []).push(prompt)
+      assert.equal(postFinals(prompt), 1, 'the lane-end coordinator\'s final carries its data')
+      return 'ok'
     }
     if (kind === 'giveup') {
       assert.ok(prompt.includes(GIVE_UP_ONCE), 'the give-up notice is a blocked send to the review box, sent once')

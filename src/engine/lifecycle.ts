@@ -2,7 +2,7 @@ import { IMPL_SCHEMA, LINES_SCHEMA, REVIEWER_SCHEMA, WAIT_SCHEMA, agentAs } from
 import { DONE_BEFORE, FINAL } from '../shared/status.ts'
 import { REFUSED } from '../shared/protocol.ts'
 import { laneModels, type RunContext } from './context.ts'
-import { GIVE_UP_REASON, deliverFinalPrompt, giveUpPrompt, retryDrainPrompt, watchPrompt } from './prompts/coord.ts'
+import { GIVE_UP_REASON, deliverFinalPrompt, giveUpPrompt, implWatchPrompt, laneEndPrompt, retryDrainPrompt, watchPrompt } from './prompts/coord.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from './prompts/lane.ts'
 
 export function parseLines(lines: any) {
@@ -21,6 +21,12 @@ export function parseData(s: any) {
 // One coordinator agent that sends a lane's final message (a no-op after the review agent's).
 export async function deliverFinal(ctx: RunContext, slug: string, data: any) {
   await agentAs(ctx, 'coord', deliverFinalPrompt(ctx, { slug }, data), { label: `final:${slug}`, phase: 'Coordinate', model: ctx.M.coord })
+}
+
+// One coordinator agent that ends a lane no implementation agent is running for: it sends the final
+// (a no-op after the review agent's) and, for a merged lane, removes the worktrees.
+export async function endLane(ctx: RunContext, slug: string, data: any) {
+  await agentAs(ctx, 'coord', laneEndPrompt(ctx, { slug }, data), { label: `laneend:${slug}`, phase: 'Coordinate', model: ctx.M.coord })
 }
 
 // One coordinator agent that tells a lane's review agent the implementation agent gave up, so it
@@ -55,6 +61,11 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
   const done: any = { impl: null, review: null }
   const seen: any = { impl: 0, review: 0 } // the run number whose exit the loop below has handled
   let gaveUp = false // the implementation agent exited too often after the first push
+  // After a checkpoint past the first push no session-model agent runs: a cheap watcher holds the
+  // implementation box, and a fresh implementation agent starts only for a review, ci or conflict message.
+  let implIdle = false
+  let implWatch: any = null
+  let implWatchFails = 0
 
   const start = (role: any, resume: any) => {
     const n = ++runs[role]
@@ -143,6 +154,21 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
       if (['no_change', 'blocked', 'stopped'].includes(done.impl.status)) return settle({ slug, status: done.impl.status, history, impl: done.impl })
       if (checkpointed(done.impl)) {
         history.push(`impl#${runs.impl} checkpoint`)
+        if (done.impl.pr_number) {
+          // The checkpoint follows the first push: its ready is in the mailbox, the watcher has not
+          // reported it yet. Wait for it and hand the lane to the idle watcher, not a second session-model agent.
+          let late: any = null
+          for (let i = 0; i < 3 && !(late && (late.messages || []).some((m: any) => m.kind === 'ready')); i++) {
+            if (!watching) watching = agentAs(ctx, 'coord', watchPrompt(ctx, L, firstWatch), { label: `watch:${slug}`, phase: 'Coordinate', model: M.coord, schema: WAIT_SCHEMA }).catch(() => null).then(w => ({ w }))
+            late = (await watching).w
+            watching = null
+            if (late && late.stop) { ctx.STOPPING = true; return { slug, status: 'stopped', history, impl: done.impl } }
+          }
+          if (late && (late.messages || []).some((m: any) => m.kind === 'ready')) {
+            reviewing = pushed = implIdle = true
+            break
+          }
+        }
         start('impl', implResume(ctx, L, ckptWhy))
         idleMin = 0
         continue
@@ -177,6 +203,20 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
   start('review', resuming && resuming.stage !== 'impl' ? reviewerResume(ctx, L, 'A previous review agent for this lane stopped (run restart).') : null)
   if (gaveUp) await notifyGaveUp(ctx, slug)
 
+  // A watcher on the implementation box (--peek: the cursor stays, the fresh agent's recv reads what it saw).
+  const watchImpl = () => {
+    implWatch = agentAs(ctx, 'coord', implWatchPrompt(ctx, L), { label: `implwatch:${slug}`, phase: 'Coordinate', model: M.coord, schema: WAIT_SCHEMA }).catch(() => null).then(w => ({ role: 'watch', w }))
+  }
+  // Ends the lane while no implementation agent runs: the coordinator sends the final and removes the
+  // worktrees of a merged lane; that final also ends the watcher, which is then waited out.
+  const endIdle = async (data: any, res: () => any) => {
+    try {
+      await endLane(ctx, slug, data)
+      if (implWatch) await implWatch
+    } catch (e) { log(`${slug}: could not end the lane through a coordinator: ${String(e).slice(0, 200)}`) }
+    return res()
+  }
+  if (implIdle) watchImpl()
   for (let guard = 0; guard < 50; guard++) {
     // Handle an exit the loop has not seen yet before waiting on anything: an agent can finish
     // while the other one is still being started, or both in the same tick.
@@ -184,8 +224,24 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     let ev: any = exitOf('review') || exitOf('impl')
     if (!ev) {
       const pending = ['impl', 'review'].filter(role => !done[role]).map(role => live[role])
+      if (implWatch) pending.push(implWatch)
       if (!pending.length) break
       ev = await Promise.race(pending)
+    }
+    if (ev.role === 'watch') {
+      guard-- // a watcher's timeout is no round
+      implWatch = null
+      const w = ev.w
+      if (w && w.stop) { ctx.STOPPING = true; continue } // the review agent sees the stop too
+      const msgs = w ? (w.messages || []).map((m: any) => m.kind) : []
+      if (msgs.some((k: any) => ['review', 'ci', 'conflict'].includes(k)) || (!w && ++implWatchFails > 3)) {
+        implIdle = false
+        implWatchFails = 0
+        log(`${slug}: ${msgs.join(', ') || 'no watcher answer'} for the implementation box; starting an implementation agent`)
+        start('impl', implResume(ctx, L, ckptWhy))
+      } else if (!msgs.length) watchImpl() // a timeout (or a failed watcher): hold the box again
+      // A final alone needs no agent: the review agent that sent it returns next.
+      continue
     }
     const { role, r } = ev
     seen[role] = ev.n
@@ -196,6 +252,10 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
         // A blocked answer after the implementation agent gave up is the lane's failure, not the owner's to unblock.
         const gaveUpBlocked = r.status === 'blocked' && fails.impl > RESTARTS
         const res = () => ({ slug, status: gaveUpBlocked ? 'failed' : r.status, ...(gaveUpBlocked ? { notes: GIVE_UP_REASON, record: true } : {}), pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r })
+        if (implIdle) {
+          if (r.status === 'stopped') { if (implWatch) await implWatch; return res() } // the watcher sees the stop itself
+          return endIdle({ reason: r.status, merge_sha: r.merge_sha || '' }, res)
+        }
         if (done.impl) return res()
         if (r.status === 'stopped') { await live.impl; return res() } // it sees the stop itself
         return endWith({ reason: r.status, merge_sha: r.merge_sha || '' }, res)
@@ -203,7 +263,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
       const implGone = done.impl && seen.impl === runs.impl && (FINAL.includes(done.impl.status) || fails.impl > RESTARTS)
       if (++fails.review > RESTARTS || implGone) {
         const res = () => ({ slug, status: 'failed', notes: 'review agent exited too often', history, impl: done.impl, review: r })
-        return done.impl ? res() : endWith({ reason: 'failed' }, res)
+        return implIdle ? endIdle({ reason: 'failed' }, res) : done.impl ? res() : endWith({ reason: 'failed' }, res)
       }
       history.push(`review#${runs.review} exited: ${r.status}`)
       log(`${slug}: review agent exited (${r.status}); starting a replacement`)
@@ -214,7 +274,8 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     if (FINAL.includes(r.status)) continue // it got its final message; the review agent returns next
     if (checkpointed(r)) {
       history.push(`impl#${runs.impl} checkpoint`)
-      start('impl', implResume(ctx, L, ckptWhy))
+      implIdle = true
+      watchImpl()
       continue
     }
     if (++fails.impl > RESTARTS) {

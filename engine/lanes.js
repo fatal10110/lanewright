@@ -531,10 +531,21 @@ ${drain ? `1. ${lw.drain(c, { lane: L.slug, box: "review", kinds: ["no_change", 
 While its output has "timeout": true and no "stop", run it again: at most ${c.WAIT_CALLS} recv runs in total.
 Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.`;
   }
+  function implWatchPrompt(c, L) {
+    return `You are a mailbox watcher. Run only this command in one Bash call with timeout 600000, copied exactly; do nothing else:
+${lw.recv(c, { lane: L.slug, box: "impl", peek: true, wait: c.WAIT_SECS })}
+While its output has "timeout": true and no "stop", run it again: at most ${c.WAIT_CALLS} recv runs in total.
+Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.`;
+  }
   var finalLine = (c, f) => lw.send(c, { lane: f.slug, box: "impl", kind: "final", once: true, data: f.data, set: [`status=${f.data.reason}`] });
   function deliverFinalPrompt(c, L, data) {
     return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
 ${finalLine(c, { slug: L.slug, data })}`;
+  }
+  function laneEndPrompt(c, L, data) {
+    const remove = data.reason === "merged" ? ` ; ${lw.worktree(c, { lane: L.slug, remove: true })}` : "";
+    return `Run only ${remove ? "these commands" : "this command"} in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+${finalLine(c, { slug: L.slug, data })}${remove}`;
   }
   var GIVE_UP_REASON = "implementation agent exited too often";
   function giveUpPrompt(c, L) {
@@ -996,6 +1007,9 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
   async function deliverFinal(ctx, slug, data) {
     await agentAs(ctx, "coord", deliverFinalPrompt(ctx, { slug }, data), { label: `final:${slug}`, phase: "Coordinate", model: ctx.M.coord });
   }
+  async function endLane(ctx, slug, data) {
+    await agentAs(ctx, "coord", laneEndPrompt(ctx, { slug }, data), { label: `laneend:${slug}`, phase: "Coordinate", model: ctx.M.coord });
+  }
   async function notifyGaveUp(ctx, slug) {
     try {
       await agentAs(ctx, "coord", giveUpPrompt(ctx, { slug }), { label: `giveup:${slug}`, phase: "Coordinate", model: ctx.M.coord });
@@ -1018,6 +1032,9 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     const done = { impl: null, review: null };
     const seen = { impl: 0, review: 0 };
     let gaveUp = false;
+    let implIdle = false;
+    let implWatch = null;
+    let implWatchFails = 0;
     const start = (role, resume) => {
       const n = ++runs[role];
       done[role] = null;
@@ -1106,6 +1123,22 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         if (["no_change", "blocked", "stopped"].includes(done.impl.status)) return settle({ slug, status: done.impl.status, history, impl: done.impl });
         if (checkpointed(done.impl)) {
           history.push(`impl#${runs.impl} checkpoint`);
+          if (done.impl.pr_number) {
+            let late = null;
+            for (let i = 0; i < 3 && !(late && (late.messages || []).some((m) => m.kind === "ready")); i++) {
+              if (!watching) watching = agentAs(ctx, "coord", watchPrompt(ctx, L, firstWatch), { label: `watch:${slug}`, phase: "Coordinate", model: M.coord, schema: WAIT_SCHEMA }).catch(() => null).then((w2) => ({ w: w2 }));
+              late = (await watching).w;
+              watching = null;
+              if (late && late.stop) {
+                ctx.STOPPING = true;
+                return { slug, status: "stopped", history, impl: done.impl };
+              }
+            }
+            if (late && (late.messages || []).some((m) => m.kind === "ready")) {
+              reviewing = pushed = implIdle = true;
+              break;
+            }
+          }
           start("impl", implResume(ctx, L, ckptWhy));
           idleMin = 0;
           continue;
@@ -1136,13 +1169,44 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     log(`${slug}: first push ready; review agent starting`);
     start("review", resuming && resuming.stage !== "impl" ? reviewerResume(ctx, L, "A previous review agent for this lane stopped (run restart).") : null);
     if (gaveUp) await notifyGaveUp(ctx, slug);
+    const watchImpl = () => {
+      implWatch = agentAs(ctx, "coord", implWatchPrompt(ctx, L), { label: `implwatch:${slug}`, phase: "Coordinate", model: M.coord, schema: WAIT_SCHEMA }).catch(() => null).then((w) => ({ role: "watch", w }));
+    };
+    const endIdle = async (data, res) => {
+      try {
+        await endLane(ctx, slug, data);
+        if (implWatch) await implWatch;
+      } catch (e) {
+        log(`${slug}: could not end the lane through a coordinator: ${String(e).slice(0, 200)}`);
+      }
+      return res();
+    };
+    if (implIdle) watchImpl();
     for (let guard = 0; guard < 50; guard++) {
       const exitOf = (role2) => done[role2] && seen[role2] < runs[role2] ? { role: role2, n: runs[role2], r: done[role2] } : null;
       let ev = exitOf("review") || exitOf("impl");
       if (!ev) {
         const pending = ["impl", "review"].filter((role2) => !done[role2]).map((role2) => live[role2]);
+        if (implWatch) pending.push(implWatch);
         if (!pending.length) break;
         ev = await Promise.race(pending);
+      }
+      if (ev.role === "watch") {
+        guard--;
+        implWatch = null;
+        const w = ev.w;
+        if (w && w.stop) {
+          ctx.STOPPING = true;
+          continue;
+        }
+        const msgs = w ? (w.messages || []).map((m) => m.kind) : [];
+        if (msgs.some((k) => ["review", "ci", "conflict"].includes(k)) || !w && ++implWatchFails > 3) {
+          implIdle = false;
+          implWatchFails = 0;
+          log(`${slug}: ${msgs.join(", ") || "no watcher answer"} for the implementation box; starting an implementation agent`);
+          start("impl", implResume(ctx, L, ckptWhy));
+        } else if (!msgs.length) watchImpl();
+        continue;
       }
       const { role, r } = ev;
       seen[role] = ev.n;
@@ -1152,6 +1216,13 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
           log(`${slug}: ${r.status}${r.pr_number ? " (PR #" + r.pr_number + ")" : ""}${r.merge_sha ? " " + r.merge_sha : ""}`);
           const gaveUpBlocked = r.status === "blocked" && fails.impl > RESTARTS;
           const res = () => ({ slug, status: gaveUpBlocked ? "failed" : r.status, ...gaveUpBlocked ? { notes: GIVE_UP_REASON, record: true } : {}, pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r });
+          if (implIdle) {
+            if (r.status === "stopped") {
+              if (implWatch) await implWatch;
+              return res();
+            }
+            return endIdle({ reason: r.status, merge_sha: r.merge_sha || "" }, res);
+          }
           if (done.impl) return res();
           if (r.status === "stopped") {
             await live.impl;
@@ -1162,7 +1233,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         const implGone = done.impl && seen.impl === runs.impl && (FINAL.includes(done.impl.status) || fails.impl > RESTARTS);
         if (++fails.review > RESTARTS || implGone) {
           const res = () => ({ slug, status: "failed", notes: "review agent exited too often", history, impl: done.impl, review: r });
-          return done.impl ? res() : endWith({ reason: "failed" }, res);
+          return implIdle ? endIdle({ reason: "failed" }, res) : done.impl ? res() : endWith({ reason: "failed" }, res);
         }
         history.push(`review#${runs.review} exited: ${r.status}`);
         log(`${slug}: review agent exited (${r.status}); starting a replacement`);
@@ -1172,7 +1243,8 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       if (FINAL.includes(r.status)) continue;
       if (checkpointed(r)) {
         history.push(`impl#${runs.impl} checkpoint`);
-        start("impl", implResume(ctx, L, ckptWhy));
+        implIdle = true;
+        watchImpl();
         continue;
       }
       if (++fails.impl > RESTARTS) {

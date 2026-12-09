@@ -11,7 +11,7 @@ Each lane gets:
 - a **brief**: a cheap agent gathers the issues, references, code anchors and commands, so the
   expensive agent starts coding instead of exploring;
 - a long-lived **implementation agent**. It opens the PR and fixes every review round, CI failure
-  and conflict, handing over to a fresh agent at checkpoints to keep its context small;
+  and conflict, handing over to a fresh agent at checkpoints to keep its context small (after a checkpoint past the first push a cheap watcher holds its mailbox, and the fresh agent starts only when a message needs it);
 - a long-lived **review agent**. It reviews the first push in full, then re-reviews only each delta,
   keeping its context between rounds, and asks for the merge once the PR is clean;
 - a **merger** that works one lane at a time: it checks the approved head, updates the branch, runs

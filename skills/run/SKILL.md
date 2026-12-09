@@ -35,7 +35,10 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
      and whenever its context grows long), because cost is turns x context;
   3. the **review** agent starts at the first push and lives until the PR merges: round 1 is a
      full review, every later round a delta re-review; when the PR is clean it asks the merger.
-  Before the first push a cheap watcher holds the second slot. The script replaces either agent if
+  Before the first push a cheap watcher holds the second slot; after a checkpoint past the first
+  push a cheap watcher holds the implementation box, and a fresh implementation agent starts only
+  when a review, ci or conflict message arrives (a lane that merges without one never starts it; a
+  coordinator agent sends the final and removes the worktrees). The script replaces either agent if
   it dies; a replacement rebuilds its context once from the worklog or the review files.
 - **merger** (one Workflow) runs one merge agent per merge request, one at a time across all
   tracks: it checks the head is the one the reviewer approved, updates the branch when behind,

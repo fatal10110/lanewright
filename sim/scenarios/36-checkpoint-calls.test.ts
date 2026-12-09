@@ -31,10 +31,11 @@ test('36. The checkpoint threshold (checkpointCalls) comes from the run arg, els
   assert.ok(sBad.prompts[0].includes('(about 60 tool calls since you started'), 'values out of range fall back to 60')
 
   // The handover itself still works at a custom threshold, and a profile maxCheckpoints caps it.
-  const sCk: any = { ckptWhenAllowed: true, reviewRounds: 1 }
+  const sCk: any = { ckptWhenAllowed: true, reviewRounds: 1, reviewDelay: 10 }
   const rCk = await run({ ...base, checkpointCalls: 25, profile: { maxCheckpoints: 1 } }, { a: sCk })
   assert.equal(rCk.res[0].status, 'merged', JSON.stringify(rCk.res[0]))
   assert.equal(count(rCk.w, 'impl:a'), 2, 'profile maxCheckpoints: 1 -> two implementation agents')
+  assert.ok(count(rCk.w, 'implwatch:a') >= 1, 'the handover goes through the box watcher')
   assert.ok(sCk.prompts[1].includes('CHECKPOINTS: none are left'))
 
   const sArgMax: any = { ckptWhenAllowed: true }
