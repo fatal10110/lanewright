@@ -409,8 +409,8 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
   var jsonArg = (data) => `'${sq(data)}'`;
   var lw = {
     stop: (c) => line(c, "stop", {}),
-    // reason: free text, single-quoted here (sq keeps single quotes out).
-    retire: (c, o) => line(c, "retire", { broker: o.broker, reason: `'${sq(o.reason)}'` }),
+    // reason: free text, single-quoted here for the shell.
+    retire: (c, o) => line(c, "retire", { broker: o.broker, reason: `'${o.reason.replace(/'/g, "'\\''")}'` }),
     status: (c) => line(c, "status", {}),
     state: (c, o) => line(c, "state", { lane: o.lane, set: o.set }),
     // data: an object (quoted with jsonArg) or a placeholder written as given.

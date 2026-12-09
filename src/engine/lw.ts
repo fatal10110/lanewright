@@ -28,8 +28,8 @@ export const jsonArg = (data: any) => `'${sq(data)}'`
 
 export const lw = {
   stop: (c: Base) => line(c, 'stop', {}),
-  // reason: free text, single-quoted here (sq keeps single quotes out).
-  retire: (c: Base, o: { broker: string, reason: string }) => line(c, 'retire', { broker: o.broker, reason: `'${sq(o.reason)}'` }),
+  // reason: free text, single-quoted here for the shell.
+  retire: (c: Base, o: { broker: string, reason: string }) => line(c, 'retire', { broker: o.broker, reason: `'${o.reason.replace(/'/g, "'\\''")}'` }),
   status: (c: Base) => line(c, 'status', {}),
   state: (c: Base, o: { lane: string, set?: readonly string[] }) => line(c, 'state', { lane: o.lane, set: o.set }),
   // data: an object (quoted with jsonArg) or a placeholder written as given.
