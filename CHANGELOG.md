@@ -9,6 +9,10 @@
 - Optional run metrics: with `"metrics": true` in the profile the CLI appends one JSON line per `lw` call that has
   a `--run`, and one per change of a lane's status, stage, round or pr, to `<state>/<run>/metrics.jsonl`:
   names and ids only. Off by default: no file, same output (#90).
+- `lw metrics --run <run> --transcripts <dir> [--compare <run2>]`: a read-only per-role, per-lane and per-model
+  token report from the agent transcripts (each response counted once, advisor calls added under their own
+  model, turns after a wait and cache misses, thinking tokens), joined with the event log when the run has one.
+  A cost is shown only with the new profile field `pricing` (#91).
 
 ## 0.5.1
 
