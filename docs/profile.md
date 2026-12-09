@@ -49,6 +49,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `toolsDir` | none | the project's own agent tools, `{{tools}}` in texts |
 | `skills` | `{}` | `dir` (the skills directory), `implement`, `review`, `fixComments`: skill names the agents Read and follow; leave one out and the agent gets generic steps. A skill that names MCP tools works as is: no agent has MCP tools, so a prompt that hands one a skill tells it to do such a step with the matching CLI (`gh api`, REST, for GitHub), and the profile need not translate them. `implOverrides`/`reviewOverrides` remain for anything else a skill says that a lane must not do |
 | `models` | `{}` | model per role: `impl`, `review`, `brief`, `merge`, `coord`, `deliver`, `scout`, `runner`. A role not named runs on its agent type's model: the session model for `impl` and `review`, a small model for the mechanical roles and a mid-size one for `brief` (see Agents below) |
+| `efforts` | `{}` | effort per role: `coord`, `deliver`, `merge`, `brief`, `scout`, `runner` (`low`, `medium`, `high`, `xhigh`, `max`). Every one of them defaults to `low`: an agent that sets no effort inherits the session's, and a mechanical agent (merging, delivering an answer, a brief, a lookup) should not think at a high one. A helper's own `effort` wins over its role's. `impl` and `review` are not accepted: they follow the lane's efforts (`laneModels`) or the session's |
 | `laneModels` | `[]` | rules that pick a lane's `implModel`, `implEffort`, `reviewModel`, `reviewEffort` by its labels, slug or any lane field (below) |
 | `agentTypes` | plugin types | agent type (or list of candidates) per role. `[]` or `null` opts that role into the default subagent, which carries every tool: without it, a role whose types are all missing stops the run before any lane starts |
 | `helpers` | `{}` | helper agents lanes can ask for (below) |
@@ -186,7 +187,8 @@ a run whose lanes ask for no helper runs no helper agent and no helper poll. Eac
   that researches across many files or the web needs more than that: give it a project
   `agentType` with its own tools, model and turn cap. `agentType` wins over `role`.
 - `model`, `effort`: override; a helper without `agentType` defaults to `models.<role>` (`scout`
-  when it names no role), else to its agent type's model.
+  when it names no role), else to its agent type's model. The effort defaults to `efforts.<role>`
+  (`low`), for a helper with an `agentType` too.
 - `perLane`: requests allowed per lane (for expensive helpers).
 
 Lanes run their own checks; do not define a helper for them. A test run through a `runner` helper
@@ -233,7 +235,7 @@ deferred-tool list, and none can spawn agents:
 | `lw-deliver` | Write, Bash | small | 5 |
 | `lw-scout`, `lw-runner` | Bash, Read | small | 25, 20 |
 
-`models` in the profile (or `args.models`) overrides the model per role. Each workflow first runs a
+`models` in the profile (or `args.models`) overrides the model per role. Every agent but `impl` and `review` also runs at an effort of its own (`low`; `efforts` in the profile overrides it per role), because an agent that sets none inherits the session's effort, which a mechanical agent does not need. Each workflow first runs a
 one-word probe agent per role it uses: when a type is missing it runs `lw stop` (so the other
 workflows wind down) and fails with the install hint before any lane starts, unless the profile
 sets that role's `agentTypes` to `[]`. After installing, start a new session, `lw resume` and

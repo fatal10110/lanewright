@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { AGENT_ROLES, DEFAULT_BRANCH, GATE_KINDS, HELPER_ROLES, INTEGRATE_MODES, MAX_WAIT, NAME_RE, REPO_RE, fullmatch, normalizeGates } from '../shared/names.ts'
 import type { GateSpec } from '../shared/names.ts'
-import { EFFORTS, LANE_MODEL_FIELDS } from '../shared/models.ts'
+import { EFFORTS, EFFORT_ROLES, LANE_MODEL_FIELDS } from '../shared/models.ts'
 import type { Args } from './args.ts'
 import { branchPatternError } from './config.ts'
 import { CliError } from './errors.ts'
@@ -120,6 +120,12 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
   if (!isObj(at) || Object.entries(at).some(([r, t]) => !pyIn(r, AGENT_ROLES)
     || !(t === null || typeName(t) || (Array.isArray(t) && t.every(typeName))))) {
     errs.push(`agentTypes maps a role (${AGENT_ROLES.join(', ')}) to a type name, a list of them, or [] (the default subagent, every tool)`)
+  }
+  // The effort per role: an object of roles that have a default effort (impl and review follow the lane's).
+  if (prof.efforts !== null && prof.efforts !== undefined) {
+    if (!isObj(prof.efforts) || Object.entries(prof.efforts).some(([r, e]) => !pyIn(r, EFFORT_ROLES) || !pyIn(e, EFFORTS))) {
+      errs.push(`efforts maps a role (${EFFORT_ROLES.join(', ')}) to an effort (${EFFORTS.join(', ')}); impl and review follow the lane's efforts (laneModels) or the session's`)
+    }
   }
   const integrate = setdefault('integrate', 'squash')
   if (!pyIn(integrate, INTEGRATE_MODES)) errs.push(`integrate must be one of ${INTEGRATE_MODES.join(', ')}`)

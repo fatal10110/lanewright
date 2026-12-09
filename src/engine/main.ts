@@ -27,7 +27,7 @@ export async function preflight(ctx: RunContext) {
   }
   if (!missing.length) return
   if (!missing.includes('coord')) {
-    await agentAs(ctx, 'coord', stopPrompt(ctx, false), { label: 'stop', phase: 'Coordinate', effort: 'low', schema: LINES_SCHEMA }).catch(() => null)
+    await agentAs(ctx, 'coord', stopPrompt(ctx, false), { label: 'stop', phase: 'Coordinate', schema: LINES_SCHEMA }).catch(() => null)
   }
   throw new Error(MISSING + missing.map(r => MISSING_TYPES(ctx, r)).join(' '))
 }

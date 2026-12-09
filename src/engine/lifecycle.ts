@@ -20,7 +20,7 @@ export function parseData(s: any) {
 
 // One coordinator agent that sends a lane's final message (a no-op after the review agent's).
 export async function deliverFinal(ctx: RunContext, slug: string, data: any) {
-  await agentAs(ctx, 'coord', deliverFinalPrompt(ctx, { slug }, data), { label: `final:${slug}`, phase: 'Coordinate', model: ctx.M.coord, effort: 'low' })
+  await agentAs(ctx, 'coord', deliverFinalPrompt(ctx, { slug }, data), { label: `final:${slug}`, phase: 'Coordinate', model: ctx.M.coord })
 }
 
 // ---------------------------------------------------------------------------
@@ -89,7 +89,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     return { slug, status, pr: prev && prev.pr, refused: true, resumed: true, notes: 'lw worktree refused a finished lane', history }
   }
   // A retried lane may still hold the final messages of its earlier run: drop them first.
-  if (retried) await agentAs(ctx, 'coord', retryDrainPrompt(ctx, L), { label: `drain:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  if (retried) await agentAs(ctx, 'coord', retryDrainPrompt(ctx, L), { label: `drain:${slug}`, phase: 'Coordinate', model: M.coord, schema: LINES_SCHEMA })
   if (BRIEF && !resuming) {
     const b = await agentAs(ctx, 'brief', briefPrompt(ctx, L), { label: `brief:${slug}`, phase: 'Implement', model: M.brief })
     if (typeof b === 'string' && b.trim() === 'STOP') { ctx.STOPPING = true; return { slug, status: 'stopped', history } }
@@ -112,7 +112,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
   let watching: any = null
   const settle = async (res: any) => { if (watching) await watching; return res }
   while (!reviewing) {
-    if (!watching) watching = agentAs(ctx, 'coord', watchPrompt(ctx, L, firstWatch), { label: `watch:${slug}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: WAIT_SCHEMA }).catch(() => null).then(w => ({ w }))
+    if (!watching) watching = agentAs(ctx, 'coord', watchPrompt(ctx, L, firstWatch), { label: `watch:${slug}`, phase: 'Coordinate', model: M.coord, schema: WAIT_SCHEMA }).catch(() => null).then(w => ({ w }))
     const ev = await Promise.race([watching, live.impl.then(() => null)])
     const w = ev && ev.w
     if (ev) watching = null

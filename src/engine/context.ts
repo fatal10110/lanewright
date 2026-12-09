@@ -2,7 +2,7 @@
 // the run's mutable state. Nothing here is a module binding: main() builds one RunContext per
 // Workflow run and passes it down, so a prompt function is a pure function of (ctx, lane, ...).
 import { DEFAULT_BRANCH, INTEGRATE_MODES, MAX_WAIT, REPO_RE, SLUG_RE, AGENT_ROLES, NAME_RE, fullmatch, laneBranch, laneWorktreeName, normalizeGates, reviewWorktreeName } from '../shared/names.ts'
-import { resolveLaneModels, whenMatches } from '../shared/models.ts'
+import { ROLE_EFFORTS, resolveLaneModels, whenMatches } from '../shared/models.ts'
 import type { Runtime } from './runtime.ts'
 import { sem, type Sem } from './sync.ts'
 
@@ -31,6 +31,8 @@ export interface RunConfig {
   TRACK: string
   RUNDIR: string
   M: Record<string, any>
+  /** Effort per role (defaults, then the profile's `efforts`); impl and review have none. */
+  EF: Record<string, string | undefined>
   SLOTS: number
   LANES: number
   MAX_ROUNDS: number
@@ -139,6 +141,9 @@ export function buildConfig(args: any, log: Runtime['log']): RunConfig {
     // on its agent type's own model (agents/lw-<role>.md). impl/review: a lane's implModel/reviewModel,
     // else the first profile `laneModels` rule that matches the lane, overrides them (laneModels below).
     M: Object.assign({ merge: null, coord: null, deliver: null, scout: null, runner: null, brief: null, impl: null, review: null }, P.models || {}, A.models || {}),
+    // Efforts per role: ROLE_EFFORTS, then the profile's `efforts` (lw profile checks it). An effort a
+    // role does not have (impl, review) is the lane's, else the session's.
+    EF: Object.assign({}, ROLE_EFFORTS, P.efforts || {}),
     LANES: A.lanesPerTrack || Math.max(1, Math.floor(SLOTS / 2)),
     MAX_ROUNDS: A.maxRounds || 8,
     REVIEW_CI_FIXES: A.reviewCiFixes !== false,

@@ -909,6 +909,8 @@ import { join as join5 } from "node:path";
 // src/shared/models.ts
 var LANE_MODEL_FIELDS = ["implModel", "implEffort", "reviewModel", "reviewEffort"];
 var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+var ROLE_EFFORTS = { coord: "low", deliver: "low", merge: "low", brief: "low", scout: "low", runner: "low" };
+var EFFORT_ROLES = Object.keys(ROLE_EFFORTS);
 var ESCALATE_FROM = ["failed", "stalled"];
 function whenMatches(when, lane2) {
   return Object.entries(when || {}).every(([k, re]) => {
@@ -3273,6 +3275,11 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
   const at = pyTruthy(prof.agentTypes) ? prof.agentTypes : {};
   if (!isObj3(at) || Object.entries(at).some(([r, t]) => !pyIn(r, AGENT_ROLES) || !(t === null || typeName(t) || Array.isArray(t) && t.every(typeName)))) {
     errs.push(`agentTypes maps a role (${AGENT_ROLES.join(", ")}) to a type name, a list of them, or [] (the default subagent, every tool)`);
+  }
+  if (prof.efforts !== null && prof.efforts !== void 0) {
+    if (!isObj3(prof.efforts) || Object.entries(prof.efforts).some(([r, e]) => !pyIn(r, EFFORT_ROLES) || !pyIn(e, EFFORTS))) {
+      errs.push(`efforts maps a role (${EFFORT_ROLES.join(", ")}) to an effort (${EFFORTS.join(", ")}); impl and review follow the lane's efforts (laneModels) or the session's`);
+    }
   }
   const integrate = setdefault("integrate", "squash");
   if (!pyIn(integrate, INTEGRATE_MODES)) errs.push(`integrate must be one of ${INTEGRATE_MODES.join(", ")}`);
