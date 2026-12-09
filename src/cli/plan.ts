@@ -254,6 +254,18 @@ export function withTouched(l: Obj, st: Obj): Obj {
   return touched.length ? { ...l, touches: [...(pyGet(l, 'touches', []) as string[]), ...touched] } : l
 }
 
+/**
+ * A lane state as a command prints it: `touched` (the changed paths, saved whole in state.json and
+ * printed whole by a plain lw state) becomes its count, followed by `outside_touches` when some of
+ * them lie outside the lane's declared touches, so a lane with hundreds of changed paths prints a
+ * bounded state. `l` is the lane's plan entry (none: no outside).
+ */
+export function boundTouched(l: Obj | undefined, st: Obj): Obj {
+  if (!Array.isArray(st.touched)) return st
+  const outside = l ? outsideTouches(l, st) : []
+  return { ...st, touched: st.touched.length, ...(outside.length ? { outside_touches: outside } : {}) }
+}
+
 /** The paths of a lane's recorded `touched` that lie outside its declared touches (none when it declares none). */
 export function outsideTouches(l: Obj, st: Obj): string[] {
   const declared = (pyGet(l, 'touches', []) as string[]).map(normPath)
@@ -408,11 +420,11 @@ async function recordDone(a: Args, ctx: Ctx, budget: LockBudget): Promise<void> 
   }
 }
 
-function claimAnswer(a: Args, s: string, prev: Obj, retried: boolean, extra: Obj): Obj {
+function claimAnswer(a: Args, s: string, l: Obj | undefined, prev: Obj, retried: boolean, extra: Obj): Obj {
   // prev_line keeps the saved status, also of a retried lane: the engine resumes a retried lane as
   // active itself, and a laneModels rule with escalate reads the status it was retried from.
   // grant: the engine starts the lane only with the grant for its own worker and epoch.
-  return { lane: s, grant: claimGrant(String(a.run), s, String(a.worker), String(a.epoch)), prev, prev_line: pyTruthy(prev) ? statusLine(s, prev) : '', retried, skipped: [], ...extra }
+  return { lane: s, grant: claimGrant(String(a.run), s, String(a.worker), String(a.epoch)), prev: boundTouched(l, prev), prev_line: pyTruthy(prev) ? statusLine(s, prev) : '', retried, skipped: [], ...extra }
 }
 
 /**
@@ -474,7 +486,7 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
     if (pyEq(claim(s).worker, a.worker) && !holding.has(s)) {
       // The claim set a retried lane active: show the status it was retried from, as the first answer did.
       const from = claim(s).retried_from
-      return claimAnswer(a, s, { ...state(s), ...(pyTruthy(from) ? { status: from } : {}) }, pyTruthy(claim(s).retried), { reclaimed: true })
+      return claimAnswer(a, s, by.get(s), { ...state(s), ...(pyTruthy(from) ? { status: from } : {}) }, pyTruthy(claim(s).retried), { reclaimed: true })
     }
   }
   const draining = () => exists(join(runDir(ctx, a.run), 'DRAIN'))
@@ -546,7 +558,7 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
       ...(retried || recovered ? { status: 'active' } : {}),
       ...(pyTruthy(state(s).waits_on) ? { waits_on: null } : {}),
     }, budget)
-    return claimAnswer(a, s, prev, retried, { skipped })
+    return claimAnswer(a, s, by.get(s), prev, retried, { skipped })
   }
   // Nothing runs and nothing was claimed: a lane that waits only on an open PR's overlap waits for a
   // later epoch (the holder retried and landed), so this epoch ends. It stays pending, never skipped.
