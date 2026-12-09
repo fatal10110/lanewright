@@ -2,7 +2,7 @@ import { IMPL_SCHEMA, LINES_SCHEMA, REVIEWER_SCHEMA, WAIT_SCHEMA, agentAs } from
 import { DONE_BEFORE, FINAL } from '../shared/status.ts'
 import { REFUSED } from '../shared/protocol.ts'
 import { laneModels, type RunContext } from './context.ts'
-import { deliverFinalPrompt, retryDrainPrompt, watchPrompt } from './prompts/coord.ts'
+import { GIVE_UP_REASON, deliverFinalPrompt, giveUpPrompt, retryDrainPrompt, watchPrompt } from './prompts/coord.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from './prompts/lane.ts'
 
 export function parseLines(lines: any) {
@@ -21,6 +21,15 @@ export function parseData(s: any) {
 // One coordinator agent that sends a lane's final message (a no-op after the review agent's).
 export async function deliverFinal(ctx: RunContext, slug: string, data: any) {
   await agentAs(ctx, 'coord', deliverFinalPrompt(ctx, { slug }, data), { label: `final:${slug}`, phase: 'Coordinate', model: ctx.M.coord })
+}
+
+// One coordinator agent that tells a lane's review agent the implementation agent gave up, so it
+// returns blocked now instead of waiting for a ready until maxIdleMin. A coordinator that fails
+// leaves the old behavior (the review agent ends the lane, stalled at worst).
+export async function notifyGaveUp(ctx: RunContext, slug: string) {
+  try {
+    await agentAs(ctx, 'coord', giveUpPrompt(ctx, { slug }), { label: `giveup:${slug}`, phase: 'Coordinate', model: ctx.M.coord })
+  } catch (e) { ctx.rt.log(`${slug}: could not notify the review agent: ${String(e).slice(0, 200)}`) }
 }
 
 // ---------------------------------------------------------------------------
@@ -45,6 +54,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
   const live: any = { impl: null, review: null }
   const done: any = { impl: null, review: null }
   const seen: any = { impl: 0, review: 0 } // the run number whose exit the loop below has handled
+  let gaveUp = false // the implementation agent exited too often after the first push
 
   const start = (role: any, resume: any) => {
     const n = ++runs[role]
@@ -144,6 +154,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
         watching = null
         if (!(late && (late.messages || []).some((m: any) => m.kind === 'ready'))) return { slug, status: 'failed', notes: 'implementation agent exited too often', history, impl: done.impl }
         history.push(`impl gave up after the first push: ${done.impl.status}`)
+        gaveUp = true
         reviewing = pushed = true
         break
       }
@@ -164,6 +175,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
 
   log(`${slug}: first push ready; review agent starting`)
   start('review', resuming && resuming.stage !== 'impl' ? reviewerResume(ctx, L, 'A previous review agent for this lane stopped (run restart).') : null)
+  if (gaveUp) await notifyGaveUp(ctx, slug)
 
   for (let guard = 0; guard < 50; guard++) {
     // Handle an exit the loop has not seen yet before waiting on anything: an agent can finish
@@ -181,7 +193,9 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
       if (FINAL.includes(r.status)) {
         history.push(`review: ${r.status} — ${(r.summary || '').slice(0, 300)}`)
         log(`${slug}: ${r.status}${r.pr_number ? ' (PR #' + r.pr_number + ')' : ''}${r.merge_sha ? ' ' + r.merge_sha : ''}`)
-        const res = () => ({ slug, status: r.status, pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r })
+        // A blocked answer after the implementation agent gave up is the lane's failure, not the owner's to unblock.
+        const gaveUpBlocked = r.status === 'blocked' && fails.impl > RESTARTS
+        const res = () => ({ slug, status: gaveUpBlocked ? 'failed' : r.status, ...(gaveUpBlocked ? { notes: GIVE_UP_REASON, record: true } : {}), pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r })
         if (done.impl) return res()
         if (r.status === 'stopped') { await live.impl; return res() } // it sees the stop itself
         return endWith({ reason: r.status, merge_sha: r.merge_sha || '' }, res)
@@ -205,7 +219,12 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     }
     if (++fails.impl > RESTARTS) {
       history.push(`impl gave up: ${r.status}`)
-      if (!done.review) continue // the review agent ends the lane (stalled at worst)
+      if (!done.review) {
+        // The review agent ends the lane: told so, it returns blocked at once (stalled at worst if the send fails).
+        log(`${slug}: implementation agent gave up; telling the review agent`)
+        await notifyGaveUp(ctx, slug)
+        continue
+      }
       return { slug, status: 'failed', notes: 'implementation agent exited too often', history, impl: r, review: done.review }
     }
     history.push(`impl#${runs.impl} exited: ${r.status}`)
