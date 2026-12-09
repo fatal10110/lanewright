@@ -56,6 +56,8 @@ export interface Profile {
   maxCheckpoints?: number
   /** Seconds per wait the prompts ask for (default 270, 1 to 570); the run arg wins. */
   waitSecs?: number
+  /** Seconds the ci gate waits for the first check to start on a head, from the first time it saw the head (default 300; 0: none). */
+  ciGraceSecs?: number
   cli: string
   profileFile: string
   [key: string]: unknown

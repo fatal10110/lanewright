@@ -717,6 +717,7 @@ function branchPatternError(src) {
   }
   return null;
 }
+var DEFAULT_CI_GRACE = 300;
 var Config = class _Config {
   /** The state dir, resolved; runs live in state/<run>. Null: no --state (a no-state command). */
   state = null;
@@ -733,6 +734,8 @@ var Config = class _Config {
   worktreeSetup = "";
   /** Seconds one worktree call waits for the setup (0: the default). */
   worktreeSetupWait = 0;
+  /** Seconds the ci gate waits for the first check to start on a head (0: no grace). */
+  ciGraceSecs = DEFAULT_CI_GRACE;
   helperTypes = [];
   integrate = "squash";
   /** The profile's gates as written; null: the default for the run's mode. */
@@ -766,6 +769,8 @@ var Config = class _Config {
     c.worktreeSetup = pyTruthy(p.worktreeSetup) ? p.worktreeSetup : "";
     const w = p.worktreeSetupWait;
     c.worktreeSetupWait = typeof w === "number" && w > 0 ? w : 0;
+    const g = p.ciGraceSecs;
+    c.ciGraceSecs = typeof g === "number" && g >= 0 ? g : DEFAULT_CI_GRACE;
     const helpers = p.helpers;
     c.helperTypes = helpers && typeof helpers === "object" && !Array.isArray(helpers) ? pySorted(Object.keys(helpers)) : [];
     c.integrate = get("integrate", "squash");
@@ -2778,7 +2783,7 @@ function checkSummary(ctx, head) {
     const prev = latest.get(n);
     if (prev === void 0 || runId(r) > runId(prev)) latest.set(n, r);
   }
-  const res = { pending: [], failed: [], passed: [], missing: [] };
+  const res = { pending: [], failed: [], passed: [], missing: [], none: false };
   for (const n of pySorted(latest.keys())) {
     const r = latest.get(n);
     if (r.status !== "completed") res.pending.push(n);
@@ -2791,6 +2796,7 @@ function checkSummary(ctx, head) {
   }
   if (!latest.size) {
     res.missing = ["(no check runs yet)"];
+    res.none = true;
     return res;
   }
   const names = [...latest.keys()];
@@ -2898,8 +2904,26 @@ function gateSpec(ctx, run, name) {
   if (g) return g;
   throw new CliError(`unknown gate ${pyRepr(name)}; this run's gates: ${gates.map((x) => pyStr(x.name)).join(", ") || "none"}`);
 }
+function ciFirstSeen(ctx, a) {
+  const d = join13(laneDir(ctx, a.run, a.lane), "gates");
+  const p = join13(d, `ci-${String(a.head).slice(0, 12)}.seen`);
+  const s = readJson(p, null);
+  if (isObj2(s) && typeof s.first_seen === "number") return s.first_seen;
+  const now = nowSecs();
+  writeAtomic(p, pyJson({ head: a.head, first_seen: now }));
+  return now;
+}
 async function gateCi(a, ctx) {
-  const { pending, failed, passed, missing } = checkSummary(ctx, a.head);
+  const first = ciFirstSeen(ctx, a);
+  const { pending, failed, passed, missing, none } = checkSummary(ctx, a.head);
+  if (none) {
+    const grace = ctx.config.ciGraceSecs;
+    const left = first + grace - nowSecs();
+    if (left > 0) return { state: "pending", pending, missing, grace_left_secs: Math.ceil(left) };
+    const required = ctx.config.requiredChecks.map(String);
+    if (!required.length) return { state: "pass", passed: 0, notes: `no CI started within ${grace}s of the first check; no checks are required` };
+    return { state: "fail", failed, missing: required, notes: `no CI started: no check run or status on ${String(a.head)} ${grace}s after the gate first saw it; required: ${required.join(", ")}` };
+  }
   if (failed.length && !pending.length) return { state: "fail", failed };
   if (!pending.length && !missing.length) return { state: "pass", passed: passed.length };
   return { state: "pending", pending, missing };
@@ -3198,6 +3222,10 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
   const ws = prof.waitSecs;
   if (ws !== null && ws !== void 0 && !(typeof ws === "number" && Number.isInteger(ws) && ws >= 1 && ws <= MAX_WAIT)) {
     errs.push(`waitSecs must be a whole number of seconds from 1 to ${MAX_WAIT} (the CLI's longest wait)`);
+  }
+  const cg = prof.ciGraceSecs;
+  if (cg !== null && cg !== void 0 && !(typeof cg === "number" && Number.isFinite(cg) && cg >= 0)) {
+    errs.push("ciGraceSecs must be a number of seconds, 0 or more (0: no grace period)");
   }
   for (const [k, min] of [["checkpointCalls", 1], ["maxCheckpoints", 0]]) {
     const v = prof[k];

@@ -119,6 +119,8 @@ export interface CheckSummary {
   failed: Obj[]
   passed: string[]
   missing: string[]
+  /** True when the head has no check run and no commit status at all: nothing started. */
+  none: boolean
 }
 
 const runId = (r: Obj): number => (pyTruthy(r.id) ? Number(r.id) : 0)
@@ -149,7 +151,7 @@ export function checkSummary(ctx: Ctx, head: unknown): CheckSummary {
     const prev = latest.get(n)
     if (prev === undefined || runId(r) > runId(prev)) latest.set(n, r)
   }
-  const res: CheckSummary = { pending: [], failed: [], passed: [], missing: [] }
+  const res: CheckSummary = { pending: [], failed: [], passed: [], missing: [], none: false }
   for (const n of pySorted(latest.keys())) {
     const r = latest.get(n) as Obj
     if (r.status !== 'completed') res.pending.push(n)
@@ -162,6 +164,7 @@ export function checkSummary(ctx: Ctx, head: unknown): CheckSummary {
   }
   if (!latest.size) {
     res.missing = ['(no check runs yet)']
+    res.none = true
     return res
   }
   const names = [...latest.keys()]
