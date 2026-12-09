@@ -150,16 +150,16 @@ machine, name them, and pass the same `workers` list to every Workflow:
 
 ```text
 Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "merger", workers: ["w1", "w2"], plan, profile}})
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w1", workers: ["w1", "w2"], plan, profile}})
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w2", workers: ["w1", "w2"], plan, profile}})
+Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w1", workers: ["w1", "w2"], plan, profile, probe: false}})
+Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w2", workers: ["w1", "w2"], plan, profile, probe: false}})
 ```
 
 Waves and tracks:
 
 ```text
 Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "merger", plan, profile}})
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "track", track: "A", plan, profile}})
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "track", track: "B", plan, profile}})
+Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "track", track: "A", plan, profile, probe: false}})
+Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "track", track: "B", plan, profile, probe: false}})
 ```
 
 `plan` and `profile` are JSON values, not strings. The Workflow tool refuses a `scriptPath`

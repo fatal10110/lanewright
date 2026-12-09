@@ -34,7 +34,7 @@ export function statusPrompt(c: RunConfig) {
 }
 
 // outcomes: lanes this engine ended without an agent (skipped, failed, not started). The first step
-// records them with one lw state call, so the state shows them; a re-run barrier repeats nothing.
+// records them with one lw state call, so the state shows them; a re-run barrier writes them again, which is idempotent.
 export function barrierPrompt(c: RunConfig, wi: any, finish: any, outcomes: readonly { slug: string, status: string, notes?: string }[] = []) {
   const record = outcomes.map(o => {
     const notes = String(o.notes || '').replace(/\s+/g, ' ').slice(0, 200).replace(/'/g, "'\\''")
