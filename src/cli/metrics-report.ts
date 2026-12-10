@@ -2,7 +2,8 @@
 // Code writes (one `agent-<id>.jsonl` and `agent-<id>.meta.json` per agent), not from the run's own
 // files. Per role (the agent type, `lw-<role>`), per lane and per model: agents, turns, context per
 // turn, weighted tokens and their share, turns after a wait and the cache misses among them,
-// thinking tokens, and a cost when the profile prices the models (`pricing`). The model names are
+// thinking tokens, the back-to-back read-only single-call turns that could have been one turn
+// (`batchable`), and a cost when the profile prices the models (`pricing`). The model names are
 // printed as the data holds them. The event log (`metrics.jsonl`, profile `metrics`) is joined when
 // the run has one: weighted tokens per lane stage and review round, and the calls per command.
 //
@@ -76,6 +77,8 @@ interface Resp {
   /** Each `message` iteration's context and cache write, in order: a response that called the advisor has several. */
   requests: { context: number, cacheWrite: number }[]
   extras: Extra[]
+  /** The tool calls of the response (`tool_use` blocks of every record that carries its id): the tool and, for a shell tool, its command. */
+  calls: { name: string, command: string | null }[]
 }
 
 interface Agent { file: string, role: string, lane: string | null, run: string | null, responses: Resp[] }
@@ -126,6 +129,170 @@ const roleOf = (agentType: unknown): string => {
   return t.startsWith('lw-') && t.length > 3 ? t.slice(3) : t
 }
 
+/**
+ * Which tool calls count as read-only for `batchable` (a turn that could have been batched with the
+ * one before it). The test is conservative: a call counts only when it is known to change nothing;
+ * a command that writes, commits, pushes, posts or runs a program of its own never counts.
+ *
+ *  - Tools: `Read`, `Grep` and `Glob`. Any other tool, or a call with no name, is not read-only.
+ *  - Shell tool (`Bash`): the whole command line must be read-only.
+ *    - Rejected outright: a heredoc (`<<`), a command substitution (`$(`, a backtick) outside single
+ *      quotes, an output redirect (`>`, `>>`) other than `2>&1` and a redirect to `/dev/null`, and
+ *      `tee`. Quoted text (`rg '->' src`, `rg 'a|b'`) is not an operator.
+ *    - The line is split on `&&`, `||`, `;`, `|` and newlines (a lone `&`, a background job, is rejected); the first word of every part must be one
+ *      of `READ_ONLY_COMMANDS`, and the part must pass that command's own rule below.
+ *    - `sed` without `-i` (or `--in-place`), `-f`/`--file`, and with no script that can write or run a
+ *      program (`w`/`W`/`e` as a command, or as a flag of `s`: see `sedRunsOrWrites`); `find` without `-delete`, `-exec`, `-execdir`, `-ok`,
+ *      `-fprint` or `-fls`; `rg` and `grep` without `--pre`; `git` (after `-C <dir>`) only
+ *      `diff`, `log`, `show`, `status`, `rev-parse`, `ls-files`, `grep`, `blame`, `cat-file`, `merge-base`
+ *      and `describe`, without `--output` and (for `grep`) without `-O` or `--open-files-in-pager`; `gh` only `api` with no field or body flag (`-f`, `-F`,
+ *      `--field`, `--raw-field`, `--input`: any of them makes `gh api` a POST), no `-X`/`--method`
+ *      other than GET, and not the `graphql` endpoint.
+ *    - Left out on purpose: `node`, `npm`, `lw` (`recv` and `send` change the run's state), `awk`,
+ *      `sort`, `echo`, `python` and every other command not listed.
+ */
+export const READ_ONLY_TOOLS: readonly string[] = ['Read', 'Grep', 'Glob']
+export const READ_ONLY_COMMANDS: readonly string[] = ['cd', 'ls', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'find', 'sed', 'git', 'gh', 'pwd', 'stat', 'diff', 'jq']
+const READ_ONLY_GIT: readonly string[] = ['diff', 'log', 'show', 'status', 'rev-parse', 'ls-files', 'grep', 'blame', 'cat-file', 'merge-base', 'describe']
+
+/** A command line split into parts at the unquoted `&&`, `||`, `;`, `|` and newlines, each as its words; null when an operator makes it unsafe to judge. */
+function shellParts(cmd: string): string[][] | null {
+  const parts: string[][] = []
+  let words: string[] = []
+  let word: string | null = null
+  const endWord = () => {
+    if (word !== null) words.push(word)
+    word = null
+  }
+  const endPart = () => {
+    endWord()
+    if (words.length > 0) parts.push(words)
+    words = []
+  }
+  let quote: string | null = null
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i]!
+    if (quote === "'") {
+      if (ch === "'") quote = null
+      else word += ch
+      continue
+    }
+    if (ch === '`' || (ch === '$' && cmd[i + 1] === '(')) return null
+    if (quote === '"') {
+      if (ch === '"') quote = null
+      else if (ch === '\\' && i + 1 < cmd.length) word += cmd[++i]
+      else word += ch
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      word ??= ''
+      continue
+    }
+    if (ch === '\\' && i + 1 < cmd.length) {
+      word = (word ?? '') + cmd[++i]
+      continue
+    }
+    if (ch === '<' && cmd[i + 1] === '<') return null
+    if (ch === '>') {
+      // `2>&1`, `>&2` and a redirect to /dev/null change nothing; every other output redirect writes
+      const rest = cmd.slice(i)
+      const m = /^>>?\s*\/dev\/null(?![\w/.-])/.exec(rest) ?? /^>&\d(?!\d)/.exec(rest)
+      if (!m) return null
+      if (word !== null && /^\d*$/.test(word)) word = null
+      i += m[0].length - 1
+      endWord()
+      continue
+    }
+    if (ch === '&' && cmd[i + 1] === '&') {
+      endPart()
+      i++
+      continue
+    }
+    if (ch === '&') return null
+    if (ch === '|' || ch === ';' || ch === '\n') {
+      if (ch === '|' && cmd[i + 1] === '|') i++
+      endPart()
+      continue
+    }
+    if (ch === ' ' || ch === '\t') {
+      endWord()
+      continue
+    }
+    word = (word ?? '') + ch
+  }
+  if (quote !== null) return null
+  endPart()
+  return parts
+}
+
+/**
+ * Whether a `sed` script argument may write a file or run a program: the `w` and `W` commands, the GNU
+ * `e` command, and the `w`/`e` flags of `s`. Conservative: a script it cannot tell apart counts as
+ * writing, so the batching count stays a lower bound. Regex addresses and `s` bodies are stripped
+ * first, so `sed -n '/error/p'` is still read-only.
+ */
+function sedRunsOrWrites(script: string): boolean {
+  const sCmd = /s([^\s\w\\])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1([a-zA-Z0-9]*)/g
+  for (const m of script.matchAll(sCmd)) if (/[weW]/.test(m[2]!)) return true
+  const bare = script.replace(sCmd, 's').replace(/\/(?:\\.|[^/\\])*\//g, '')
+  return /(^|[;{}\n!\s\d$,])[wWe](?![a-zA-Z])/.test(bare)
+}
+
+function readOnlyPart(w: string[]): boolean {
+  const cmd = w[0]!
+  const args = w.slice(1)
+  if (!READ_ONLY_COMMANDS.includes(cmd)) return false
+  if (cmd === 'sed') {
+    return !args.some(
+      (a) => a === '--in-place' || a.startsWith('--in-place=') || a === '--file' || a.startsWith('--file=') || /^-[a-zA-Z]*[if]/.test(a) || sedRunsOrWrites(a.replace(/^--expression=/, '')),
+    )
+  }
+  if (cmd === 'find') return !args.some((a) => ['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-fprintf', '-fls'].includes(a))
+  if (cmd === 'rg' || cmd === 'grep') return !args.some((a) => a === '--pre' || a.startsWith('--pre='))
+  if (cmd === 'git') {
+    let i = 0
+    while (args[i] === '-C' && i + 1 < args.length) i += 2
+    const sub = args[i]
+    if (sub === undefined || !READ_ONLY_GIT.includes(sub)) return false
+    if (args.some((a) => a === '--output' || a.startsWith('--output='))) return false
+    return !(sub === 'grep' && args.some((a) => a === '--open-files-in-pager' || a.startsWith('--open-files-in-pager=') || /^-[a-zA-Z]*O/.test(a)))
+  }
+  if (cmd === 'gh') {
+    if (args[0] !== 'api') return false
+    const rest = args.slice(1)
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i]!
+      if (['-f', '-F', '--field', '--raw-field', '--input'].includes(a) || /^-[fF]./.test(a) || /^--(field|raw-field|input)=/.test(a)) return false
+      const method = a === '-X' || a === '--method' ? (rest[i + 1] ?? '') : /^-X./.test(a) ? a.slice(2) : a.startsWith('--method=') ? a.slice(9) : null
+      if (method !== null && method.toUpperCase() !== 'GET') return false
+    }
+    return !rest.some((a) => a === 'graphql' || a.endsWith('/graphql'))
+  }
+  return true
+}
+
+/** Whether one tool call is read-only (see the list above): its tool name and, for `Bash`, its command line. */
+export function readOnlyCall(name: string, command: string | null): boolean {
+  if (READ_ONLY_TOOLS.includes(name)) return true
+  if (name !== 'Bash' || command === null) return false
+  const parts = shellParts(command)
+  return parts !== null && parts.length > 0 && parts.every(readOnlyPart)
+}
+
+/** The `tool_use` blocks of one record. */
+function callsOf(rec: Obj): Resp['calls'] {
+  const c = isObj(rec.message) ? rec.message.content : undefined
+  if (!Array.isArray(c)) return []
+  const found: Resp['calls'] = []
+  for (const b of c) {
+    if (!isObj(b) || b.type !== 'tool_use') continue
+    const input = isObj(b.input) ? b.input : {}
+    found.push({ name: typeof b.name === 'string' ? b.name : '', command: typeof input.command === 'string' ? input.command : null })
+  }
+  return found
+}
+
 function parseResponse(rec: Obj, ts: number | null): Resp {
   const msg = rec.message as Obj
   const u = isObj(msg.usage) ? msg.usage : {}
@@ -152,7 +319,7 @@ function parseResponse(rec: Obj, ts: number | null): Resp {
   }
   return {
     ts, model, input: num(u.input_tokens), cacheRead: num(u.cache_read_input_tokens), cacheWrite: num(u.cache_creation_input_tokens),
-    output: num(u.output_tokens), thinking: num(details.thinking_tokens), requests, extras,
+    output: num(u.output_tokens), thinking: num(details.thinking_tokens), requests, extras, calls: callsOf(rec),
   }
 }
 
@@ -162,7 +329,7 @@ function readAgent(file: string): Agent {
   const m = isObj(meta) ? meta : {}
   const label = typeof m.description === 'string' ? m.description : ''
   const responses: Resp[] = []
-  const seen = new Set<string>()
+  const seen = new Map<string, Resp>()
   const prompts: string[] = []
   let text = ''
   try {
@@ -185,12 +352,16 @@ function readAgent(file: string): Agent {
     }
     if (rec.type !== 'assistant' || !isObj(rec.message)) continue
     const id = rec.message.id ?? rec.requestId
-    if (typeof id === 'string' && id) {
-      if (seen.has(id)) continue
-      seen.add(id)
+    const first = typeof id === 'string' && id ? seen.get(id) : undefined
+    if (first) {
+      // the same response again (one record per content block): its tokens are counted once, its tool calls are not lost
+      first.calls.push(...callsOf(rec))
+      continue
     }
     const t = typeof rec.timestamp === 'string' ? Date.parse(rec.timestamp) / 1000 : NaN
-    responses.push(parseResponse(rec, Number.isFinite(t) ? t : null))
+    const resp = parseResponse(rec, Number.isFinite(t) ? t : null)
+    if (typeof id === 'string' && id) seen.set(id, resp)
+    responses.push(resp)
   }
   const prompt = prompts.join('\n')
   return { file, role: roleOf(m.agentType), lane: laneOf(label, prompt), run: runOf(prompt), responses }
@@ -210,6 +381,8 @@ class Tally {
   weighted = 0
   afterWait = 0
   cacheMisses = 0
+  batchableTurns = 0
+  batchableWeighted = 0
   advisorCalls = 0
   advisorInput = 0
   advisorOutput = 0
@@ -303,6 +476,7 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     for (const g of groups) g.agents++
     const timeline = a.lane !== null ? o.events?.lanes.get(a.lane) : undefined
     let prev: number | null = null
+    let prevReadOnly = false
     for (const r of a.responses) {
       // The top level `usage` of a response that called the advisor is the sum of its `message`
       // iterations, so its context is that of the last request (the response's final context), and
@@ -315,6 +489,11 @@ function report(run: string, agents: Agent[], o: Options): Obj {
       if (priced && !rate) unpriced.add(r.model)
       const waited = prev !== null && r.ts !== null && r.ts - prev > o.gap
       const miss = waited && first.cacheWrite > first.context / 2
+      // a turn with exactly one read-only call right after another such turn could have been batched
+      // with it: the tokens of that turn alone (not the advisor's) are what batching might save
+      const readOnly = r.calls.length === 1 && readOnlyCall(r.calls[0]!.name, r.calls[0]!.command)
+      const batchable = readOnly && prevReadOnly
+      prevReadOnly = readOnly
       let weighted = w
       let stageKey: string | null = null
       let roundKey: string | null = null
@@ -367,6 +546,10 @@ function report(run: string, agents: Agent[], o: Options): Obj {
         g.cost += cost
         if (waited) g.afterWait++
         if (miss) g.cacheMisses++
+        if (batchable) {
+          g.batchableTurns++
+          g.batchableWeighted += w
+        }
         g.models.add(r.model)
       }
       if (stageKey !== null && roundKey !== null && a.lane !== null) {
@@ -394,6 +577,7 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     if (share) res.share = total.weighted ? round(t.weighted / total.weighted, 4) : 0
     res.after_wait = t.afterWait
     res.cache_misses = t.cacheMisses
+    res.batchable = { turns: t.batchableTurns, weighted: round(t.batchableWeighted, 2) }
     res.advisor = { calls: t.advisorCalls, input: t.advisorInput, output: t.advisorOutput, weighted: round(t.advisorWeighted, 2) }
     res.models = [...t.models].sort()
     if (priced) res.cost = round(t.cost, 4)

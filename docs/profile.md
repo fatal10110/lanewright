@@ -141,6 +141,23 @@ So that no other agent spends calls, once any rule declares an `advisor` every o
 `advisor` matches, and the review, brief, coordination, merge and helper agents. A profile with no
 `advisor` changes no prompt.
 
+`lw metrics` also reports, in every `roles[]` and `lanes[]` row and in `total`, `batchable`:
+`{"turns": n, "weighted": w}`. A turn is counted when it has exactly one tool call, that call is
+read-only, and the agent's previous turn was also one read-only call (a turn with no call, with two
+or more calls, or with a call that is not read-only starts the chain again): two such turns in a
+row could have been one turn with two calls. `weighted` is the weighted tokens of the counted turns
+themselves (the second and later turns of each run, not the advisor's tokens): an upper bound on
+what batching them might save, since the batched turn would still carry the output of its calls. The
+read-only test is a fixed list in the CLI (`readOnlyCall` in `src/cli/metrics-report.ts`), and it is
+conservative: the tools `Read`, `Grep` and `Glob`, and shell commands made only of `cd`, `ls`,
+`cat`, `head`, `tail`, `wc`, `rg`, `grep`, `find`, `sed`, `git`, `gh`, `pwd`, `stat`, `diff` and `jq`,
+joined with `&&`, `||`, `;`, `|` or newlines. A command that writes (an output redirect other than
+to `/dev/null`, `tee`, `sed -i` or a `sed` script with `w`, `W`, `e` or `-f`, `find -delete` or `-exec`, a heredoc or a command substitution),
+commits, pushes or posts (`git` other than `diff`, `log`, `show`, `status`, `rev-parse`, `ls-files`,
+`grep` without `-O`, `blame`, `cat-file`, `merge-base` and `describe`; `gh` other than `gh api` without a field
+or body flag, a method other than GET, or the `graphql` endpoint) never counts, nor do `node`, `npm`,
+`lw`, `awk`, `sort` and every other command or tool, so the count is a lower bound.
+
 ## Gates
 
 The merge agent runs a lane's gates with `lw gate` before it merges; the first failing gate goes
