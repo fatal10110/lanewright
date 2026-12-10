@@ -29,9 +29,9 @@ test('lw profile accepts valid laneModels rules and keeps them', () => {
 
 test('lw profile refuses malformed laneModels rules', () => {
   const [, errs] = resolveProfile('.lanewright/profile.json', '/cli', project('bad', { repo: 'acme/app', laneModels: { implModel: 'x' } }))
-  assert.deepEqual(errs, ['laneModels must be a list of {when, implModel, implEffort, reviewModel, reviewEffort} rules'])
+  assert.deepEqual(errs, ['laneModels must be a list of {when, implModel, implEffort, reviewModel, reviewEffort, implExecutor, reviewExecutor} rules'])
   const cases: [unknown, string][] = [
-    ['x', 'laneModels[0]: laneModels must be a list of {when, implModel, implEffort, reviewModel, reviewEffort} rules'],
+    ['x', 'laneModels[0]: laneModels must be a list of {when, implModel, implEffort, reviewModel, reviewEffort, implExecutor, reviewExecutor} rules'],
     [{ implModel: '' }, 'laneModels[0]: implModel must be a model name or alias'],
     [{ reviewModel: 3 }, 'laneModels[0]: reviewModel must be a model name or alias'],
     [{ implEffort: 'huge' }, 'laneModels[0]: implEffort must be low, medium, high, xhigh or max'],
@@ -39,7 +39,7 @@ test('lw profile refuses malformed laneModels rules', () => {
     [{ when: { labels: ['a'] }, implModel: 'm' }, 'laneModels[0]: when.labels must be a JavaScript regular expression'],
     [{ when: 'quest', implModel: 'm' }, 'laneModels[0]: when maps lane fields (labels, slug, milestone, ...) to regular expressions'],
     [{ implModel: 'm', model: 'm' }, "laneModels[0]: unknown field 'model'"],
-    [{ when: { labels: 'x' } }, 'laneModels[0]: sets none of implModel, implEffort, reviewModel, reviewEffort'],
+    [{ when: { labels: 'x' } }, 'laneModels[0]: sets none of implModel, implEffort, reviewModel, reviewEffort, implExecutor, reviewExecutor'],
   ]
   for (const [rule, want] of cases) assert.deepEqual(laneModelsErrors([rule]), [want], JSON.stringify(rule))
   assert.deepEqual(laneModelsErrors([{ implModel: 'm' }, { implEffort: 'max' }]), [])
@@ -49,7 +49,7 @@ test('lw profile: escalate is a boolean rule field', () => {
   assert.deepEqual(laneModelsErrors([{ when: { labels: 'x' }, implModel: 'm', escalate: true }, { implModel: 'm', escalate: false }]), [])
   assert.deepEqual(laneModelsErrors([{ escalate: true }]), [], 'escalate alone: retried lanes leave models.impl for the session model')
   assert.deepEqual(laneModelsErrors([{ implModel: 'm', escalate: 'yes' }]), ['laneModels[0]: escalate must be true or false'])
-  assert.deepEqual(laneModelsErrors([{ escalate: false }]), ['laneModels[0]: sets none of implModel, implEffort, reviewModel, reviewEffort'])
+  assert.deepEqual(laneModelsErrors([{ escalate: false }]), ['laneModels[0]: sets none of implModel, implEffort, reviewModel, reviewEffort, implExecutor, reviewExecutor'])
   assert.deepEqual(laneModelsErrors([{ implModel: 'm', escalation: true }]), ["laneModels[0]: unknown field 'escalation'"])
   const rules = [{ when: { labels: 'x' }, implModel: 'm', escalate: true }]
   const [prof, errs] = resolveProfile('.lanewright/profile.json', '/cli', project('esc', { repo: 'acme/app', laneModels: rules }))

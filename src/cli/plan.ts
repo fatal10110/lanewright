@@ -6,7 +6,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEAD, FINISHED, SATISFIED, TERMINAL_STATUSES, WAITING } from '../shared/status.ts'
-import { EFFORTS, resolveLaneModels } from '../shared/models.ts'
+import { EFFORTS, laneExecutors, resolveLaneModels } from '../shared/models.ts'
 import { BRANCH_RE, INTEGRATE_MODES, NAME_RE, SLUG_RE, claimGrant, fullmatch, laneBranch, normalizeGates } from '../shared/names.ts'
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
@@ -337,6 +337,9 @@ export async function cmdGraph(a: Args, ctx: Ctx): Promise<number> {
   // What each lane's agents run on: the lane's own fields, else the profile's first matching
   // laneModels rule, else its models.impl/models.review; null: the agent type's model (or the session effort).
   const models = Object.fromEntries(lanes.map((l) => [l.slug as string, resolveLaneModels(l, ctx.config.laneModels, ctx.config.models)]))
+  // The executors the profile's rules give each lane; none anywhere: no key, no label text.
+  const executors = Object.fromEntries(lanes.map((l) => [l.slug as string, laneExecutors(l, ctx.config.laneModels)]))
+  const anyExecutor = Object.values(executors).some((e) => e.implExecutor || e.reviewExecutor)
   const lines = ['graph LR']
   for (const l of lanes) {
     const issues = pyGet(l, 'issues', []) as unknown[]
@@ -345,13 +348,15 @@ export async function cmdGraph(a: Args, ctx: Ctx): Promise<number> {
     const m = models[l.slug as string]
     // The models line only when the plan or the profile chose one (unset: the agent type's model).
     const run = Object.values(m).some(Boolean) ? `<br/>impl ${m.implModel || 'default'}${m.implEffort ? ' ' + m.implEffort : ''}, review ${m.reviewModel || 'default'}${m.reviewEffort ? ' ' + m.reviewEffort : ''}` : ''
-    lines.push(`  ${mermaidId(l.slug as string)}["${l.slug as string}<br/>${what}${run}"]`)
+    const x = executors[l.slug as string]!
+    const exec = x.implExecutor || x.reviewExecutor ? `<br/>exec impl ${x.implExecutor || 'none'}, review ${x.reviewExecutor || 'none'}` : ''
+    lines.push(`  ${mermaidId(l.slug as string)}["${l.slug as string}<br/>${what}${run}${exec}"]`)
   }
   for (const l of lanes) {
     for (const d of pyGet(l, 'deps', []) as string[]) lines.push(`  ${mermaidId(d)} --> ${mermaidId(l.slug as string)}`)
   }
   for (const [x, y, why] of conflicts) lines.push(`  ${mermaidId(x)} -.-|${why}| ${mermaidId(y)}`)
-  out(ctx, { ok: true, levels: graphLevels(lanes), conflicts, models, mermaid: lines.join('\n') })
+  out(ctx, { ok: true, levels: graphLevels(lanes), conflicts, models, ...(anyExecutor ? { executors } : {}), mermaid: lines.join('\n') })
   return 0
 }
 
