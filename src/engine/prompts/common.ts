@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // Shared prompt blocks
 // ---------------------------------------------------------------------------
-import { advisorText, commitTrailer, fill, type RunConfig } from '../context.ts'
+import { LANE_DIR, advisorText, commitTrailer, fill, type RunConfig } from '../context.ts'
 import { profileAdvisor } from '../../shared/models.ts'
 import { lw } from '../lw.ts'
 
@@ -57,10 +57,14 @@ export const NO_ADVISOR = (c: RunConfig) => profileAdvisor(c.P.laneModels)
   ? '- Advisor: do not call the advisor tool, even when one is listed. It is session-wide, a call re-reads your whole context at its price, and this agent has no use for it.'
   : ''
 // What the implementation agent is told about the advisor: the first agent of a lane whose rule carries
-// the project's text consults once, early (never for a continuation agent); everyone else does not call it.
-export const IMPL_ADVISOR = (c: RunConfig, L: any, resume: any) => {
-  const text = resume ? null : advisorText(c, L)
+// the project's text consults once, early, as a step of its implementation phase (never for a continuation
+// agent); everyone else does not call it (the trailing line below).
+const implAdvisorText = (c: RunConfig, L: any, resume: any) => (resume ? null : advisorText(c, L))
+export const IMPL_ADVISOR_STEP = (c: RunConfig, L: any, resume: any) => {
+  const text = implAdvisorText(c, L, resume)
   return text
-    ? `- Advisor: a session-wide advisor tool may be listed (a stronger model that reads your whole conversation; every call re-reads all of it, about as costly as ten ordinary turns). Consult it ONCE, after you read the brief and the code you will change and before you write code, and a second time only when you are stuck (an error that keeps coming back, results that do not fit). Never before the first push or before declaring done. ${text}\n`
-    : NO_ADVISOR(c) ? NO_ADVISOR(c) + '\n' : ''
+    ? `\n- Advisor (a step of this phase): after you read the brief and the code you will change, and before your first edit, call the advisor tool once (a stronger model that reads your whole conversation; every call re-reads all of it, about as costly as ten ordinary turns). If no advisor tool is available to you, skip it. Record the outcome as one line in ${LANE_DIR(c, L.slug)}/worklog.md: \`advisor: consulted\` or \`advisor: not available\`. Call it a second time only when you are stuck (an error that keeps coming back, results that do not fit), never before the first push or before declaring done. ${text}`
+    : ''
 }
+export const IMPL_ADVISOR = (c: RunConfig, L: any, resume: any) =>
+  !implAdvisorText(c, L, resume) && NO_ADVISOR(c) ? NO_ADVISOR(c) + '\n' : ''
