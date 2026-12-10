@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `lw metrics` counts back-to-back read-only single-call turns: every `roles[]` and `lanes[]` row and
+  `total` have `batchable` (`turns` and `weighted`), the turns that follow a one-call read-only turn
+  and are themselves one-call read-only turns, and their weighted tokens, which batching might save.
+  A fixed, conservative pattern list decides what is read-only; a command that writes, commits, pushes
+  or posts never counts. Measurement only: no prompt changes (#110).
+
 ## 0.6.1
 
 - A worker whose Workflow ends while it holds a claim no longer strands the lane: a finishing worker
