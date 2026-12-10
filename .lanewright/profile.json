@@ -20,19 +20,19 @@
     "merge": "haiku",
     "coord": "haiku",
     "deliver": "haiku",
-    "scout": "haiku"
+    "review": "opus"
   },
-  "helpers": {
-    "scout": {
-      "describe": "locate code in a given worktree (read-only).",
-      "role": "scout"
-    }
-  },
-  "commitTrailer": "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+  "commitTrailer": "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>",
   "text": {
     "checks": "- While iterating, run the checks closest to your change: `npm run sim` (or one `sim/scenarios/<file>.test.ts` with `node --import tsx --test`) for engine changes, `node --import tsx --test <file>` for a TypeScript test.\n- Before every push, run the full verify: `npm ci && npm run check`. The merger runs the same command as the `verify` gate. There is no required hosted CI.\n- A generated file (`engine/lanes.js` once it is generated, `cli/lw.mjs`, `cli/lw-main.mjs`) is committed together with its source change (`node --import tsx scripts/build.ts`); `npm run check` fails when it is stale. A deliberate prompt change updates the goldens with `node --import tsx scripts/capture-golden.ts`.\n- The PR body lists the verify commands you ran and their results.",
     "env": "- lanewright is a Claude Code plugin: a Workflow script (`engine/`), a file-mailbox CLI (`cli/`), slim agent types (`agents/`) and skills (`skills/`). Rules: {{root}}/CLAUDE.md. Read it first: it is authoritative on what the engine and the CLI may contain.\n- Each lane carries out the GitHub issue it names; the issue's tasks and acceptance criteria are the scope. A behavior change the issue does not ask for is out of scope. The CLI tests under `tests/cli/` and the simulation scenarios are the checks.\n- GitHub: only `gh api` REST works here; GraphQL and `gh pr`/`gh issue` are refused. Open a PR with `gh api repos/{{repo}}/pulls -f title=... -f head=... -f base=... -F body=@<file>`.\n- Node 22 is installed, and the npm registry is reachable for dev dependencies.",
     "review": "- Check the lane against its issue's tasks and acceptance criteria. A behavior change the issue does not ask for is a finding.\n- Check CLAUDE.md's rules: no project-specific text and no model names in the engine or the CLI, the simulation's matched phrases, and the verify commands.",
     "pr": "- Title: imperative, under 70 characters.\n- Body: what changed and why; the issue's acceptance criteria as a checklist with each item ticked or explained; the verify commands you ran and their results; `Closes #<issue>`."
-  }
+  },
+  "laneModels": [
+    {
+      "implModel": "sonnet",
+      "advisor": "Consult once on your plan: after you have read the brief and the code you will change, before you write code."
+    }
+  ]
 }

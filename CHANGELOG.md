@@ -1,6 +1,35 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
+
+- The `ci` gate no longer stays `pending` for hours when a head never gets a check run or commit status.
+  New profile field `ciGraceSecs` (default 300, 0 for no grace): measured from the first time the gate
+  saw the head. After it, nothing started passes the gate when `requiredChecks` is empty and fails
+  with "no CI started" when it is set. Once any run exists the grace period no longer applies (#76).
+- The helper broker serves a whole helper batch (helper agent, deliver agent) before its next take, so
+  at an agent cap of 2 a helper answer is no longer queued behind long-polling take agents. The merge
+  loop and the broker share one agent counter; at 90% of the Workflow's 1000-agent limit a broker ends
+  cleanly and writes a marker with the new `lw retire` verb, which `lw status` shows and `take --requeue`
+  clears (#75, #77).
+- Merge, brief, deliver, coordination and helper agents no longer inherit the session's effort: each
+  role has a default (`low`), and the new profile field `efforts.<role>` overrides it. A helper's own
+  `effort` still wins. Prompts are unchanged (#81).
+- A track run records the outcomes only its engine decides (`skipped`, `failed`, a lane `stopped`
+  before it started) in the lane state, through the barrier agent that already runs once per wave, so
+  `lw status` and `lw watch` show them (#80). `docs/profile.md` says which mode skips the dependents of an
+  `awaiting_owner` lane (waves) and which keeps them pending (a dependency graph) (#82).
+- New run arg `probe` (default true): the workflow that probes the agent types probes every role the
+  run uses, and the `run` skill passes `probe: false` to every other workflow of a launch (#87).
+- After an implementation agent checkpoints past the first push, a cheap watcher holds its mailbox
+  (`lw recv --box impl --peek`) and the session-model continuation starts only when a `review`, `ci` or
+  `conflict` message arrives; a `final` while no implementation agent runs is handled by a coordinator
+  agent. A lane that merges after one review round now starts one session-model implementation agent (#83, part:
+  the measurement is still to do).
+- Fewer Bash calls in the lane protocol: the implementation agent's `touched` and `send ready`, and the
+  reviewer's round and stage updates, are one call each (#84). The review agent's prompt names the lane
+  brief's path when the brief is on (#85, part: the measurement is still to do).
+- `lw state --set` and `lw claim` print `touched` as a count, followed by `outside_touches`; the full
+  list stays in `state.json` and in a plain `lw state` (#88).
 
 - A `laneModels` rule can carry `advisor`, the project's text for when a lane's first implementation agent
   consults the session's advisor: once, after the brief and before coding, a second time only when stuck.
