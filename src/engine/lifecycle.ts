@@ -1,4 +1,4 @@
-import { IMPL_SCHEMA, LINES_SCHEMA, REVIEWER_SCHEMA, WAIT_SCHEMA, agentAs } from './agents.ts'
+import { IMPL_SCHEMA, REVIEWER_SCHEMA, SEND_SCHEMA, STATE_SCHEMA, WAIT_SCHEMA, agentAs, confirmedStep, echoed } from './agents.ts'
 import { DONE_BEFORE, FINAL } from '../shared/status.ts'
 import { REFUSED } from '../shared/protocol.ts'
 import { laneModels, type RunContext } from './context.ts'
@@ -18,24 +18,42 @@ export function parseData(s: any) {
   try { return JSON.parse(s || '{}') } catch (e) { return {} }
 }
 
-// One coordinator agent that sends a lane's final message (a no-op after the review agent's).
-export async function deliverFinal(ctx: RunContext, slug: string, data: any) {
-  await agentAs(ctx, 'coord', deliverFinalPrompt(ctx, { slug }, data), { label: `final:${slug}`, phase: 'Coordinate', model: ctx.M.coord })
+// What lw send printed: the message's `seq`, or `skipped` when --once found the newest message of that kind.
+const sentOk = (e: any) => echoed(e, 'seq', v => typeof v === 'number') || echoed(e, 'skipped', v => v === true)
+
+// One coordinator agent that sends a lane's final message (a no-op after the review agent's). Its
+// answer must echo what lw send printed, or a refusing agent leaves the implementation agent waiting
+// for its final (up to maxIdleMin): the step runs once more with a fresh agent, and a second miss is
+// logged, not thrown (the lane's outcome is decided, and a throw would turn it into a failed one).
+// Returns whether the final was delivered: a caller must not wait for the implementation agent when it was not.
+export async function deliverFinal(ctx: RunContext, slug: string, data: any): Promise<boolean> {
+  const { confirmed, end } = await confirmedStep(ctx, { label: `final:${slug}`, phase: 'Coordinate', model: ctx.M.coord, who: slug, output: 'lw send', field: 'seq', prompt: deliverFinalPrompt(ctx, { slug }, data), schema: SEND_SCHEMA, check: sentOk })
+  if (!confirmed) ctx.rt.log(`${slug}: the final-delivery agent twice returned without the output of lw send${missWhy(end)}; the final is not delivered, so the lane does not wait for its implementation agent`)
+  return confirmed
 }
+const missWhy = (end: any) => end && end.error ? ` (${String(end.error).slice(0, 200)})` : ''
 
 // One coordinator agent that ends a lane no implementation agent is running for: it sends the final
-// (a no-op after the review agent's) and, for a merged lane, removes the worktrees.
-export async function endLane(ctx: RunContext, slug: string, data: any) {
-  await agentAs(ctx, 'coord', laneEndPrompt(ctx, { slug }, data), { label: `laneend:${slug}`, phase: 'Coordinate', model: ctx.M.coord })
+// (a no-op after the review agent's) and, for a merged lane, removes the worktrees; the answer must
+// echo the last command's output (`removed` for a merged lane, else `seq`/`skipped`). Same retry and
+// the same loud log as deliverFinal. Returns whether the lane was ended.
+export async function endLane(ctx: RunContext, slug: string, data: any): Promise<boolean> {
+  const merged = data && data.reason === 'merged'
+  const { confirmed, end } = await confirmedStep(ctx, {
+    label: `laneend:${slug}`, phase: 'Coordinate', model: ctx.M.coord, who: slug, output: merged ? 'lw worktree --remove' : 'lw send', field: merged ? 'removed' : 'seq',
+    prompt: laneEndPrompt(ctx, { slug }, data), schema: SEND_SCHEMA,
+    check: e => merged ? echoed(e, 'removed', v => typeof v === 'string' && v !== '') : sentOk(e),
+  })
+  if (!confirmed) ctx.rt.log(`${slug}: the lane-end agent twice returned without the output of ${merged ? 'lw worktree --remove' : 'lw send'}${missWhy(end)}; ${merged ? 'the worktrees of the merged lane may be left' : 'the final may not be delivered'}`)
+  return confirmed
 }
 
 // One coordinator agent that tells a lane's review agent the implementation agent gave up, so it
-// returns blocked now instead of waiting for a ready until maxIdleMin. A coordinator that fails
-// leaves the old behavior (the review agent ends the lane, stalled at worst).
+// returns blocked now instead of waiting for a ready until maxIdleMin. Same retry as deliverFinal; a
+// step that still fails is logged and leaves the old behavior (the review agent ends the lane, stalled at worst).
 export async function notifyGaveUp(ctx: RunContext, slug: string) {
-  try {
-    await agentAs(ctx, 'coord', giveUpPrompt(ctx, { slug }), { label: `giveup:${slug}`, phase: 'Coordinate', model: ctx.M.coord })
-  } catch (e) { ctx.rt.log(`${slug}: could not notify the review agent: ${String(e).slice(0, 200)}`) }
+  const { confirmed, end } = await confirmedStep(ctx, { label: `giveup:${slug}`, phase: 'Coordinate', model: ctx.M.coord, who: slug, output: 'lw send', field: 'seq', prompt: giveUpPrompt(ctx, { slug }), schema: SEND_SCHEMA, check: sentOk })
+  if (!confirmed) ctx.rt.log(`${slug}: could not notify the review agent${missWhy(end)}: the give-up notice was not sent, so the review agent may wait for a ready until it gives up itself`)
 }
 
 // ---------------------------------------------------------------------------
@@ -89,8 +107,8 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
   // Ends the lane with a final message to its implementation agent; res reads the result after it.
   const endWith = async (data: any, res: () => any) => {
     if (deferFinal) return Object.assign(res(), { final: data, exit: live.impl })
-    await deliverFinal(ctx, slug, data)
-    await live.impl
+    // A final that could not be delivered leaves the implementation agent waiting: it is not waited for.
+    if (await deliverFinal(ctx, slug, data)) await live.impl
     return res()
   }
 
@@ -110,7 +128,13 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     return { slug, status, pr: prev && prev.pr, refused: true, resumed: true, notes: 'lw worktree refused a finished lane', history }
   }
   // A retried lane may still hold the final messages of its earlier run: drop them first.
-  if (retried) await agentAs(ctx, 'coord', retryDrainPrompt(ctx, L), { label: `drain:${slug}`, phase: 'Coordinate', model: M.coord, schema: LINES_SCHEMA })
+  // The last command, lw state --set status=active, prints the lane's state: its status echoes that all of them ran. A refused
+  // drain leaves the earlier run's final in the box, which would end the new implementation agent at once, and a finished
+  // status that lw worktree refuses: the run cannot go on with the lane, so a second miss fails it loudly.
+  if (retried) {
+    const dr = await confirmedStep(ctx, { label: `drain:${slug}`, phase: 'Coordinate', model: M.coord, who: slug, output: 'lw state', field: 'status', prompt: retryDrainPrompt(ctx, L), schema: STATE_SCHEMA, check: e => echoed(e, 'status', v => v === 'active') })
+    if (!dr.confirmed) throw new Error(`${slug}: the retry drain agent twice returned without the output of lw state${missWhy(dr.end)}, so the messages of the earlier run may remain and the lane is not run; run the retry again`)
+  }
   if (BRIEF && !resuming) {
     const b = await agentAs(ctx, 'brief', briefPrompt(ctx, L), { label: `brief:${slug}`, phase: 'Implement', model: M.brief })
     if (typeof b === 'string' && b.trim() === 'STOP') { ctx.STOPPING = true; return { slug, status: 'stopped', history } }
@@ -211,8 +235,8 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
   // worktrees of a merged lane; that final also ends the watcher, which is then waited out.
   const endIdle = async (data: any, res: () => any) => {
     try {
-      await endLane(ctx, slug, data)
-      if (implWatch) await implWatch
+      // The watcher ends on the final: without one it is not waited out.
+      if (await endLane(ctx, slug, data) && implWatch) await implWatch
     } catch (e) { log(`${slug}: could not end the lane through a coordinator: ${String(e).slice(0, 200)}`) }
     return res()
   }

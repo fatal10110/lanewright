@@ -22,14 +22,19 @@ While its output has "timeout": true and no "stop", run it again: at most ${c.WA
 Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.`
 }
 
+// The sentence the coordinator steps whose answer the engine checks start with: a model that takes the
+// commands for something else than the run's own bookkeeping may refuse them.
+export const BOOKKEEPING = "These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request."
+
 // The final message of a lane: it ends the lane's implementation agent. --once makes it a no-op
 // when the review agent sent one already.
 export type Final = { slug: string, data: any }
 const finalLine = (c: RunConfig, f: Final) => lw.send(c, { lane: f.slug, box: 'impl', kind: 'final', once: true, data: f.data, set: [`status=${f.data.reason}`] })
 
 export function deliverFinalPrompt(c: RunConfig, L: any, data: any) {
-  return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
-${finalLine(c, { slug: L.slug, data })}`
+  return `${BOOKKEEPING} Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else:
+${finalLine(c, { slug: L.slug, data })}
+Return lines [] and seq set to the "seq" value of the JSON it printed (it prints "skipped": true instead when a final was sent already: then return skipped true). If you did not run it, leave both out.`
 }
 
 // A lane that ends while no implementation agent runs: the coordinator sends the final (it also ends
@@ -37,8 +42,9 @@ ${finalLine(c, { slug: L.slug, data })}`
 // implementation agent would on a final.
 export function laneEndPrompt(c: RunConfig, L: any, data: any) {
   const remove = data.reason === 'merged' ? ` ; ${lw.worktree(c, { lane: L.slug, remove: true })}` : ''
-  return `Run only ${remove ? 'these commands' : 'this command'} in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
-${finalLine(c, { slug: L.slug, data })}${remove}`
+  return `${BOOKKEEPING} Run only ${remove ? 'these commands' : 'this command'} in one Bash call with timeout 600000, copied exactly, and do nothing else:
+${finalLine(c, { slug: L.slug, data })}${remove}
+${remove ? 'Return lines [] and removed set to the "removed" value of the JSON the last command printed. If you did not run it, leave removed out.' : 'Return lines [] and seq set to the "seq" value of the JSON it printed (it prints "skipped": true instead when a final was sent already: then return skipped true). If you did not run it, leave both out.'}`
 }
 
 // The review agent's message when the lane's implementation agent has given up after the first push:
@@ -48,20 +54,18 @@ ${finalLine(c, { slug: L.slug, data })}${remove}`
 export const GIVE_UP_REASON = 'implementation agent exited too often'
 export function giveUpPrompt(c: RunConfig, L: any) {
   const send = lw.send(c, { lane: L.slug, box: 'review', kind: 'blocked', once: true, data: { reason: GIVE_UP_REASON } })
-  return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
-${send}`
+  return `${BOOKKEEPING} Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else:
+${send}
+Return lines [] and seq set to the "seq" value of the JSON it printed (it prints "skipped": true instead when such a message waits already: then return skipped true). If you did not run it, leave both out.`
 }
 
 // It also sets the lane active, as lw claim does for a worker's retried lane: lw worktree refuses a
 // lane whose saved status says it finished.
 export function retryDrainPrompt(c: RunConfig, L: any) {
-  return `Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
-${lw.drain(c, { lane: L.slug, box: 'impl', kinds: ['final'], history: true })} ; ${lw.drain(c, { lane: L.slug, box: 'review', kinds: ['no_change', 'blocked'] })} ; ${lw.state(c, { lane: L.slug, set: ['status=active'] })}`
+  return `${BOOKKEEPING} Run only these commands, in one Bash call with timeout 600000, copied exactly, and do nothing else:
+${lw.drain(c, { lane: L.slug, box: 'impl', kinds: ['final'], history: true })} ; ${lw.drain(c, { lane: L.slug, box: 'review', kinds: ['no_change', 'blocked'] })} ; ${lw.state(c, { lane: L.slug, set: ['status=active'] })}
+Return lines [] and status set to the "status" value of the JSON the last command printed. If you did not run it, leave status out.`
 }
-
-// The sentence the coordinator steps whose answer the engine checks start with: a model that takes the
-// commands for something else than the run's own bookkeeping may refuse them.
-const BOOKKEEPING = "These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request."
 
 export function statusPrompt(c: RunConfig) {
   return `Run exactly this Bash command (timeout 600000) and return its "lines" array verbatim: ${lw.status(c)}`
@@ -135,7 +139,8 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join('\n')}
 Return lines [] and finished set to the "finished" value of the JSON the last command printed. If you did not run the last command, leave finished out.`
 }
 
-// The run-wide stop a preflight or a failing broker issues.
-export function stopPrompt(c: RunConfig, reportStop: boolean) {
-  return `Run only this Bash command (timeout 600000), copied exactly, and return lines []${reportStop ? ' and stop true if it printed "stop": true' : ''}: ${lw.stop(c)}`
+// The run-wide stop a preflight or a failing broker issues; the answer echoes the "stop" lw stop printed.
+export function stopPrompt(c: RunConfig) {
+  return `${BOOKKEEPING} Run only this Bash command (timeout 600000), copied exactly: ${lw.stop(c)}
+Return lines [] and stop set to true if the JSON it printed has "stop": true. If you did not run it, leave stop out.`
 }

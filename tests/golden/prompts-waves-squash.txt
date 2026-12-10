@@ -382,25 +382,30 @@ node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r1 --lane
 While its output has "timeout": true and no "stop", run it again: at most 12 recv runs in total.
 Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.
 ======== deliverFinalPrompt ========
-Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r1 --lane alpha --box impl --kind final --once --data '{"reason":"merged","merge_sha":"it\u0027s-abc123"}' --set status=merged
+Return lines [] and seq set to the "seq" value of the JSON it printed (it prints "skipped": true instead when a final was sent already: then return skipped true). If you did not run it, leave both out.
 ======== implWatchPrompt ========
 You are a mailbox watcher. Run only this command in one Bash call with timeout 600000, copied exactly; do nothing else:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright recv --run r1 --lane alpha --box impl --peek --wait 270
 While its output has "timeout": true and no "stop", run it again: at most 12 recv runs in total.
 Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.
 ======== laneEndPrompt(merged) ========
-Run only these commands in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only these commands in one Bash call with timeout 600000, copied exactly, and do nothing else:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r1 --lane alpha --box impl --kind final --once --data '{"reason":"merged","merge_sha":"it\u0027s-abc123"}' --set status=merged ; node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright worktree --run r1 --lane alpha --remove
+Return lines [] and removed set to the "removed" value of the JSON the last command printed. If you did not run it, leave removed out.
 ======== laneEndPrompt(not merged) ========
-Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r1 --lane alpha --box impl --kind final --once --data '{"reason":"ready"}' --set status=ready
+Return lines [] and seq set to the "seq" value of the JSON it printed (it prints "skipped": true instead when a final was sent already: then return skipped true). If you did not run it, leave both out.
 ======== giveUpPrompt ========
-Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r1 --lane alpha --box review --kind blocked --once --data '{"reason":"implementation agent exited too often"}'
+Return lines [] and seq set to the "seq" value of the JSON it printed (it prints "skipped": true instead when such a message waits already: then return skipped true). If you did not run it, leave both out.
 ======== retryDrainPrompt ========
-Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
+These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only these commands, in one Bash call with timeout 600000, copied exactly, and do nothing else:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright drain --run r1 --lane alpha --box impl --kinds final --history ; node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright drain --run r1 --lane alpha --box review --kinds no_change,blocked ; node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright state --run r1 --lane alpha --set status=active
+Return lines [] and status set to the "status" value of the JSON the last command printed. If you did not run it, leave status out.
 ======== statusPrompt ========
 Run exactly this Bash command (timeout 600000) and return its "lines" array verbatim: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright status --run r1
 ======== barrierPrompt(wave 0) ========
@@ -475,10 +480,9 @@ These commands are the bookkeeping of the run the user asked for: they only writ
 1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r1 --lane beta --box impl --kind final --once --data '{"reason":"merged","merge_sha":"it\u0027s-abc123"}' --set status=merged
 2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r1 --worker t1 --epoch 2 --done beta=merged --record-only --wait 0
 Return lines [] and recorded set to the "recorded" value of the JSON the last command printed. If you did not run the last command, leave recorded out.
-======== stopPrompt(preflight) ========
-Run only this Bash command (timeout 600000), copied exactly, and return lines []: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright stop --run r1
-======== stopPrompt(broker) ========
-Run only this Bash command (timeout 600000), copied exactly, and return lines [] and stop true if it printed "stop": true: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright stop --run r1
+======== stopPrompt ========
+These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only this Bash command (timeout 600000), copied exactly: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright stop --run r1
+Return lines [] and stop set to true if the JSON it printed has "stop": true. If you did not run it, leave stop out.
 ======== takePrompt(first take) ========
 You are a request poller. Run only this Bash command (timeout 600000), copied exactly:
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright take --run r1 --broker merge --epoch 2 --tracks t1,t2 --wait 270
@@ -514,7 +518,8 @@ Deliver a helper answer. Use the Write tool to create /repo-worktrees/.lanewrigh
 The answer: src/parser.ts:10.
 ANSWER>>>
 ======== retirePrompt ========
-Run only this Bash command (timeout 600000), copied exactly, and return lines []: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright retire --run r1 --broker merge --reason 'the merge broker reached the agent limit (900 of 1000): relaunch it with the same epoch'
+These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only this Bash command (timeout 600000), copied exactly: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright retire --run r1 --broker merge --reason 'the merge broker reached the agent limit (900 of 1000): relaunch it with the same epoch'
+Return lines [] and retired set to the "retired" value of the JSON it printed. If you did not run it, leave retired out.
 ======== mergePrompt(merge) ========
 You are the CI and merge agent for lane "alpha" (branch wf/alpha, #11, #12, 2 task(s)) in acme/widgets. Read the request file /repo-worktrees/.lanewright/r1/requests/taken/alpha-review-1.json with the Read tool: its "question" field is a JSON object {"pr": <number>, "head": "<sha the reviewer or the owner approved>"}. The lane passed review with no action required, and the user explicitly authorized merging lanes that passed this review loop by starting the run. Be mechanical: you never edit code, never resolve conflicts and never run tests yourself (the gates run the checks).
 Every Bash call to node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright uses timeout 600000; every gh call uses timeout 300000 and up to two retries on HTTP 401 or a network error. You answer exactly once, at the end, with:

@@ -6,7 +6,7 @@
 // A take that reports stop without events may come from a poller that never ran take; one short
 // take confirms it before the broker ends. Returns null when the stop is real.
 // A deliver agent, tried twice; a request whose answer still could not be written is taken again.
-import { LINES_SCHEMA, MERGE_SCHEMA, TAKE_SCHEMA, WRITTEN_SCHEMA, agentAs, atAgentLimit, callAgent } from './agents.ts'
+import { LINES_SCHEMA, MERGE_SCHEMA, RETIRE_SCHEMA, TAKE_SCHEMA, WRITTEN_SCHEMA, agentAs, atAgentLimit, callAgent, confirmedStep, echoed } from './agents.ts'
 import { needsOwner, type RunContext } from './context.ts'
 import { deliverPrompt, helperPrompt, mergePrompt, retirePrompt, takePrompt } from './prompts/broker.ts'
 import { stopPrompt } from './prompts/coord.ts'
@@ -38,8 +38,10 @@ async function retire(ctx: RunContext, broker: string, phaseName: string) {
   const { M, rt: { log } } = ctx
   const reason = `the ${broker} broker reached the agent limit (${ctx.AGENTS.n} of ${ctx.AGENT_LIMIT}): relaunch it with the same epoch`
   log(`${broker} broker: ${reason}`)
-  await agentAs(ctx, 'coord', retirePrompt(ctx, broker, reason), { label: 'retire', phase: phaseName, model: M.coord, schema: LINES_SCHEMA })
-    .catch(e => log(`${broker} broker: the limit marker failed: ${String(e).slice(0, 200)}`))
+  // The marker is the only way the owner learns the broker ended on its own: the answer must echo the broker lw retire printed.
+  // Cleanup: a second miss is logged, the broker ends all the same.
+  const r = await confirmedStep(ctx, { label: 'retire', phase: phaseName, model: M.coord, who: `${broker} broker`, output: 'lw retire', field: 'retired', prompt: retirePrompt(ctx, broker, reason), schema: RETIRE_SCHEMA, check: e => echoed(e, 'retired', v => v === broker) })
+  if (!r.confirmed) log(`${broker} broker: the limit marker was not written${r.end && r.end.error ? ` (${String(r.end.error).slice(0, 200)})` : ''}: the retire agent twice returned without the output of lw retire, so lw status will not list the broker as ended; relaunch it with the same epoch`)
 }
 
 // `helpers` (the merger): while it returns true the takes also report a waiting helper request,
@@ -63,8 +65,10 @@ export async function serve(ctx: RunContext, broker: any, phaseName: any, onEven
       // failing it serves on, so lanes never wait on a broker that left without a STOP marker.
       if (++takeFails % 30 === 0) {
         log(`${broker} broker: the take step failed ${takeFails} times in a row; stopping the run (lw resume, then relaunch)`)
-        const s = await agentAs(ctx, 'coord', stopPrompt(ctx, true), { label: 'stop', phase: phaseName, schema: LINES_SCHEMA }).catch(() => null)
-        if (s && s.stop) return false
+        // The stop counts only when the agent echoes the "stop": true lw stop printed; a miss runs it once more with a
+        // fresh agent, and a second one leaves the broker serving on (no STOP marker exists to end the lanes).
+        const s = await confirmedStep(ctx, { label: 'stop', phase: phaseName, who: `${broker} broker`, output: 'lw stop', field: 'stop', prompt: stopPrompt(ctx), schema: LINES_SCHEMA, check: e => echoed(e, 'stop', v => v === true) })
+        if (s.confirmed) return false
         // Every agent has been failing for a very long time: nothing in this run can work any more.
         if (takeFails >= 3000) { log(`${broker} broker: no agent could run for ${takeFails} tries; giving up`); return false }
       }
