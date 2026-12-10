@@ -11,6 +11,7 @@ import { CliError } from './errors.ts'
 import { exists, resolvePath, writeAtomic } from './fsx.ts'
 import { pricingError } from './metrics-report.ts'
 import { out } from './io.ts'
+import { shellQuote } from './proc.ts'
 import type { Ctx } from './io.ts'
 import { pyIn, pyJson, pyRepr, pyStr, pyStrip, pyTruthy } from './pycompat.ts'
 
@@ -159,7 +160,7 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
     for (const [name, e] of Object.entries(executors)) {
       if (!isObj(e) || typeof e.run !== 'string') continue
       e.run = e.run.replace(/\{\{paths\.([^{}\s]+)\}\}/g, (m, k: string) => {
-        if (Object.hasOwn(paths, k) && typeof paths[k] === 'string') return paths[k]
+        if (Object.hasOwn(paths, k) && typeof paths[k] === 'string') return shellQuote(paths[k])
         errs.push(`executor ${name}: run uses {{paths.${k}}}, but paths has no ${pyRepr(k)}`)
         return m
       })

@@ -18,30 +18,44 @@ import { pyIn, pyStrip } from './pycompat.ts'
 const TAIL_LINES = 40
 const TAIL_BYTES = 4096
 /** The variables a child always gets when the parent has them; anything else only if the executor lists it. */
-const BASE_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TMPDIR', 'TZ']
+const BASE_ENV = [
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TMPDIR', 'TZ',
+  // How a tool reaches the network and trusts its certificates (no credentials of their own).
+  'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy',
+  'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS', 'CURL_CA_BUNDLE', 'REQUESTS_CA_BUNDLE',
+]
 
 const refuse = (ctx: Ctx, lane: string, error: string, more: Record<string, unknown> = {}): number => {
   out(ctx, { ok: false, refused: true, lane, error, ...more })
   return 1
 }
 
-/** The last TAIL_LINES lines of a file, at most TAIL_BYTES bytes of them. */
+/** Terminal escape sequences and control characters (not newline or tab): JSON spells each of them out in 6 bytes. */
+const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g
+const CONTROL_RE = /[\x00-\x08\x0b-\x1f\x7f]/g
+
+/** The last TAIL_LINES lines of a file, at most TAIL_BYTES bytes of them, without control characters. */
 export function logTail(file: string): string {
   const fd = openSync(file, 'r')
   let text: string
+  let cut: boolean
   try {
     const size = fstatSync(fd).size
     const len = Math.min(size, TAIL_BYTES)
     const buf = Buffer.alloc(len)
     readSync(fd, buf, 0, len, size - len)
-    text = buf.toString('utf8')
-    // Cut inside the file: the first line is partial, drop it (unless it is the only one).
-    if (size > len && text.includes('\n')) text = text.slice(text.indexOf('\n') + 1)
+    cut = size > len
+    // A cut inside the file may land inside a character: skip its continuation bytes.
+    let start = 0
+    if (cut) while (start < len && (buf[start]! & 0xc0) === 0x80) start++
+    text = buf.toString('utf8', start)
   } finally {
     closeSync(fd)
   }
-  let tail = text.replace(/\n+$/, '').split('\n').slice(-TAIL_LINES).join('\n')
-  // A cut in the middle of a character decodes to U+FFFD (3 bytes): trim until the cap holds.
+  text = text.replace(ANSI_RE, '').replace(CONTROL_RE, '').replace(/\n+$/, '')
+  // The first line of a cut is partial: drop it, unless it is the only line (then keep the bytes).
+  if (cut && text.includes('\n')) text = text.slice(text.indexOf('\n') + 1)
+  let tail = text.split('\n').slice(-TAIL_LINES).join('\n')
   while (Buffer.byteLength(tail) > TAIL_BYTES) tail = tail.slice(1)
   return tail
 }
@@ -141,10 +155,9 @@ export async function cmdExec(a: Args, ctx: Ctx): Promise<number> {
   const child = spawnDetached(script, { cwd: worktree, logFile: log, env })
   await awaitExit(child, minutes * 60_000)
   const timedOut = !child.done()
-  if (timedOut) {
-    await killSession(child.pid)
-    await Promise.race([child.exited, new Promise((r) => setTimeout(r, 5000))])
-  }
+  // Whatever the child left running in its session (a backgrounded command) goes with it, however it ended.
+  await killSession(child.pid)
+  if (timedOut) await awaitExit(child, 5000)
   const secs = Math.round((performance.now() - t0) / 100) / 10
   const exit = child.child.exitCode
   const signal = child.child.signalCode
