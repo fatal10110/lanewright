@@ -1,11 +1,21 @@
 // Roles: the track (waves) and the worker (dependency graph).
-import { CLAIM_SCHEMA, LINES_SCHEMA, agentAs } from './agents.ts'
+import { CLAIM_SCHEMA, FINISH_SCHEMA, LINES_SCHEMA, agentAs } from './agents.ts'
 import { claimGrant } from '../shared/names.ts'
 import { DONE_BEFORE, SATISFIED } from '../shared/status.ts'
 import type { RunContext } from './context.ts'
 import { deliverFinal, lifecycle, parseLines } from './lifecycle.ts'
 import { type Final, barrierPrompt, claimPrompt, laneReportPrompt, statusPrompt, workerFinishPrompt, workerStartPrompt } from './prompts/coord.ts'
 import { sem, withHot } from './sync.ts'
+
+// The finish agent's answer holds what `lw finish-track` printed ({"finished":"<track>"}): in the
+// `finished` field, or (a small model may echo the output into the list) as one of the `lines`.
+function finishConfirmed(ctx: RunContext, end: any): boolean {
+  if (!end || end.error) return false
+  if (end.finished === ctx.TRACK) return true
+  return (Array.isArray(end.lines) ? end.lines : []).some((l: unknown) => {
+    try { return JSON.parse(String(l)).finished === ctx.TRACK } catch { return false }
+  })
+}
 
 export async function trackMain(ctx: RunContext) {
   const { LANES, M, PLAN, RETRY, TRACK, rt: { log, parallel, phase } } = ctx
@@ -194,12 +204,23 @@ export async function workerMain(ctx: RunContext) {
   // release of every claim this worker still holds, whatever ended it (stop, done, a claim step that
   // gave up): a claim whose answer was lost or never started stays open under an ended worker
   // otherwise, and other workers wait on it and its conflicts until a relaunch; then finish-track.
-  const end = await agentAs(ctx, 'coord', workerFinishPrompt(ctx, { finals, done }), { label: 'finish', phase: 'Coordinate', model: M.coord, schema: LINES_SCHEMA })
-    .catch(e => ({ error: e }))
-  // Without an answer the finals may not have gone out: an implementation agent waits for its final.
-  if (!end || end.error) for (const f of finals) await deliverFinal(ctx, f.slug, f.data)
+  // The answer must carry the JSON finish-track printed ({"finished":"<track>"}): an agent that refused
+  // its commands answers with empty lines, and the run would wait on a worker that never finished. A
+  // missing answer runs the step once more with a fresh agent (every command of it is safe to repeat);
+  // a second miss fails the worker loudly. Without finish-track the merger never sees the track end.
+  let end: any = null
+  for (const label of ['finish', 'finish:retry']) {
+    end = await agentAs(ctx, 'coord', workerFinishPrompt(ctx, { finals, done }), { label, phase: 'Coordinate', model: M.coord, schema: FINISH_SCHEMA })
+      .catch(e => ({ error: e }))
+    if (finishConfirmed(ctx, end)) break
+    if (label === 'finish') ctx.rt.log(`worker ${ctx.TRACK}: the finish agent did not return the finish-track output (${end && end.error ? String(end.error).slice(0, 200) : 'no "finished" answer'}); running the step again`)
+  }
+  const confirmed = finishConfirmed(ctx, end)
+  // Without a confirmed finish the finals may not have gone out: an implementation agent waits for its final.
+  if (!confirmed) for (const f of finals) await deliverFinal(ctx, f.slug, f.data)
   await Promise.all(exits)
   if (end && end.error) throw end.error
+  if (!confirmed) throw new Error(`worker ${ctx.TRACK}: the finish agent twice returned without the output of finish-track, so the worker is not marked finished (epoch ${ctx.EPOCH}); relaunch the worker with the same epoch`)
   return results.map((r: any) => ({ slug: r.slug, status: r.status, pr: r.pr, rounds: r.rounds, merge_sha: r.merge_sha, notes: r.notes, history: r.history,
     summary: r.impl ? r.impl.summary : undefined, closes: r.impl ? r.impl.closes : undefined, followups: r.impl ? r.impl.followups_filed : undefined,
     review: r.review ? r.review.summary : undefined }))

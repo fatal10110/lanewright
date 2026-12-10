@@ -87,6 +87,13 @@ export const LINES_SCHEMA = {
   properties: { passed: { type: 'boolean' }, stop: { type: 'boolean' }, lines: { type: 'array', items: { type: 'string' } } },
   required: ['lines'],
 }
+// The worker's finish agent: `finished` is the track finish-track printed ({"finished":"<track>"}).
+// It is not required by the schema, the engine checks it: an agent that refused its commands has none.
+export const FINISH_SCHEMA = {
+  type: 'object',
+  properties: { lines: { type: 'array', items: { type: 'string' } }, finished: { type: 'string' } },
+  required: ['lines'],
+}
 export const CLAIM_SCHEMA = {
   type: 'object',
   properties: {

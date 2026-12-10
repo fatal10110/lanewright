@@ -15,7 +15,7 @@ import { CliError } from './errors.ts'
 import { exists, listSorted, readJson, readStdin, touch, writeAtomic } from './fsx.ts'
 import { check, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
-import { tracksFinished } from './coord.ts'
+import { runEnded, tracksFinished } from './coord.ts'
 import { asObj, isObj } from './mailbox.ts'
 import type { Obj } from './mailbox.ts'
 import { pyJson, pyStrip, pyTruthy } from './pycompat.ts'
@@ -25,6 +25,12 @@ import { nowRounded, nowSecs, poll, waitSecs } from './wait.ts'
 const BROKER_STALE_SEC = 60 * 60
 /** A taken request older than this is not re-run after a broker restart. */
 const TAKEN_MAX_SEC = 4 * 60 * 60
+/**
+ * A take ends on `every planned lane is finished` only once that held for this many polls in a row
+ * (each poll re-reads the request queue): a lane waiting for the owner counts as finished, and
+ * `lw owner-approve` queues its merge request just before it sets the lane active.
+ */
+const RUN_ENDED_POLLS = 2
 /**
  * For the merger's helper watch (take --helpers): a helper broker whose alive marker is older than
  * this is gone. A serving helper broker touches it every poll; the merger that ran it may have died.
@@ -203,7 +209,7 @@ function helperBrokerGone(ctx: Ctx, run: unknown): boolean {
   return age === null || age >= HELPER_WATCH_STALE_SEC
 }
 
-/** A helper request taken recently and not answered: its helper broker died with it. */
+/** A request of these types taken recently and not answered: a helper request's broker died with it, or a merge is in flight. */
 function helperOrphaned(ctx: Ctx, run: unknown, types: readonly string[]): boolean {
   const taken = reqDir(ctx, run, 'taken')
   return listSorted(taken).filter((x) => x.endsWith('.json')).some((name) => {
@@ -244,6 +250,7 @@ export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
   const helperTypes = a.helpers && a.broker === 'merge' ? brokerTypes(ctx, 'helper') : []
   const alive = join(runDir(ctx, a.run), `broker-${a.broker as string}.alive`)
   const deadline = nowSecs() + waitSecs(a.wait)
+  let endedPolls = 0
   for (;;) {
     touch(alive)
     const events: Obj[] = []
@@ -273,7 +280,17 @@ export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
       out(ctx, { events: [], timeout: false, stop: false, helpers: true })
       return
     }
-    if (stopRequested(ctx, a.run) || (tracks.length && tracksFinished(ctx, a.run, a.epoch, tracks))) {
+    // The run is over when its workers finished or every planned lane is finished (what lw watch calls
+    // ended): a worker whose finish step never ran must not keep the merger polling. A merge request
+    // taken and not answered yet is a merge in flight; a stop ends the broker, so it no longer counts
+    // as alive (an owner approval after it relaunches a merger).
+    endedPolls = runEnded(ctx, a.run) && !helperOrphaned(ctx, a.run, ['merge']) ? endedPolls + 1 : 0
+    if (stopRequested(ctx, a.run)) {
+      out(ctx, { events: [], timeout: false, stop: true })
+      return
+    }
+    if ((tracks.length && tracksFinished(ctx, a.run, a.epoch, tracks)) || endedPolls >= RUN_ENDED_POLLS) {
+      rmSync(alive, { force: true })
       out(ctx, { events: [], timeout: false, stop: true })
       return
     }

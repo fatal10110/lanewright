@@ -157,14 +157,19 @@ export function world(cap: number, scen: any) {
     if (kind === 'finish') {
       // The worker's last agent: finals, then claim --record-only, release-worker, finish-track.
       ;(scen.$finishPrompts ||= []).push(prompt)
+      // $finishRefuses (a count): an agent that refuses its commands (#123) runs none and answers with empty lines.
+      if (scen.$finishRefuses > 0) { scen.$finishRefuses--; return { lines: [] } }
       postFinals(prompt)
+      let finished: string | undefined
       if (/--record-only/.test(prompt)) await fakeClaim(prompt)
       for (const ln of prompt.split('\n')) {
         const m = ln.match(/ release-worker .*--worker (\S+)| finish-track .*--track (\S+)/)
         if (m) (scen.$coord ||= []).push(m[1] ? 'release ' + m[1] : 'finish ' + m[2])
         if (m && m[1]) releaseWorker(m[1])
+        if (m && m[2]) finished = m[2]
       }
-      return { lines: [] }
+      // Like a real agent: the JSON finish-track printed.
+      return { lines: [], finished }
     }
     if (kind === 'report') {
       // The short agent of a lane that ended during a long claim: its finals, then claim --record-only.
