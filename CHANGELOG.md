@@ -1,29 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.6.4
 
 ### Fixed
-- The worker's release step at start, the mid-run lane report and the last-wave barrier's finish-track no longer
-  count an agent that refused its commands as done (#124, first half). Each agent now echoes one field of the JSON its
-  command printed (`released`, `recorded`, `finished`), one shared check in the engine verifies it, and the step runs
-  once more with a fresh agent when it is missing. A report that still fails goes through the existing path (the finals
-  go out directly, `--done` rides with the claim) with a log line; a release that fails twice is logged; a last-wave
-  barrier that fails twice fails the track with a clear error. The prompts say the commands are the run's bookkeeping.
-  Second half (#124): the lane's own coordinator steps get the same check through one shared helper. The final delivery,
-  the lane end (with the worktree removal of a merged lane), the give-up notice, the retry drain, the broker's limit
-  marker and the run-wide stop now return a field of the JSON their command printed (`seq` or `skipped`, `removed`,
-  `status`, `retired`, `stop`), and a missing one runs the step once more with a fresh agent. A final or lane end that
-  still fails is logged and the lane stops waiting for its implementation agent (it no longer idles up to maxIdleMin);
-  a worker hands an undelivered final to its next coordinator agent. A retry drain that fails twice fails the lane
-  loudly. The broker's stop is confirmed the same way (the old `stop` check had no retry).
-- A worker whose finish agent refused its commands no longer leaves the merger polling for good (#123). The
-  finish agent now returns the JSON `lw finish-track` printed. When it does not, the engine runs the finish
-  step once more with a fresh agent, then fails the worker with a clear error instead of counting it done.
-  The `lw-coord` agent and the finish prompt now say the lw commands are the bookkeeping of the run the user
-  asked for.
-- The merger's `lw take` also stops when every planned lane is finished (the rule `lw watch` calls `ended`),
-  after a short grace for a merge or an owner approval in flight. A merger that ended on its own no longer
-  counts as alive, so `lw owner-approve` reports `merger_alive: false` and the run skill relaunches it.
+- **A run no longer hangs when a helper agent refuses its commands (#123).** The agent that ends a worker
+  sometimes declined to run its bookkeeping commands and answered "nothing to report". The engine took that as
+  success, the worker was never marked finished, and the merger kept waiting, in one case for hours. Now the
+  agent must report what the last command printed, the engine runs the step once more with a fresh agent when
+  that is missing, and then fails the worker with a clear error.
+- **The merger also stops on its own when every lane in the plan is finished.** This is the same rule
+  `lw watch` uses to say a run has ended. It waits a moment first, so a merge or an owner approval that is
+  still in flight is not cut off, and `lw owner-approve` still works afterwards: the run skill starts a new
+  merger when the old one has stopped.
+- **The same safeguard now covers the other bookkeeping steps (#124).** The worker's release at start, the report
+  of a lane that ends while a claim is waiting, the last wave's finish in a waves plan, the delivery of a lane's
+  final message, the lane end, the give-up notice, the retry drain, the broker's limit marker and the run-wide
+  stop each have to report what their command printed. A missing report means one more try with a fresh agent.
+  If a final message still cannot be delivered, the lane stops waiting for it instead of idling for up to four
+  hours. A retry drain that fails twice fails the lane, so no agent starts on stale messages.
+- The prompts and the `lw-coord` agent now say these commands are the run's own bookkeeping, which the user asked
+  for, so a refusal should be rarer to begin with.
 
 ## 0.6.3
 
