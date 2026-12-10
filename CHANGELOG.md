@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Fixed
+- The worker's release step at start, the mid-run lane report and the last-wave barrier's finish-track no longer
+  count an agent that refused its commands as done (#124, first half). Each agent now echoes one field of the JSON its
+  command printed (`released`, `recorded`, `finished`), one shared check in the engine verifies it, and the step runs
+  once more with a fresh agent when it is missing. A report that still fails goes through the existing path (the finals
+  go out directly, `--done` rides with the claim) with a log line; a release that fails twice is logged; a last-wave
+  barrier that fails twice fails the track with a clear error. The prompts say the commands are the run's bookkeeping.
 - A worker whose finish agent refused its commands no longer leaves the merger polling for good (#123). The
   finish agent now returns the JSON `lw finish-track` printed. When it does not, the engine runs the finish
   step once more with a fresh agent, then fails the worker with a clear error instead of counting it done.

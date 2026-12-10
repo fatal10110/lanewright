@@ -153,7 +153,13 @@ export function world(cap: number, scen: any) {
       if (scen.$stopFails > 0) { scen.$stopFails--; throw new Error('stop crashed') }
       scen.$runStopped = true; return { lines: [], stop: true }
     }
-    if (kind === 'release') { const wk = prompt.match(/--worker (\S+)/)![1]; (scen.$coord ||= []).push('release ' + wk); releaseWorker(wk); return { lines: [] } }
+    if (kind === 'release') {
+      ;(scen.$releasePrompts ||= []).push(prompt)
+      // $releaseRefuses (a count): an agent that refuses its command (#124) runs nothing and answers with empty lines.
+      if (scen.$releaseRefuses > 0) { scen.$releaseRefuses--; return { lines: [] } }
+      const wk = prompt.match(/--worker (\S+)/)![1]; (scen.$coord ||= []).push('release ' + wk); releaseWorker(wk)
+      return { lines: [], released: [] } // like a real agent: the list release-worker printed
+    }
     if (kind === 'finish') {
       // The worker's last agent: finals, then claim --record-only, release-worker, finish-track.
       ;(scen.$finishPrompts ||= []).push(prompt)
@@ -175,8 +181,11 @@ export function world(cap: number, scen: any) {
       // The short agent of a lane that ended during a long claim: its finals, then claim --record-only.
       ;(scen.$reportPrompts ||= []).push(prompt)
       if (scen.$reportFails > 0) { scen.$reportFails--; return null } // a report agent that fails runs nothing
+      // $reportRefuses (a count): an agent that refuses its commands (#124) runs none and answers with empty lines.
+      if (scen.$reportRefuses > 0) { scen.$reportRefuses--; return { lines: [] } }
       postFinals(prompt)
-      if (/--record-only/.test(prompt)) await fakeClaim(prompt)
+      // Like a real agent: the JSON claim --record-only printed.
+      if (/--record-only/.test(prompt)) return { lines: [], recorded: ((await fakeClaim(prompt)) as any).recorded }
       return { lines: [] }
     }
     if (kind === 'claim') {
@@ -243,7 +252,16 @@ export function world(cap: number, scen: any) {
         if (!['merged', 'no_change'].includes((state[m[1]] || {}).status)) set(m[1], { status: m[2], notes: m[3].replace(/'\\''/g, "'") })
       }
     }
-    if (kind === 'barrier') return { passed: !scen.$stop, stop: !!scen.$stop, lines: Object.entries(state).map(([k, v]) => `${k}|${v.status || 'active'}|${v.stage || ''}|${v.pr || ''}|${v.round || ''}`) }
+    if (kind === 'barrier') {
+      ;(scen.$barrierPrompts ||= []).push(prompt)
+      const lines = Object.entries(state).map(([k, v]) => `${k}|${v.status || 'active'}|${v.stage || ''}|${v.pr || ''}|${v.round || ''}`)
+      // $barrierRefuses (a count): an agent that passes the barrier but refuses finish-track (#124): it runs and echoes nothing of it.
+      if (scen.$barrierRefuses > 0 && / finish-track /.test(prompt) && !scen.$stop) { scen.$barrierRefuses--; return { passed: true, stop: false, lines } }
+      // Like a real agent: the JSON finish-track printed (recorded in $finished, not in $coord).
+      const m = prompt.match(/ finish-track .*--track (\S+)/)
+      if (m && !scen.$stop) (scen.$finished ||= []).push(m[1])
+      return { passed: !scen.$stop, stop: !!scen.$stop, lines, finished: m && !scen.$stop ? m[1] : undefined }
+    }
     if (kind === 'take') {
       takes.push(prompt)
       if (label === 'take' && scen.$takeFails > 0) { scen.$takeFails--; throw new Error('take crashed') }

@@ -94,6 +94,25 @@ export const FINISH_SCHEMA = {
   properties: { lines: { type: 'array', items: { type: 'string' } }, finished: { type: 'string' } },
   required: ['lines'],
 }
+// The other coordinator steps echo one field of what their command printed, the same way; the engine checks it.
+// release: `released` is the list of lanes lw release-worker freed (an empty list is a normal answer).
+export const RELEASE_SCHEMA = {
+  type: 'object',
+  properties: { lines: { type: 'array', items: { type: 'string' } }, released: { type: 'array', items: { type: 'string' } } },
+  required: ['lines'],
+}
+// report: `recorded` is the value lw claim --record-only printed ({"recorded":true}).
+export const REPORT_SCHEMA = {
+  type: 'object',
+  properties: { lines: { type: 'array', items: { type: 'string' } }, recorded: { type: 'boolean' } },
+  required: ['lines'],
+}
+// The wave barrier: LINES_SCHEMA plus, on the last wave, `finished` from lw finish-track.
+export const BARRIER_SCHEMA = {
+  type: 'object',
+  properties: { passed: { type: 'boolean' }, stop: { type: 'boolean' }, lines: { type: 'array', items: { type: 'string' } }, finished: { type: 'string' } },
+  required: ['lines'],
+}
 export const CLAIM_SCHEMA = {
   type: 'object',
   properties: {

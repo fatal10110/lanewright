@@ -59,6 +59,10 @@ export function retryDrainPrompt(c: RunConfig, L: any) {
 ${lw.drain(c, { lane: L.slug, box: 'impl', kinds: ['final'], history: true })} ; ${lw.drain(c, { lane: L.slug, box: 'review', kinds: ['no_change', 'blocked'] })} ; ${lw.state(c, { lane: L.slug, set: ['status=active'] })}`
 }
 
+// The sentence the coordinator steps whose answer the engine checks start with: a model that takes the
+// commands for something else than the run's own bookkeeping may refuse them.
+const BOOKKEEPING = "These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request."
+
 export function statusPrompt(c: RunConfig) {
   return `Run exactly this Bash command (timeout 600000) and return its "lines" array verbatim: ${lw.status(c)}`
 }
@@ -71,10 +75,10 @@ export function barrierPrompt(c: RunConfig, wi: any, finish: any, outcomes: read
     return lw.state(c, { lane: o.slug, set: [`status=${o.status}`, `'notes=${notes}'`] })
   }).join(' ; ')
   const n = record ? 1 : 0
-  return `You are a wave barrier. Run only these commands, each in its own Bash call with timeout 600000, copied exactly:
+  return `You are a wave barrier. ${BOOKKEEPING} Run only these commands, each in its own Bash call with timeout 600000, copied exactly:
 ${record ? `1. It records lanes this run ended without an agent; run it once and ignore its output: ${record}\n` : ''}${n + 1}. ${lw.barrier(c, { epoch: c.EPOCH, wave: wi, track: c.TRACK, tracks: c.TRACKS, wait: c.WAIT_SECS })}
    While it prints "passed": false without "stop", run it again: at most 30 runs.
-${finish ? `${n + 2}. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}\n` : ''}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).`
+${finish ? `${n + 2}. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}\n` : ''}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).${finish ? ' If you ran finish-track, also return finished set to the "finished" value of the JSON it printed; if you did not run it, leave finished out.' : ''}`
 }
 
 // Worker role: claim lanes from the dependency graph. --done reports the lanes this worker finished
@@ -95,7 +99,8 @@ Return the fields of the last output that are in your schema (lane, grant, prev_
 }
 
 export function workerStartPrompt(c: RunConfig) {
-  return `Run only this Bash command (timeout 600000), copied exactly, and return its "lines" array verbatim (empty if absent): ${lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })}`
+  return `${BOOKKEEPING} Run only this Bash command (timeout 600000), copied exactly: ${lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })}
+Return lines [] and released set to the "released" list of the JSON it printed (an empty list stays empty). If you did not run it, leave released out.`
 }
 
 // The finals to deliver and the lanes to record with --record-only (it claims nothing).
@@ -108,8 +113,10 @@ const reportSteps = (c: RunConfig, o: { finals?: readonly Final[], done?: readon
 // final and records the lane (--record-only) at once instead of after the claim returns. It never
 // claims: a second claim next to the one in flight could be granted the same lane twice.
 export function laneReportPrompt(c: RunConfig, o: { finals?: readonly Final[], done?: readonly string[] }) {
-  return `Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
-${reportSteps(c, o).map((s, i) => `${i + 1}. ${s}`).join('\n')}`
+  const steps = reportSteps(c, o)
+  return `${BOOKKEEPING} Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly:
+${steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}
+${(o.done || []).length ? 'Return lines [] and recorded set to the "recorded" value of the JSON the last command printed. If you did not run the last command, leave recorded out.' : 'Return lines [].'}`
 }
 
 // The worker's last coordinator agent: the finals not delivered yet, the lanes finished since the
@@ -123,7 +130,7 @@ export function workerFinishPrompt(c: RunConfig, o: { finals?: readonly Final[],
     ...reportSteps(c, o),
     lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH }),
   ]
-  return `These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly:
+  return `${BOOKKEEPING} Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly:
 ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join('\n')}
 Return lines [] and finished set to the "finished" value of the JSON the last command printed. If you did not run the last command, leave finished out.`
 }
