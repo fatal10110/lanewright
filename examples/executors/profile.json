@@ -1,0 +1,18 @@
+{
+  "repo": "acme/app",
+  "paths": {"codex_exec": "/opt/lanewright/examples/executors/codex-exec.sh"},
+  "executors": {
+    "codex": {
+      "describe": "Codex CLI: well-bounded edits (write) or a read-only second opinion on a diff (read)",
+      "run": "{{paths.codex_exec}} {{mode}} {{task_file}} {{worktree}}",
+      "modes": ["write", "read"],
+      "perLane": 3,
+      "timeoutMin": 9,
+      "env": ["OPENAI_API_KEY", "CODEX_HOME"]
+    }
+  },
+  "laneModels": [
+    {"when": {"labels": "^art$"}, "implExecutor": "codex"},
+    {"when": {"labels": "^risky$"}, "reviewExecutor": "codex"}
+  ]
+}
