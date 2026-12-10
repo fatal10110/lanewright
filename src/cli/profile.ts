@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { AGENT_ROLES, DEFAULT_BRANCH, GATE_KINDS, HELPER_ROLES, INTEGRATE_MODES, MAX_WAIT, NAME_RE, REPO_RE, fullmatch, normalizeGates } from '../shared/names.ts'
 import type { GateSpec } from '../shared/names.ts'
-import { EFFORTS, EFFORT_ROLES, LANE_MODEL_FIELDS } from '../shared/models.ts'
+import { EFFORTS, EFFORT_ROLES, EXECUTOR_MAX_MIN, LANE_EXECUTOR_FIELDS, LANE_MODEL_FIELDS } from '../shared/models.ts'
 import type { Args } from './args.ts'
 import { branchPatternError } from './config.ts'
 import { CliError } from './errors.ts'
@@ -152,7 +152,20 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
       errs.push(`gate ${name}: ${pyStr(g.kind)} gates need GitHub PRs; local mode has none`)
     }
   }
-  if (prof.laneModels !== null && prof.laneModels !== undefined) errs.push(...laneModelsErrors(prof.laneModels))
+  const executors = prof.executors
+  errs.push(...executorsErrors(executors))
+  if (isObj(executors)) {
+    // `{{paths.<name>}}` in a run template is the entry's absolute path; bare `{{name}}` is filled at run time.
+    for (const [name, e] of Object.entries(executors)) {
+      if (!isObj(e) || typeof e.run !== 'string') continue
+      e.run = e.run.replace(/\{\{paths\.([^{}\s]+)\}\}/g, (m, k: string) => {
+        if (Object.hasOwn(paths, k) && typeof paths[k] === 'string') return paths[k]
+        errs.push(`executor ${name}: run uses {{paths.${k}}}, but paths has no ${pyRepr(k)}`)
+        return m
+      })
+    }
+  }
+  if (prof.laneModels !== null && prof.laneModels !== undefined) errs.push(...laneModelsErrors(prof.laneModels, executors))
   // Unset: each run gets its mode's default (CI; none when local).
   if (prof.gates !== null && prof.gates !== undefined) prof.gates = gates
   setdefault('text', {})
@@ -161,9 +174,48 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
   return [prof, errs]
 }
 
-/** Every error of a profile's `laneModels` rules; [] when they are valid. */
-export function laneModelsErrors(rules: unknown): string[] {
-  const shape = `laneModels must be a list of {when, ${LANE_MODEL_FIELDS.join(', ')}} rules`
+const EXECUTOR_FIELDS = ['describe', 'run', 'modes', 'perLane', 'timeoutMin', 'env']
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+/** Every error of a profile's `executors`; [] when they are valid (or absent). */
+export function executorsErrors(executors: unknown): string[] {
+  if (executors === null || executors === undefined) return []
+  if (!isObj(executors)) return ['executors must map an executor name to {describe, run, modes, perLane, timeoutMin, env}']
+  const errs: string[] = []
+  for (const [name, e] of Object.entries(executors)) {
+    const at = `executor ${name}`
+    if (!fullmatch(NAME_RE, name)) errs.push(`bad executor name ${pyRepr(name)}`)
+    if (!isObj(e)) {
+      errs.push(`${at}: needs {run, ...}`)
+      continue
+    }
+    for (const k of Object.keys(e)) if (!pyIn(k, EXECUTOR_FIELDS)) errs.push(`${at}: unknown field ${pyRepr(k)}`)
+    if (!(typeof e.run === 'string' && pyStrip(e.run))) errs.push(`${at}: needs a run command`)
+    if (Object.hasOwn(e, 'describe') && typeof e.describe !== 'string') errs.push(`${at}: describe must be a string`)
+    if (Object.hasOwn(e, 'modes')) {
+      const m = e.modes
+      if (!(Array.isArray(m) && m.length > 0 && m.every((x) => fullmatch(NAME_RE, x)) && new Set(m).size === m.length)) {
+        errs.push(`${at}: modes must be a list of distinct simple names (a mode is filled into the command as {{mode}})`)
+      }
+    }
+    if (Object.hasOwn(e, 'perLane') && !(typeof e.perLane === 'number' && Number.isInteger(e.perLane) && e.perLane >= 1)) {
+      errs.push(`${at}: perLane must be a whole number of at least 1`)
+    }
+    if (Object.hasOwn(e, 'timeoutMin') && !(typeof e.timeoutMin === 'number' && e.timeoutMin > 0 && e.timeoutMin <= EXECUTOR_MAX_MIN)) {
+      errs.push(`${at}: timeoutMin must be a number of minutes above 0 and at most ${EXECUTOR_MAX_MIN} (an agent's Bash call ends at 10)`)
+    }
+    if (Object.hasOwn(e, 'env') && !(Array.isArray(e.env) && e.env.every((x) => typeof x === 'string' && ENV_NAME_RE.test(x)))) {
+      errs.push(`${at}: env must be a list of environment variable names (names only: a key never goes into the profile)`)
+    }
+  }
+  return errs
+}
+
+/** Every error of a profile's `laneModels` rules; [] when they are valid. `executors`: the profile's, for the names a rule may use. */
+export function laneModelsErrors(rules: unknown, executors: unknown = {}): string[] {
+  const known = isObj(executors) ? executors : {}
+  const FIELDS = [...LANE_MODEL_FIELDS, ...LANE_EXECUTOR_FIELDS]
+  const shape = `laneModels must be a list of {when, ${FIELDS.join(', ')}} rules`
   if (!Array.isArray(rules)) return [shape]
   const errs: string[] = []
   rules.forEach((r, i) => {
@@ -173,7 +225,7 @@ export function laneModelsErrors(rules: unknown): string[] {
       return
     }
     for (const k of Object.keys(r)) {
-      if (k !== 'when' && k !== 'escalate' && k !== 'advisor' && !pyIn(k, LANE_MODEL_FIELDS)) errs.push(`${at}: unknown field ${pyRepr(k)}`)
+      if (k !== 'when' && k !== 'escalate' && k !== 'advisor' && !pyIn(k, FIELDS)) errs.push(`${at}: unknown field ${pyRepr(k)}`)
     }
     if (r.when !== undefined && r.when !== null) {
       if (!isObj(r.when)) errs.push(`${at}: when maps lane fields (labels, slug, milestone, ...) to regular expressions`)
@@ -192,13 +244,19 @@ export function laneModelsErrors(rules: unknown): string[] {
     for (const k of ['implModel', 'reviewModel']) {
       if (Object.hasOwn(r, k) && !(typeof r[k] === 'string' && pyStrip(r[k] as string))) errs.push(`${at}: ${k} must be a model name or alias`)
     }
+    for (const k of LANE_EXECUTOR_FIELDS) {
+      if (!Object.hasOwn(r, k)) continue
+      if (!(typeof r[k] === 'string' && Object.hasOwn(known, r[k] as string))) {
+        errs.push(`${at}: ${k} must name an executor of the profile's executors${Object.keys(known).length ? ` (${Object.keys(known).join(', ')})` : ' (it has none)'}`)
+      }
+    }
     for (const k of ['implEffort', 'reviewEffort']) {
       if (Object.hasOwn(r, k) && !pyIn(r[k], EFFORTS)) errs.push(`${at}: ${k} must be ${EFFORTS.slice(0, -1).join(', ')} or ${EFFORTS[EFFORTS.length - 1]}`)
     }
     if (Object.hasOwn(r, 'escalate') && typeof r.escalate !== 'boolean') errs.push(`${at}: escalate must be true or false`)
     if (Object.hasOwn(r, 'advisor') && !(typeof r.advisor === 'string' && pyStrip(r.advisor))) errs.push(`${at}: advisor must be the text telling the lane's first implementation agent when to consult the advisor`)
     else if (Object.hasOwn(r, 'advisor') && !Object.hasOwn(r, 'implModel')) errs.push(`${at}: advisor needs implModel in the same rule (the rule that moves a lane to a weaker model carries it)`)
-    if (!LANE_MODEL_FIELDS.some((k) => Object.hasOwn(r, k)) && r.escalate !== true) errs.push(`${at}: sets none of ${LANE_MODEL_FIELDS.join(', ')}`)
+    if (!FIELDS.some((k) => Object.hasOwn(r, k)) && r.escalate !== true) errs.push(`${at}: sets none of ${FIELDS.join(', ')}`)
   })
   return errs
 }

@@ -81,6 +81,10 @@ export class Config {
   /** The profile's `laneModels` rules and `models` (for `lw graph`'s per-lane models). */
   laneModels: unknown[] = []
   models: Record<string, unknown> = {}
+  /** The profile's `executors` (`lw exec`), `paths` and `toolsDir` (the placeholders of an executor's run template). */
+  executors: Record<string, unknown> = {}
+  paths: Record<string, unknown> = {}
+  toolsDir = ''
 
   /** The config of a state dir. A missing (or unreadable) profile.json is not an error. */
   static load(state: string): Config {
@@ -116,6 +120,11 @@ export class Config {
     c.integrate = get('integrate', 'squash')
     c.gatesRaw = get('gates', null)
     if (Array.isArray(p.laneModels)) c.laneModels = [...p.laneModels]
+    for (const k of ['executors', 'paths'] as const) {
+      const v = p[k]
+      if (v && typeof v === 'object' && !Array.isArray(v)) c[k] = { ...(v as Record<string, unknown>) }
+    }
+    c.toolsDir = typeof p.toolsDir === 'string' ? p.toolsDir : ''
     if (p.models && typeof p.models === 'object' && !Array.isArray(p.models)) c.models = { ...(p.models as Record<string, unknown>) }
     return c
   }
