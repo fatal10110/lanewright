@@ -36,8 +36,29 @@ export function gateSpec(ctx: Ctx, run: unknown, name: string): GateSpec {
   throw new CliError(`unknown gate ${pyRepr(name)}; this run's gates: ${gates.map((x) => pyStr(x.name)).join(', ') || 'none'}`)
 }
 
+/** When a ci gate first saw this head (epoch seconds), kept per lane and head so it survives between `lw gate` calls. */
+function ciFirstSeen(ctx: Ctx, a: Args): number {
+  const d = join(laneDir(ctx, a.run, a.lane), 'gates')
+  const p = join(d, `ci-${String(a.head).slice(0, 12)}.seen`)
+  const s = readJson(p, null)
+  if (isObj(s) && typeof s.first_seen === 'number') return s.first_seen
+  const now = nowSecs()
+  writeAtomic(p, pyJson({ head: a.head, first_seen: now }))
+  return now
+}
+
 async function gateCi(a: Args, ctx: Ctx): Promise<GateResult> {
-  const { pending, failed, passed, missing } = checkSummary(ctx, a.head)
+  const first = ciFirstSeen(ctx, a)
+  const { pending, failed, passed, missing, none } = checkSummary(ctx, a.head)
+  if (none) {
+    // Nothing started: wait out the grace period (from the first time this gate saw the head), then decide.
+    const grace = ctx.config.ciGraceSecs
+    const left = first + grace - nowSecs()
+    if (left > 0) return { state: 'pending', pending, missing, grace_left_secs: Math.ceil(left) }
+    const required = ctx.config.requiredChecks.map(String)
+    if (!required.length) return { state: 'pass', passed: 0, notes: `no CI started within ${grace}s of the first check; no checks are required` }
+    return { state: 'fail', failed, missing: required, notes: `no CI started: no check run or status on ${String(a.head)} ${grace}s after the gate first saw it; required: ${required.join(', ')}` }
+  }
   if (failed.length && !pending.length) return { state: 'fail', failed }
   if (!pending.length && !missing.length) return { state: 'pass', passed: passed.length }
   return { state: 'pending', pending, missing }

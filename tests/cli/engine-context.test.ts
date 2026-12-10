@@ -25,9 +25,14 @@ test('each run gets its own state: two contexts share nothing that changes', () 
   const b = buildContext(ARGS, rt)
   a.STOPPING = true
   a.RETAKE.add('q1')
+  a.AGENTS.n += 5
   a.AT.coord = []
   assert.equal(b.STOPPING, false)
   assert.equal(b.RETAKE.size, 0)
+  assert.equal(b.AGENTS.n, 0)
+  assert.equal(a.AGENT_LIMIT, 1000)
+  // The helper broker the merger starts is a copy of its context: the count is one object, shared.
+  assert.equal({ ...a, RETAKE: new Set<string>() }.AGENTS, a.AGENTS)
   assert.deepEqual(b.AT.coord, ['lanewright:lw-coord', 'lw-coord'])
   assert.notEqual(a.hotLocks.lock, b.hotLocks.lock)
   assert.deepEqual(Object.keys(a.hotLocks).sort(), ['db', 'lock'])

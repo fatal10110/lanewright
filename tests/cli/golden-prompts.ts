@@ -4,9 +4,9 @@
 // `node --import tsx scripts/capture-golden.ts` rewrites them after a deliberate prompt change.
 import { buildConfig, type RunConfig } from '../../src/engine/context.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from '../../src/engine/prompts/lane.ts'
-import { deliverPrompt, helperPrompt, mergePrompt, takePrompt } from '../../src/engine/prompts/broker.ts'
+import { deliverPrompt, helperPrompt, mergePrompt, retirePrompt, takePrompt } from '../../src/engine/prompts/broker.ts'
 import {
-  barrierPrompt, claimPrompt, deliverFinalPrompt, retryDrainPrompt, statusPrompt, stopPrompt, watchPrompt, workerFinishPrompt,
+  barrierPrompt, claimPrompt, deliverFinalPrompt, giveUpPrompt, implWatchPrompt, laneEndPrompt, retryDrainPrompt, statusPrompt, stopPrompt, watchPrompt, workerFinishPrompt,
   workerStartPrompt,
 } from '../../src/engine/prompts/coord.ts'
 
@@ -89,10 +89,15 @@ export function prompts(c: RunConfig, L: any): Array<[string, string]> {
     ['watchPrompt(first watch)', watchPrompt(c, L, true)],
     ['watchPrompt(later)', watchPrompt(c, L, false)],
     ['deliverFinalPrompt', deliverFinalPrompt(c, L, { reason: 'merged', merge_sha: "it's-abc123" })],
+    ['implWatchPrompt', implWatchPrompt(c, L)],
+    ['laneEndPrompt(merged)', laneEndPrompt(c, L, { reason: 'merged', merge_sha: "it's-abc123" })],
+    ['laneEndPrompt(not merged)', laneEndPrompt(c, L, { reason: 'ready' })],
+    ['giveUpPrompt', giveUpPrompt(c, L)],
     ['retryDrainPrompt', retryDrainPrompt(c, L)],
     ['statusPrompt', statusPrompt(c)],
     ['barrierPrompt(wave 0)', barrierPrompt(c, 0, false)],
     ['barrierPrompt(last wave)', barrierPrompt(c, 1, true)],
+    ['barrierPrompt(last wave, outcomes)', barrierPrompt(c, 1, true, [{ slug: 'beta', status: 'skipped', notes: 'deps not merged: alpha' }, { slug: 'gamma', status: 'failed', notes: "Error: it's\nbroken" }])],
     ['claimPrompt(first claim)', claimPrompt(c, [], c.WAIT_CALLS, [])],
     ['claimPrompt(with done and holding)', claimPrompt(c, ['alpha=merged', 'gamma=failed'], 1, ['beta'])],
     ['claimPrompt(with a final)', claimPrompt(c, ['alpha=merged'], c.WAIT_CALLS, [], [{ slug: 'alpha', data: { reason: 'merged', merge_sha: "it's-abc123" } }])],
@@ -111,6 +116,7 @@ export function prompts(c: RunConfig, L: any): Array<[string, string]> {
     ['helperPrompt(describe)', helperPrompt(c, { id: 'q1', type: 'lookup', from: `${L.slug}/impl` })],
     ['helperPrompt(task)', helperPrompt(c, { id: 'q2', type: 'runner', from: `${L.slug}/review` })],
     ['deliverPrompt', deliverPrompt(c, 'q1', 'The answer: src/parser.ts:10.')],
+    ['retirePrompt', retirePrompt(c, 'merge', 'the merge broker reached the agent limit (900 of 1000): relaunch it with the same epoch')],
     ['mergePrompt(merge)', mergePrompt(c, ev, L, 'merge')],
     ['mergePrompt(gate)', mergePrompt(c, ev, L, 'gate')],
     ['mergePrompt(owner)', mergePrompt(c, { ...ev, from: `${L.slug}/owner` }, L, 'owner')],

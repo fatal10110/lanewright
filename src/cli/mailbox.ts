@@ -11,9 +11,10 @@ import { FINISHED, SATISFIED } from '../shared/status.ts'
 import type { Args } from './args.ts'
 import { CliError } from './errors.ts'
 import { globSorted, listSorted, readJson, readStdin, writeAtomic } from './fsx.ts'
+import { logStateChange } from './metrics.ts'
 import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
-import { outsideTouches, planLanes, runPlan } from './plan.ts'
+import { boundTouched, outsideTouches, planLanes, runPlan } from './plan.ts'
 import { parseData, parseSets, pyEq, pyGet, pyJson, pySortKeys, pyStr, pyTruthy } from './pycompat.ts'
 import { LockBudget, nowRounded, nowSecs, poll, waitSecs } from './wait.ts'
 
@@ -64,7 +65,9 @@ export async function updateState(ctx: Ctx, run: unknown, lane: unknown, changes
     // A status change drops the notes of the old status ("deps did not land: ..." on a lane that
     // runs after all), unless the same update sets new ones.
     if (Object.hasOwn(changes, 'status') && !Object.hasOwn(changes, 'notes') && changes.status !== st.status) delete st.notes
+    const before = { ...st }
     setKeys(st, changes)
+    logStateChange(ctx, run, lane, changes, before)
     st.updated = nowRounded()
     writeAtomic(file, pyJson(pySortKeys(st), 1))
     return kept ? { ...st, kept_merged: kept } : st
@@ -170,7 +173,9 @@ export async function cmdState(a: Args, ctx: Ctx): Promise<void> {
   const sets = parseSets(a.set as string[] | null)
   if (Object.keys(sets).length) {
     const st = await updateState(ctx, a.run, a.lane, sets, new LockBudget())
-    out(ctx, { ...st, ...keptMerged(st, a.lane) })
+    // The printed state carries `touched` as a count (the list stays in state.json and in a plain lw state).
+    const l = planLanes(runPlan(ctx, a.run)).filter(isObj).find((x) => x.slug === a.lane)
+    out(ctx, { ...boundTouched(l, st), ...keptMerged(st, a.lane) })
   }
   else out(ctx, readJson(join(laneDir(ctx, a.run, a.lane), 'state.json'), { lane: a.lane }))
 }
@@ -229,5 +234,11 @@ export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
   }
   if (Object.keys(waitsOn).length) res.waits_on = waitsOn
   if (Object.keys(outside).length) res.outside_touches = outside
+  // A broker that ended on its own (lw retire) and has not been relaunched: its reason, by broker.
+  const retired: Obj = {}
+  for (const f of globSorted(runDir(ctx, a.run), 'broker-*.retired')) {
+    retired[basename(f).slice('broker-'.length, -'.retired'.length)] = pyGet(asObj(readJson(f, {})), 'reason', '')
+  }
+  if (Object.keys(retired).length) res.retired_brokers = retired
   out(ctx, res)
 }

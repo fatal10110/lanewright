@@ -7,7 +7,7 @@ import { readJson, resolvePath } from './fsx.ts'
 import { pyFloat, pyRepr, pySorted, pyTruthy } from './pycompat.ts'
 
 /** Commands that run without a state dir (the old Python CLI: main). */
-export const NO_STATE_COMMANDS: ReadonlySet<string> = new Set(['profile', 'validate', 'pause', 'graph'])
+export const NO_STATE_COMMANDS: ReadonlySet<string> = new Set(['profile', 'validate', 'pause', 'graph', 'metrics'])
 
 export const STATE_REQUIRED = '--state (or LW_STATE) is required: the state dir that `lw profile --write` printed'
 
@@ -51,6 +51,9 @@ export function branchPatternError(src: unknown): string | null {
   return null
 }
 
+/** Seconds the ci gate waits for a check to start on a head when the profile sets no ciGraceSecs. */
+export const DEFAULT_CI_GRACE = 300
+
 export class Config {
   /** The state dir, resolved; runs live in state/<run>. Null: no --state (a no-state command). */
   state: string | null = null
@@ -67,6 +70,10 @@ export class Config {
   worktreeSetup: unknown = ''
   /** Seconds one worktree call waits for the setup (0: the default). */
   worktreeSetupWait = 0
+  /** Seconds the ci gate waits for the first check to start on a head (0: no grace). */
+  ciGraceSecs = DEFAULT_CI_GRACE
+  /** The run event log (metrics.ts) is on. */
+  metrics = false
   helperTypes: string[] = []
   integrate: unknown = 'squash'
   /** The profile's gates as written; null: the default for the run's mode. */
@@ -101,6 +108,9 @@ export class Config {
     c.worktreeSetup = pyTruthy(p.worktreeSetup) ? p.worktreeSetup : ''
     const w = p.worktreeSetupWait
     c.worktreeSetupWait = typeof w === 'number' && w > 0 ? w : 0 // a bool is not a number here
+    const g = p.ciGraceSecs
+    c.ciGraceSecs = typeof g === 'number' && g >= 0 ? g : DEFAULT_CI_GRACE
+    c.metrics = p.metrics === true
     const helpers = p.helpers
     c.helperTypes = helpers && typeof helpers === 'object' && !Array.isArray(helpers) ? pySorted(Object.keys(helpers)) : []
     c.integrate = get('integrate', 'squash')

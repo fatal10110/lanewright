@@ -2,7 +2,7 @@
 // the run's mutable state. Nothing here is a module binding: main() builds one RunContext per
 // Workflow run and passes it down, so a prompt function is a pure function of (ctx, lane, ...).
 import { DEFAULT_BRANCH, INTEGRATE_MODES, MAX_WAIT, REPO_RE, SLUG_RE, AGENT_ROLES, NAME_RE, fullmatch, laneBranch, laneWorktreeName, normalizeGates, reviewWorktreeName } from '../shared/names.ts'
-import { resolveLaneModels, whenMatches } from '../shared/models.ts'
+import { ROLE_EFFORTS, laneAdvisor, resolveLaneModels, whenMatches } from '../shared/models.ts'
 import type { Runtime } from './runtime.ts'
 import { sem, type Sem } from './sync.ts'
 
@@ -31,6 +31,8 @@ export interface RunConfig {
   TRACK: string
   RUNDIR: string
   M: Record<string, any>
+  /** Effort per role (defaults, then the profile's `efforts`); impl and review have none. */
+  EF: Record<string, string | undefined>
   SLOTS: number
   LANES: number
   MAX_ROUNDS: number
@@ -42,6 +44,7 @@ export interface RunConfig {
   MAX_IMPL_MIN: number
   RESTARTS: number
   BRIEF: boolean
+  PROBE: boolean
   MAX_CHECKPOINTS: number
   CHECKPOINT_CALLS: number
   EPOCH: string
@@ -58,6 +61,8 @@ export interface RunConfig {
   SKILL_DIR: string
   HELPER_NAMES: string[]
   DECISIONS: string
+  // The Workflow tool's agent limit per run (1000), scaled down by the agentLimit arg (the simulation).
+  AGENT_LIMIT: number
 }
 
 /** The run's mutable state: every value that changes while the run goes on. */
@@ -75,6 +80,9 @@ export interface RunState {
   // puts them back (--requeue-ids) so they are served again, instead of a lane waiting on an answer
   // nobody writes.
   RETAKE: Set<string>
+  // Agent calls this Workflow has made (every rt.agent call, failed ones too). An object, so the helper
+  // broker the merger starts (a copy of this context) counts into the same total as the merge loop.
+  AGENTS: { n: number }
 }
 
 /** One Workflow run: its configuration, its mutable state and the Workflow runtime it was given. */
@@ -134,12 +142,16 @@ export function buildConfig(args: any, log: Runtime['log']): RunConfig {
     // on its agent type's own model (agents/lw-<role>.md). impl/review: a lane's implModel/reviewModel,
     // else the first profile `laneModels` rule that matches the lane, overrides them (laneModels below).
     M: Object.assign({ merge: null, coord: null, deliver: null, scout: null, runner: null, brief: null, impl: null, review: null }, P.models || {}, A.models || {}),
+    // Efforts per role: ROLE_EFFORTS, then the profile's `efforts` (lw profile checks it). An effort a
+    // role does not have (impl, review) is the lane's, else the session's.
+    EF: Object.assign({}, ROLE_EFFORTS, P.efforts || {}),
     LANES: A.lanesPerTrack || Math.max(1, Math.floor(SLOTS / 2)),
     MAX_ROUNDS: A.maxRounds || 8,
     REVIEW_CI_FIXES: A.reviewCiFixes !== false,
     // lw-coord's turn cap (40) bounds one agent's polls: a few turns go to the output and a first drain.
     WAIT_CALLS: Math.min(A.waitCalls || POLLS, 30),
     TAKE_CALLS: Math.min(A.takeCalls || POLLS, 30),
+    AGENT_LIMIT: Math.min(wholeNumber(A.agentLimit, 1) ?? 1000, 1000),
     MAX_IDLE_MIN: A.maxIdleMin || 240,
     // Before the first push the implementation agent is working, not idle: it gets its own budget.
     MAX_IMPL_MIN: A.maxImplMin || 720,
@@ -147,6 +159,9 @@ export function buildConfig(args: any, log: Runtime['log']): RunConfig {
     // A lane brief (a cheap scout gathers the lane's issues, references, code anchors and commands)
     // before the implementation agent starts, so the expensive agent does not explore with dozens of lookups.
     BRIEF: A.brief !== false,
+    // Probe the agent types before any work (see preflight): the run skill passes false to every
+    // workflow of a launch but one, and on a relaunch in the same session.
+    PROBE: A.probe !== false,
     // An implementation agent returns "checkpoint" to hand over to a fresh agent with an empty context;
     // checkpoints are not failures and do not use the restart budget.
     // The arg wins over the profile; a value that is not a whole number in range falls back.
@@ -211,7 +226,7 @@ export function initialState(cfg: RunConfig): RunState {
   const TRIED = Object.fromEntries(Object.entries(AT).map(([r, t]) => [r, t.slice()]))
   const hotLocks: Record<string, Sem> = {}
   for (const L of cfg.ALL_LANES) for (const h of (L.hot || [])) if (!hotLocks[h]) hotLocks[h] = sem(1)
-  return { AT, DEFAULT_OK, TRIED, STOPPING: false, hotLocks, RETAKE: new Set() }
+  return { AT, DEFAULT_OK, TRIED, STOPPING: false, hotLocks, RETAKE: new Set(), AGENTS: { n: 0 } }
 }
 
 /** args + profile -> RunContext, with the Workflow runtime the script was given. */
@@ -240,6 +255,8 @@ export const matches = whenMatches
 // L.retriedFrom (set by the engine on its copy of a retried lane): the status the lane ended with
 // before, so a rule with `escalate: true` moves a lane retried after failed/stalled to the session model.
 export const laneModels = (c: RunConfig, L: any) => resolveLaneModels(L, c.P.laneModels, c.M, L.retriedFrom)
+// The advisor text of a lane's `laneModels` rule (null: none, or the lane runs on the session model after an escalation).
+export const advisorText = (c: RunConfig, L: any) => laneAdvisor(L, c.P.laneModels, L.retriedFrom)
 // Lane-specific text: entries whose `when` matches the lane.
 export function laneText(c: RunConfig, L: any) {
   return (c.T.lanes || []).filter((e: any) => matches(e.when, L)).map((e: any) => fill(c, e.text, L)).join('\n')

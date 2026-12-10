@@ -7,13 +7,14 @@ import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { main } from '../src/engine/main.ts'
 import type { Agent, Runtime } from '../src/engine/runtime.ts'
-import { CHECKPOINTS, FINAL_ONCE, REFUSED, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
+import { CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, REFUSED, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
 import { claimGrant } from '../src/shared/names.ts'
 
 export const tick = (ms = 2) => new Promise<void>(r => setTimeout(r, ms))
 const reEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const ROUND_LIMIT_RE = new RegExp(ROUND_LIMIT('(\\d+)'))
 const FINAL_DATA_RE = new RegExp(`${reEscape(FINAL_ONCE)} '(.*?)'`)
+const GIVE_UP_DATA_RE = new RegExp(`${reEscape(GIVE_UP_ONCE)} '(.*?)'`)
 
 type Msg = { kind: string, data: any }
 type Box = 'impl' | 'review'
@@ -54,6 +55,12 @@ export function world(cap: number, scen: any) {
       post(slug, 'review', 'ready', { reason: 'initial', pr: 100, head: 'h1' })
       return { status: 'idle_exit', summary: 'exited right after the push' }
     }
+    // implGivesUp: the first run pushes and exits; every later run exits at once, so the agent gives up after the push.
+    if (sc.implGivesUp) {
+      sc.implRuns = (sc.implRuns || 0) + 1
+      if (sc.implRuns === 1) post(slug, 'review', 'ready', { reason: 'initial', pr: 100, head: 'h1' })
+      return { status: 'idle_exit', summary: 'exited' }
+    }
     // The lanes' statuses when this lane's implementation started (who ran before it).
     sc.saw ||= Object.fromEntries(Object.entries(state).map(([k, v]) => [k, v.status]))
     if (sc.implNoChange) { post(slug, 'review', 'no_change', { summary: 'already fixed' }); return { status: 'no_change', summary: 'x' } }
@@ -76,7 +83,9 @@ export function world(cap: number, scen: any) {
     // Checkpoint whenever the prompt still allows it (the first agent pushes first).
     if (sc.ckptWhenAllowed && prompt.includes('\n' + CHECKPOINTS)) {
       if (!resume) post(slug, 'review', 'ready', { reason: 'initial', pr: 100, head: 'h1' })
-      return { status: 'checkpoint', summary: 'checkpoint while allowed' }
+      // The worklog update after the push takes a while: the watcher reports the ready first.
+      if (!resume && !sc.ckptFast) await tick(3)
+      return { status: 'checkpoint', ...(resume ? {} : { pr_number: 100 }), summary: 'checkpoint while allowed' }
     }
     // A fresh agent pushes its first head; a resumed one finishes the saved stage and pushes again;
     // an agent taking over after a checkpoint past the push only serves rounds.
@@ -106,7 +115,10 @@ export function world(cap: number, scen: any) {
     for (;;) {
       if (sc.reviewerDiesAfter && r.round === sc.reviewerDiesAfter && r.starts === 1) return null
       const m = await recv(slug, 'review')
+      // blocked: the engine's notice that the implementation agent gave up (no fix will come).
+      if (m.kind === 'blocked') { (scen.$blocked ||= []).push({ slug, ...m.data }); return { status: 'blocked', summary: m.data.reason } }
       if (m.kind !== 'ready') continue
+      for (let i = 0; i < (sc.reviewDelay || 0); i++) await tick() // a review takes longer than the push's worklog update
       if (m.data.reason !== 'conflict') {
         r.round++
         set(slug, { round: r.round })
@@ -167,6 +179,7 @@ export function world(cap: number, scen: any) {
       lane(slug).review = lane(slug).review.filter(m => m.kind !== 'no_change' && m.kind !== 'blocked')
       return { lines: [] }
     }
+    if (kind === 'retire') { (scen.$retired ||= []).push(prompt); return { lines: [] } }
     if (kind === 'brief' && scen.$stopBrief) return 'STOP'
     // $worktreeRefuses: lanes lw worktree refuses (finished, not retried); brief and impl see "refused": true.
     if (kind === 'brief' && (scen.$worktreeRefuses || []).includes(slug)) return REFUSED
@@ -181,10 +194,40 @@ export function world(cap: number, scen: any) {
       const msgs = lane(slug).review.map((m, i) => ({ seq: i + 1, kind: m.kind, data: JSON.stringify(m.data) }))
       return { messages: msgs, timeout: msgs.length === 0 }
     }
+    // The implementation-box watcher: reads the box without consuming it (recv --peek).
+    if (kind === 'implwatch') {
+      scen.$implWatches = (scen.$implWatches || 0) + 1
+      assert.ok(/ recv .*--box impl .*--peek/.test(prompt), 'the implementation-box watcher peeks')
+      if (scen.$stop) return { messages: [], timeout: false, stop: true }
+      for (let i = 0; i < 20 && !lane(slug).impl.length; i++) await tick()
+      const msgs = lane(slug).impl.map((m, i) => ({ seq: i + 1, kind: m.kind, data: JSON.stringify(m.data) }))
+      return { messages: msgs, timeout: msgs.length === 0 }
+    }
+    // A lane ended with no implementation agent running: the final (once) and, when merged, the worktree removal.
+    if (kind === 'laneend') {
+      assert.ok(prompt.includes(FINAL_ONCE), 'the lane-end coordinator sends the final once')
+      ;(scen.$laneEnds ||= []).push(prompt)
+      assert.equal(postFinals(prompt), 1, 'the lane-end coordinator\'s final carries its data')
+      return 'ok'
+    }
+    if (kind === 'giveup') {
+      assert.ok(prompt.includes(GIVE_UP_ONCE), 'the give-up notice is a blocked send to the review box, sent once')
+      const m = prompt.match(GIVE_UP_DATA_RE)
+      assert.ok(m, 'the give-up notice carries its reason')
+      post(prompt.match(/ --lane (\S+)/)![1], 'review', 'blocked', JSON.parse(m[1]))
+      return 'ok'
+    }
     if (kind === 'final') {
       assert.ok(prompt.includes(FINAL_ONCE), 'the engine never sends a second final behind the reviewer')
       assert.equal(postFinals(prompt), 1, 'the engine\'s final carries its data')
       return 'ok'
+    }
+    if (kind === 'barrier') {
+      // The outcomes the engine decided alone ride in the barrier prompt as lw state calls; lw state
+      // keeps a merged lane as it is (kept_merged), like fakeClaim's --done.
+      for (const m of prompt.matchAll(/ state --run \S+ --lane (\S+) --set status=(\S+) --set 'notes=((?:[^']|'\\'')*)'/g)) {
+        if (!['merged', 'no_change'].includes((state[m[1]] || {}).status)) set(m[1], { status: m[2], notes: m[3].replace(/'\\''/g, "'") })
+      }
     }
     if (kind === 'barrier') return { passed: !scen.$stop, stop: !!scen.$stop, lines: Object.entries(state).map(([k, v]) => `${k}|${v.status || 'active'}|${v.stage || ''}|${v.pr || ''}|${v.round || ''}`) }
     if (kind === 'take') {
@@ -192,6 +235,9 @@ export function world(cap: number, scen: any) {
       if (label === 'take' && scen.$takeFails > 0) { scen.$takeFails--; throw new Error('take crashed') }
       // $helperTake (optional): the helper broker's takes, when the merger runs one beside its own.
       const evs = (scen.$helperTake && /--broker helper/.test(prompt) ? scen.$helperTake : scen.$take).shift()
+      // $holdTakeUntil (a label): a take with nothing to hand out blocks until that agent has started, like
+      // a real take that polls for up to an hour (bounded: a deadlock shows as the take returning).
+      if (!evs && label === 'take' && scen.$holdTakeUntil) for (let i = 0; i < 100 && !labels.includes(scen.$holdTakeUntil); i++) await tick()
       if (evs && evs.$reply) return evs.$reply
       return evs ? { events: evs, stop: false } : { events: [], stop: true }
     }

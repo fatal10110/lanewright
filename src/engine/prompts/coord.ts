@@ -12,6 +12,16 @@ While its output has "timeout": true and no "stop", run it again: at most ${c.WA
 Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.`
 }
 
+// The watcher of the implementation box while no implementation agent runs (after a checkpoint past
+// the first push): it returns when a message waits there. --peek keeps the cursor, so the fresh
+// implementation agent's own recv reads the message.
+export function implWatchPrompt(c: RunConfig, L: any) {
+  return `You are a mailbox watcher. Run only this command in one Bash call with timeout 600000, copied exactly; do nothing else:
+${lw.recv(c, { lane: L.slug, box: 'impl', peek: true, wait: c.WAIT_SECS })}
+While its output has "timeout": true and no "stop", run it again: at most ${c.WAIT_CALLS} recv runs in total.
+Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.`
+}
+
 // The final message of a lane: it ends the lane's implementation agent. --once makes it a no-op
 // when the review agent sent one already.
 export type Final = { slug: string, data: any }
@@ -20,6 +30,26 @@ const finalLine = (c: RunConfig, f: Final) => lw.send(c, { lane: f.slug, box: 'i
 export function deliverFinalPrompt(c: RunConfig, L: any, data: any) {
   return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
 ${finalLine(c, { slug: L.slug, data })}`
+}
+
+// A lane that ends while no implementation agent runs: the coordinator sends the final (it also ends
+// the implementation-box watcher) and, when the lane merged, removes its worktrees as the
+// implementation agent would on a final.
+export function laneEndPrompt(c: RunConfig, L: any, data: any) {
+  const remove = data.reason === 'merged' ? ` ; ${lw.worktree(c, { lane: L.slug, remove: true })}` : ''
+  return `Run only ${remove ? 'these commands' : 'this command'} in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+${finalLine(c, { slug: L.slug, data })}${remove}`
+}
+
+// The review agent's message when the lane's implementation agent has given up after the first push:
+// no fix will come, so it returns blocked instead of waiting for a ready. --once makes it a no-op
+// when the box's newest message is one already. It sets no lane status: the review agent may still merge
+// a clean head, so the engine records failed (with the reason) only after the review agent returned blocked.
+export const GIVE_UP_REASON = 'implementation agent exited too often'
+export function giveUpPrompt(c: RunConfig, L: any) {
+  const send = lw.send(c, { lane: L.slug, box: 'review', kind: 'blocked', once: true, data: { reason: GIVE_UP_REASON } })
+  return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+${send}`
 }
 
 // It also sets the lane active, as lw claim does for a worker's retried lane: lw worktree refuses a
@@ -33,11 +63,18 @@ export function statusPrompt(c: RunConfig) {
   return `Run exactly this Bash command (timeout 600000) and return its "lines" array verbatim: ${lw.status(c)}`
 }
 
-export function barrierPrompt(c: RunConfig, wi: any, finish: any) {
+// outcomes: lanes this engine ended without an agent (skipped, failed, not started). The first step
+// records them with one lw state call, so the state shows them; a re-run barrier writes them again, which is idempotent.
+export function barrierPrompt(c: RunConfig, wi: any, finish: any, outcomes: readonly { slug: string, status: string, notes?: string }[] = []) {
+  const record = outcomes.map(o => {
+    const notes = String(o.notes || '').replace(/\s+/g, ' ').slice(0, 200).replace(/'/g, "'\\''")
+    return lw.state(c, { lane: o.slug, set: [`status=${o.status}`, `'notes=${notes}'`] })
+  }).join(' ; ')
+  const n = record ? 1 : 0
   return `You are a wave barrier. Run only these commands, each in its own Bash call with timeout 600000, copied exactly:
-1. ${lw.barrier(c, { epoch: c.EPOCH, wave: wi, track: c.TRACK, tracks: c.TRACKS, wait: c.WAIT_SECS })}
+${record ? `1. It records lanes this run ended without an agent; run it once and ignore its output: ${record}\n` : ''}${n + 1}. ${lw.barrier(c, { epoch: c.EPOCH, wave: wi, track: c.TRACK, tracks: c.TRACKS, wait: c.WAIT_SECS })}
    While it prints "passed": false without "stop", run it again: at most 30 runs.
-${finish ? `2. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}\n` : ''}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).`
+${finish ? `${n + 2}. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}\n` : ''}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).`
 }
 
 // Worker role: claim lanes from the dependency graph. --done reports the lanes this worker finished

@@ -4,11 +4,12 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { AGENT_ROLES, DEFAULT_BRANCH, GATE_KINDS, HELPER_ROLES, INTEGRATE_MODES, MAX_WAIT, NAME_RE, REPO_RE, fullmatch, normalizeGates } from '../shared/names.ts'
 import type { GateSpec } from '../shared/names.ts'
-import { EFFORTS, LANE_MODEL_FIELDS } from '../shared/models.ts'
+import { EFFORTS, EFFORT_ROLES, LANE_MODEL_FIELDS } from '../shared/models.ts'
 import type { Args } from './args.ts'
 import { branchPatternError } from './config.ts'
 import { CliError } from './errors.ts'
 import { exists, resolvePath, writeAtomic } from './fsx.ts'
+import { pricingError } from './metrics-report.ts'
 import { out } from './io.ts'
 import type { Ctx } from './io.ts'
 import { pyIn, pyJson, pyRepr, pyStr, pyStrip, pyTruthy } from './pycompat.ts'
@@ -89,6 +90,13 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
   if (ws !== null && ws !== undefined && !(typeof ws === 'number' && Number.isInteger(ws) && ws >= 1 && ws <= MAX_WAIT)) {
     errs.push(`waitSecs must be a whole number of seconds from 1 to ${MAX_WAIT} (the CLI's longest wait)`)
   }
+  const cg = prof.ciGraceSecs
+  if (cg !== null && cg !== undefined && !(typeof cg === 'number' && Number.isFinite(cg) && cg >= 0)) {
+    errs.push('ciGraceSecs must be a number of seconds, 0 or more (0: no grace period)')
+  }
+  if (prof.metrics !== null && prof.metrics !== undefined && typeof prof.metrics !== 'boolean') errs.push('metrics must be true or false')
+  const pe = pricingError(prof.pricing)
+  if (pe !== null) errs.push(pe)
   for (const [k, min] of [['checkpointCalls', 1], ['maxCheckpoints', 0]] as const) {
     const v = prof[k]
     if (v !== null && v !== undefined && !(typeof v === 'number' && Number.isInteger(v) && v >= min)) {
@@ -116,6 +124,12 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
   if (!isObj(at) || Object.entries(at).some(([r, t]) => !pyIn(r, AGENT_ROLES)
     || !(t === null || typeName(t) || (Array.isArray(t) && t.every(typeName))))) {
     errs.push(`agentTypes maps a role (${AGENT_ROLES.join(', ')}) to a type name, a list of them, or [] (the default subagent, every tool)`)
+  }
+  // The effort per role: an object of roles that have a default effort (impl and review follow the lane's).
+  if (prof.efforts !== null && prof.efforts !== undefined) {
+    if (!isObj(prof.efforts) || Object.entries(prof.efforts).some(([r, e]) => !pyIn(r, EFFORT_ROLES) || !pyIn(e, EFFORTS))) {
+      errs.push(`efforts maps a role (${EFFORT_ROLES.join(', ')}) to an effort (${EFFORTS.join(', ')}); impl and review follow the lane's efforts (laneModels) or the session's`)
+    }
   }
   const integrate = setdefault('integrate', 'squash')
   if (!pyIn(integrate, INTEGRATE_MODES)) errs.push(`integrate must be one of ${INTEGRATE_MODES.join(', ')}`)
@@ -159,7 +173,7 @@ export function laneModelsErrors(rules: unknown): string[] {
       return
     }
     for (const k of Object.keys(r)) {
-      if (k !== 'when' && k !== 'escalate' && !pyIn(k, LANE_MODEL_FIELDS)) errs.push(`${at}: unknown field ${pyRepr(k)}`)
+      if (k !== 'when' && k !== 'escalate' && k !== 'advisor' && !pyIn(k, LANE_MODEL_FIELDS)) errs.push(`${at}: unknown field ${pyRepr(k)}`)
     }
     if (r.when !== undefined && r.when !== null) {
       if (!isObj(r.when)) errs.push(`${at}: when maps lane fields (labels, slug, milestone, ...) to regular expressions`)
@@ -182,6 +196,8 @@ export function laneModelsErrors(rules: unknown): string[] {
       if (Object.hasOwn(r, k) && !pyIn(r[k], EFFORTS)) errs.push(`${at}: ${k} must be ${EFFORTS.slice(0, -1).join(', ')} or ${EFFORTS[EFFORTS.length - 1]}`)
     }
     if (Object.hasOwn(r, 'escalate') && typeof r.escalate !== 'boolean') errs.push(`${at}: escalate must be true or false`)
+    if (Object.hasOwn(r, 'advisor') && !(typeof r.advisor === 'string' && pyStrip(r.advisor))) errs.push(`${at}: advisor must be the text telling the lane's first implementation agent when to consult the advisor`)
+    else if (Object.hasOwn(r, 'advisor') && !Object.hasOwn(r, 'implModel')) errs.push(`${at}: advisor needs implModel in the same rule (the rule that moves a lane to a weaker model carries it)`)
     if (!LANE_MODEL_FIELDS.some((k) => Object.hasOwn(r, k)) && r.escalate !== true) errs.push(`${at}: sets none of ${LANE_MODEL_FIELDS.join(', ')}`)
   })
   return errs

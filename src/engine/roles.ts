@@ -10,7 +10,7 @@ import { sem, withHot } from './sync.ts'
 export async function trackMain(ctx: RunContext) {
   const { LANES, M, PLAN, RETRY, TRACK, rt: { log, parallel, phase } } = ctx
   phase('Coordinate')
-  const st0 = await agentAs(ctx, 'coord', statusPrompt(ctx), { label: 'status', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  const st0 = await agentAs(ctx, 'coord', statusPrompt(ctx), { label: 'status', phase: 'Coordinate', model: M.coord, schema: LINES_SCHEMA })
   let STATE = parseLines(st0 && st0.lines)
   const laneSem = sem(LANES)
   const results = []
@@ -23,7 +23,8 @@ export async function trackMain(ctx: RunContext) {
     const runOne = async (L: any) => {
       const prev = STATE[L.slug]
       // A merged lane is never retried: a resume that keeps the retry list must not rerun it.
-      const retrying = RETRY.includes(L.slug) && !(prev && prev.status === 'merged')
+      // A lane saved as skipped never ran: its deps are checked again, and it runs once they have landed.
+      const retrying = (RETRY.includes(L.slug) || (prev && prev.status === 'skipped')) && !(prev && prev.status === 'merged')
       if (prev && DONE_BEFORE.includes(prev.status) && !retrying) return { slug: L.slug, status: prev.status, pr: prev.pr, resumed: true }
       const same = (L.deps || []).filter((d: any) => settled[d])
       const sameSt = await Promise.all(same.map((d: any) => settled[d].p))
@@ -33,27 +34,30 @@ export async function trackMain(ctx: RunContext) {
       })
       if (bad.length) {
         log(`${L.slug}: skipped, deps not merged: ${bad.join(', ')}`)
-        return { slug: L.slug, status: 'skipped', notes: 'deps not merged: ' + bad.join(', ') }
+        return { slug: L.slug, status: 'skipped', notes: 'deps not merged: ' + bad.join(', '), record: true }
       }
       const retryPrev = prev && retrying ? Object.assign({}, prev, { status: 'active' }) : prev
       if (prev && retrying) L.retriedFrom = prev.status // the saved status, for laneModels' escalate
-      const notStarted = { slug: L.slug, status: 'stopped', notes: 'run stopping: lane not started' }
+      const notStarted = { slug: L.slug, status: 'stopped', notes: 'run stopping: lane not started', record: true }
       if (ctx.STOPPING) return notStarted
       return withHot(ctx, L.hot || [], () => laneSem(() => ctx.STOPPING ? notStarted : lifecycle(ctx, L, retryPrev, retrying)))
     }
     const rs = await parallel(mine.map((L: any) => async () => {
       let r
-      try { r = await runOne(L) } catch (e) { r = { slug: L.slug, status: 'failed', notes: String(e) } }
+      try { r = await runOne(L) } catch (e) { r = { slug: L.slug, status: 'failed', notes: String(e), record: true } }
       if (r.status === 'stopped') ctx.STOPPING = true
       settled[L.slug].res(r.status)
       STATE[L.slug] = Object.assign({}, STATE[L.slug], { status: r.status, pr: r.pr })
       return r
     }))
     results.push(...rs.filter(Boolean))
+    // Outcomes only this engine decided (skipped, failed, not started): the barrier agent that runs
+    // next records them in the lane state, so lw status and lw watch show them. No agent per lane.
+    const outcomes = rs.filter((r: any) => r && r.record).map((r: any) => ({ slug: r.slug, status: r.status, notes: r.notes }))
     log(`track ${TRACK}: wave ${wi + 1} done (${rs.filter(r => r && r.status === 'merged').length}/${mine.length} merged); waiting for the other tracks`)
     let b: any = null
     for (let tries = 0; tries < 20; tries++) {
-      b = await agentAs(ctx, 'coord', barrierPrompt(ctx, wi, wi === waves.length - 1), { label: `barrier:w${wi + 1}`, phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+      b = await agentAs(ctx, 'coord', barrierPrompt(ctx, wi, wi === waves.length - 1, outcomes), { label: `barrier:w${wi + 1}`, phase: 'Coordinate', model: M.coord, schema: LINES_SCHEMA })
       if (b && (b.passed || b.stop)) break
     }
     if (!b || b.stop || !b.passed) { log(`track ${TRACK}: stopping after wave ${wi + 1} (${b && b.stop ? 'STOP' : 'barrier did not pass'})`); break }
@@ -79,7 +83,7 @@ export async function workerMain(ctx: RunContext) {
   const grantedLane = (c: any) => c && !c.done && !c.stop && typeof c.lane === 'string' && LANE_BY[c.lane]
     && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null
   phase('Coordinate')
-  await agentAs(ctx, 'coord', workerStartPrompt(ctx), { label: 'release', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  await agentAs(ctx, 'coord', workerStartPrompt(ctx), { label: 'release', phase: 'Coordinate', model: M.coord, schema: LINES_SCHEMA })
   const active = new Map()
   const results: any = []
   let done: any = [] // slug=status of lanes finished since the last claim
@@ -96,7 +100,7 @@ export async function workerMain(ctx: RunContext) {
       const sentFinals = finals
       done = []
       finals = []
-      const c = await agentAs(ctx, 'coord', claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, [...active.keys()], sentFinals), { label: 'claim', phase: 'Coordinate', model: M.coord, effort: 'low', schema: CLAIM_SCHEMA })
+      const c = await agentAs(ctx, 'coord', claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, [...active.keys()], sentFinals), { label: 'claim', phase: 'Coordinate', model: M.coord, schema: CLAIM_SCHEMA })
       const L = grantedLane(c)
       if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} without its grant for this worker and epoch${c.done || c.stop ? ' and says it is done' : ''}: not started`)
       if (!c || !(L || c.stop || c.done || c.wait)) {
@@ -146,7 +150,7 @@ export async function workerMain(ctx: RunContext) {
   // One agent ends the worker: the finals left, the lanes finished since the last claim, and, when
   // the claim step gave up, the release of a claim whose answer was lost (it stays open under this
   // worker otherwise, and other workers wait on it and its conflicts forever); then finish-track.
-  const end = await agentAs(ctx, 'coord', workerFinishPrompt(ctx, { finals, done, release: gaveUp }), { label: 'finish', phase: 'Coordinate', model: M.coord, effort: 'low', schema: LINES_SCHEMA })
+  const end = await agentAs(ctx, 'coord', workerFinishPrompt(ctx, { finals, done, release: gaveUp }), { label: 'finish', phase: 'Coordinate', model: M.coord, schema: LINES_SCHEMA })
     .catch(e => ({ error: e }))
   // Without an answer the finals may not have gone out: an implementation agent waits for its final.
   if (!end || end.error) for (const f of finals) await deliverFinal(ctx, f.slug, f.data)

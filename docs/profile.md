@@ -40,6 +40,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `branch` | `wf/{slug}` | a lane's branch; a lane's own `branch` wins |
 | `branchPattern` | none | a JavaScript regular expression (`RegExp`) every lane branch must match in full (`lw validate`). `lw profile` refuses the Python-only forms by name, since JavaScript would read them differently: `(?P<name>…)` (write a plain group `(…)`), `\A`, `\Z` and `\z` (drop them: the match is already whole), inline flags such as `(?i)`, `(?#…)` comments, and `{,n}` (write `{0,n}`) |
 | `requiredChecks` | `[]` | check-run names the `ci` gate needs present and green (a name matches itself or `name (…)`) |
+| `ciGraceSecs` | 300 | seconds the `ci` gate waits for the first check to start on a head, counted from the first time the gate saw that head (kept per lane and head under the lane's `gates/`, so it survives between `lw gate` calls); a number, 0 or more, 0 for no grace period. See the `ci` row under Gates |
 | `integrate` | `squash` | how a clean lane lands: `squash` (merge its PR), `pr-only` (leave the PR open, reviewed and gated), `local` (no remote: squash the lane branch into a local branch); a plan's `integrate` wins for its run |
 | `gates` | unset: `["ci"]`, or `[]` for a local run | what must pass on a lane's head before it lands (below); unset, each run gets its own mode's default |
 | `worktreeSetup` | none | shell command run in a newly created lane worktree and review worktree (install dependencies, seed builds). It runs detached, so an interrupted agent call does not cut it off; a setup that failed or never finished runs again on the next `lw worktree` call |
@@ -48,7 +49,8 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `toolsDir` | none | the project's own agent tools, `{{tools}}` in texts |
 | `skills` | `{}` | `dir` (the skills directory), `implement`, `review`, `fixComments`: skill names the agents Read and follow; leave one out and the agent gets generic steps. A skill that names MCP tools works as is: no agent has MCP tools, so a prompt that hands one a skill tells it to do such a step with the matching CLI (`gh api`, REST, for GitHub), and the profile need not translate them. `implOverrides`/`reviewOverrides` remain for anything else a skill says that a lane must not do |
 | `models` | `{}` | model per role: `impl`, `review`, `brief`, `merge`, `coord`, `deliver`, `scout`, `runner`. A role not named runs on its agent type's model: the session model for `impl` and `review`, a small model for the mechanical roles and a mid-size one for `brief` (see Agents below) |
-| `laneModels` | `[]` | rules that pick a lane's `implModel`, `implEffort`, `reviewModel`, `reviewEffort` by its labels, slug or any lane field (below) |
+| `efforts` | `{}` | effort per role: `coord`, `deliver`, `merge`, `brief`, `scout`, `runner` (`low`, `medium`, `high`, `xhigh`, `max`). Every one of them defaults to `low`: an agent that sets no effort inherits the session's, and a mechanical agent (merging, delivering an answer, a brief, a lookup) should not think at a high one. A helper's own `effort` wins over its role's. `impl` and `review` are not accepted: they follow the lane's efforts (`laneModels`) or the session's |
+| `laneModels` | `[]` | rules that pick a lane's `implModel`, `implEffort`, `reviewModel`, `reviewEffort` by its labels, slug or any lane field (below); a rule can also carry `escalate` and an `advisor` text |
 | `agentTypes` | plugin types | agent type (or list of candidates) per role. `[]` or `null` opts that role into the default subagent, which carries every tool: without it, a role whose types are all missing stops the run before any lane starts |
 | `helpers` | `{}` | helper agents lanes can ask for (below) |
 | `commitTrailer` | none | the line implementation agents end commit messages with |
@@ -56,6 +58,8 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `prFooter` | none | the line PR bodies end with |
 | `checkpointCalls` | 60 | a whole number of at least 1: an implementation agent hands over to a fresh agent (writes its worklog, returns `checkpoint`, and the next agent starts from the `RESUME:` prompt) after about this many tool calls. The engine cannot see an agent's token count, so tool calls stand in for its context size: a lower value means shorter contexts and more handovers. The `checkpointCalls` run arg wins |
 | `maxCheckpoints` | 6 | a whole number of at least 0: handovers per lane; once they are spent the next agent is told none are left and finishes the lane. `0` never hands over. The `maxCheckpoints` run arg wins |
+| `metrics` | `false` | `true` makes the CLI append one JSON line per `lw` call that has a `--run`, and one per change of a lane's `status`, `stage`, `round` or `pr`, to `<state>/<run>/metrics.jsonl` (each line one `O_APPEND` write, no lock). A call line has `ts` (when it ended, in seconds), `cmd`, `lane` and `role` when the command names them (`--lane`; `--box`, `--from`, `--broker` or `--worker` for the role, so a `recv` on the `impl` box is the implementation agent and `recv --peek` the watcher, which also carries `peek`), `kind` (`send`), `id` (`ask`, `answer`, `answer-wait`), the requested `wait`, `took` (seconds), `outcome` (`messages`, `timeout`, `pending`, `stop`, `ok` or `error`) and the exit `code`. A state line has `ev: "state"`, `ts`, `lane` and the changed keys. Names and ids only: never prompt text, questions, answers or notes. Off: no file is created and every output is the same; a failed write is dropped |
+| `pricing` | none | `lw metrics` shows a cost only when this is set: an object of model name (as the transcripts hold it) to its prices per million tokens, `{"input": n, "output": n}` and optionally `"cacheRead"` and `"cacheWrite"` (default 0.1 and 1.25 times `input`); numbers of at least 0. A model with no entry adds no cost and is listed in `unpriced_models`. Without the field the report is tokens only |
 | `waitSecs` | 270 | a whole number of seconds from 1 to 570 (the CLI's longest `--wait`): the wait every prompt asks for (`recv`, `take`, `claim`, `barrier`, `gate`, `answer-wait`, and the pause after a merge broker error). Workflow subagents' prompt cache lives 5 minutes, so a wait under 300 s keeps it warm; a longer one makes the next turn rewrite the agent's whole context. The default `waitCalls` and `takeCalls` scale with it so one polling agent still covers about 57 minutes (12 waits at 270 s, 6 at 570 s). The `waitSecs` run arg wins |
 | `text` | `{}` | prompt fragments (below) |
 
@@ -65,8 +69,8 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 every lane of every plan. Each rule has an optional `when` (lane field name to regular expression,
 the same matching as gates and lane texts below: every listed field must match, a list field such as
 `labels` matches when any item does, no `when` matches every lane) and any of `implModel`,
-`implEffort`, `reviewModel`, `reviewEffort` (efforts: `low`, `medium`, `high`, `xhigh`, `max`) and
-`escalate` (below).
+`implEffort`, `reviewModel`, `reviewEffort` (efforts: `low`, `medium`, `high`, `xhigh`, `max`),
+`escalate` and `advisor` (both below).
 
 ```json
 "laneModels": [
@@ -94,6 +98,43 @@ run (restarts and checkpoint continuations too). The first run, a lane retried f
 efforts and the review agent do not change, and the commit trailer is `commitTrailer` (the session
 model has no alias in `commitTrailers`). `lw graph` shows the first-run models.
 
+### Advisor
+
+`"advisor": "<text>"` on a rule (empty by default) lets the implementation agent of the lanes the rule
+matches consult a stronger model through Claude Code's advisor feature. The text is the project's own
+instruction for what to consult about; lanewright adds the timing: the lane's FIRST implementation
+agent consults ONCE, after it read the brief and the code it will change and before it writes code,
+and a second time only when stuck (an error that keeps coming back, results that do not fit), never
+before the first push or before declaring done. Put it on the rule that moves a lane to a weaker
+model (`lw profile` requires `implModel` in the same rule): on a lane that runs on the session model
+a same-rank advisor is allowed and is pure cost. A lane whose rule `escalate` moved to the session
+model gets no consult text either.
+
+```json
+"laneModels": [
+  {"when": {"labels": "^tests$"}, "implModel": "sonnet", "advisor": "Consult on the test design, not on the code."}
+]
+```
+
+The advisor model is a session setting, not lanewright's: it comes from `/advisor <model>`,
+`claude --advisor <model>` or `advisorModel` in the user's settings. Subagents inherit it, and no agent
+file or Workflow `agent()` call can switch it per role or cap its calls, so lanewright cannot choose
+the model, cannot stop a role from seeing the `advisor` tool and only tells agents what to do. The
+engine and the CLI name no model.
+
+Cost caveat (estimates from the owner's analysis in #73, not measured; the live check is #74): the
+advisor's read of the transcript is not cached, so each call processes the whole conversation anew,
+about as much as ten ordinary turns of the strong model, and it grows with the agent's context. One
+early call per lane is the budget the rule is written for; about three calls per agent is break-even
+or a loss, and a single extra review round costs more than a lane's saving on the cheaper model.
+That is why the text steers to one early consult, and why a continuation agent (the one after a
+checkpoint or a restart; its prompt starts with `RESUME:`) is told not to consult at all.
+
+So that no other agent spends calls, once any rule declares an `advisor` every other prompt says
+"do not call the advisor tool": the continuation implementation agents, the lanes no rule with an
+`advisor` matches, and the review, brief, coordination, merge and helper agents. A profile with no
+`advisor` changes no prompt.
+
 ## Gates
 
 The merge agent runs a lane's gates with `lw gate` before it merges; the first failing gate goes
@@ -110,7 +151,7 @@ back to the lane. A gate is a name (`"ci"`) or an object:
 
 | Kind | Passes when | On failure |
 | --- | --- | --- |
-| `ci` | every check run on the head finished green and `requiredChecks` are present | flake rerun, else a `ci/c<N>.md` file to the implementation agent |
+| `ci` | every check run on the head finished green and `requiredChecks` are present. A head with no check run and no commit status stays `pending` for `ciGraceSecs` (a check that is merely slow to appear is waited for); after that it passes when `requiredChecks` is empty (a repo with no CI) and otherwise fails with `notes` "no CI started" and `missing` the required names. A head that has any run is never cut short by the grace period: a required check still absent beside other runs stays `pending` | flake rerun, else a `ci/c<N>.md` file to the implementation agent; "no CI started" has no failing job, so the merge agent answers `retry` with notes (`ci outage`) |
 | `threads` | the PR has no unresolved review thread (GraphQL, or the REST route where GraphQL is refused: any gh error whose whole message names GraphQL) | `threads_open`: the reviewer triages them as its next round |
 | `local` | `run` exits 0 in a detached `gate-<lane>` worktree at the head, after `setup` (default `worktreeSetup`), within `timeoutMin` minutes (default 30; fractions allowed, 0 for no deadline; past it the check's process group gets SIGTERM and the gate fails with exit 124, no GNU `timeout` needed); runs in the background, once per head, and a lane's local gates run one at a time since they share the worktree (a newer head stops everything still running for an older one; `--rerun` forgets a finished result) | the log tail as a `ci/` file to the implementation agent |
 | `owner-approval` | the owner approved this PR head (`lw owner-approve`), or the head is a clean branch update of it (`lw head-check`) | `awaiting_owner` |
@@ -137,8 +178,10 @@ That records the approval and queues a merge request from `<slug>/owner`; the me
 passes only for the approved head, or for a clean branch update of it (`lw head-check`: merges of
 the base whose tree is exactly the automatic merge; a hand-resolved conflict or extra edits need a
 new approval). If that merge does not happen (a conflict, a failed check), the merge agent records
-`awaiting_owner` with what is left in the lane's notes. Dependents of an `awaiting_owner` lane are
-skipped; relaunch with a new epoch once it has merged.
+`awaiting_owner` with what is left in the lane's notes. Dependents of an `awaiting_owner` lane
+are skipped in a waves or tracks run (a lane whose dep is not merged is recorded `skipped`; a
+relaunch with a new epoch runs it once the dep has merged) and stay pending in a dependency-graph
+run (`lw claim` lists them under `waiting_owner`); relaunch with a new epoch once it has merged.
 
 The protection is in the prompts and the merger: no lane agent is told the approval command, a
 lane's own requests never merge it, and only the session the owner talks to runs `owner-approve`,
@@ -185,7 +228,8 @@ a run whose lanes ask for no helper runs no helper agent and no helper poll. Eac
   that researches across many files or the web needs more than that: give it a project
   `agentType` with its own tools, model and turn cap. `agentType` wins over `role`.
 - `model`, `effort`: override; a helper without `agentType` defaults to `models.<role>` (`scout`
-  when it names no role), else to its agent type's model.
+  when it names no role), else to its agent type's model. The effort defaults to `efforts.<role>`
+  (`low`), for a helper with an `agentType` too.
 - `perLane`: requests allowed per lane (for expensive helpers).
 
 Lanes run their own checks; do not define a helper for them. A test run through a `runner` helper
@@ -232,10 +276,12 @@ deferred-tool list, and none can spawn agents:
 | `lw-deliver` | Write, Bash | small | 5 |
 | `lw-scout`, `lw-runner` | Bash, Read | small | 25, 20 |
 
-`models` in the profile (or `args.models`) overrides the model per role. Each workflow first runs a
-one-word probe agent per role it uses: when a type is missing it runs `lw stop` (so the other
-workflows wind down) and fails with the install hint before any lane starts, unless the profile
-sets that role's `agentTypes` to `[]`. After installing, start a new session, `lw resume` and
+`models` in the profile (or `args.models`) overrides the model per role. Every agent but `impl` and `review` also runs at an effort of its own (`low`; `efforts` in the profile overrides it per role), because an agent that sets none inherits the session's effort, which a mechanical agent does not need. The first workflow of a launch
+runs a one-word probe agent per role the run uses (every workflow's roles, not only its own; the
+run arg `probe: false` turns the probes off, and the run skill passes it to every other workflow of
+the launch, since agent types are session-wide): when a type is missing it runs `lw stop` (so the
+other workflows wind down) and fails with the install hint before any lane starts, unless the
+profile sets that role's `agentTypes` to `[]`. After installing, start a new session, `lw resume` and
 relaunch. `lw agents` lists the types and their settings; `lw agents --install` copies them into a
 project and never overwrites a copy edited there unless given `--force`. The polling run args
 (`waitCalls`, `takeCalls`; by default 3420 / `waitSecs`, 12 at 270 s) are capped at 30 to stay under `lw-coord`'s turn cap.

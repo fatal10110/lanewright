@@ -229,8 +229,18 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: 'drain', help: 'discard unread messages of a lane box', args: [lane, { name: '--box', required: true },
     { name: '--kinds', help: 'comma-separated kinds to discard; default all' },
     { name: '--history', type: 'flag', help: 'also retire messages of these kinds already read' }] },
-  { name: 'state', help: "read or update a lane's state", args: [lane, { name: '--set', extend: true, help: 'key=value [key=value ...]' }] },
+  { name: 'state', help: "read or update a lane's state (--set prints touched as a count, plus outside_touches)", args: [lane, { name: '--set', extend: true, help: 'key=value [key=value ...]' }] },
   { name: 'status', help: "every lane's state of a run" },
+  { name: 'metrics', run: false, help: "report what a run's agents cost, per role, lane and model, from the agent transcripts (read-only)", args: [
+    { name: '--run', dest: 'report_run', required: true },
+    { name: '--transcripts', required: true, help: 'a directory holding the agents\' transcripts (agent-*.jsonl and agent-*.meta.json), searched recursively' },
+    { name: '--compare', help: 'a second run to report beside the first, with the differences' },
+    { name: '--compare-transcripts', help: "the second run's transcripts, when not in --transcripts" },
+    { name: '--gap', type: 'float', default: 300, help: 'seconds between two responses above which the later one follows a wait' },
+    { name: '--w-input', type: 'float', default: 1, help: 'weight of an input token' },
+    { name: '--w-cache-read', type: 'float', default: 0.1, help: 'weight of a cache read token' },
+    { name: '--w-cache-write', type: 'float', default: 1.25, help: 'weight of a cache write token' },
+    { name: '--w-output', type: 'float', default: 5, help: 'weight of an output token' }] },
   { name: 'watch', help: 'wait for the next change of a run (a lane ended, its first PR, a wait on a holder, the run end)', args: [wait()] },
   { name: 'ask', help: 'ask a helper agent through the helper broker', args: [
     { name: '--from', dest: 'sender', required: true, help: '<lane>/<role>' }, { name: '--type', required: true },
@@ -254,6 +264,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: 'stop', help: 'ask a run to stop', args: [
     { name: '--drain', type: 'flag', help: 'let lanes under way finish; a lane without a worktree refuses to start' }] },
   { name: 'resume', help: 'clear a stop request' },
+  { name: 'retire', help: 'record that a broker ended on its own (e.g. at its Workflow\'s agent limit); lw status shows it until the broker is relaunched', args: [
+    { name: '--broker', choices: BROKERS, required: true }, { name: '--reason', required: true }] },
   { name: 'worktree', help: "create, reuse or remove a lane's worktree", args: [lane,
     { name: '--branch', help: "the lane's branch (default: the one in its state, else the profile's branch template)" },
     { name: '--review', type: 'flag', help: 'the detached review worktree, moved to origin/<branch>' }, { name: '--remove', type: 'flag', help: 'remove the worktree; without --review also the lane\'s review and gate worktrees and the local branch' }] },
@@ -281,7 +293,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--run', help: "with --broker: refresh that broker's alive marker while pausing" }, { name: '--broker', choices: BROKERS }] },
   { name: 'validate', run: false, help: 'check a plan', args: [{ name: 'plan' }] },
   { name: 'graph', run: false, help: "a plan's levels, conflicts and mermaid diagram", args: [{ name: 'plan' }] },
-  { name: 'claim', help: 'a worker claims the next ready lane', args: [{ name: '--worker', required: true }, epoch,
+  { name: 'claim', help: 'a worker claims the next ready lane (prev lists touched as a count, plus outside_touches)', args: [{ name: '--worker', required: true }, epoch,
     { name: '--done', help: 'lanes this worker finished since its last claim: slug=status,...' },
     { name: '--retry', help: 'comma-separated slugs to run again although their state says they ended' },
     { name: '--record-only', type: 'flag', help: 'only record --done; claim nothing' },

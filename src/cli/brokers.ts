@@ -4,7 +4,7 @@
 // is alive while it touches broker-<broker>.alive (take, pause, ci-wait); the ack ledger
 // requests/delivered-<broker>.json lists what the last take handed out, so ids a workflow never
 // received are served again.
-import { mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { basename, join } from 'node:path'
 import { TERMINAL_STATUSES } from '../shared/status.ts'
@@ -213,6 +213,15 @@ function helperOrphaned(ctx: Ctx, run: unknown, types: readonly string[]): boole
   })
 }
 
+/** <run>/broker-<broker>.retired: why a broker ended on its own; a relaunched broker's take --requeue clears it. */
+export const retiredPath = (ctx: Ctx, run: unknown, broker: string): string => join(runDir(ctx, run), `broker-${broker}.retired`)
+
+export async function cmdRetire(a: Args, ctx: Ctx): Promise<void> {
+  const broker = a.broker as string
+  writeAtomic(retiredPath(ctx, a.run, broker), pyJson({ reason: a.reason as string, at: nowRounded() }))
+  out(ctx, { retired: broker, reason: a.reason })
+}
+
 export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
   const tracks = String(a.tracks ?? '').split(',').filter((t) => t)
   const types = brokerTypes(ctx, a.broker)
@@ -223,6 +232,7 @@ export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
     // A new broker instance re-serves every unanswered request, so earlier deliveries are moot.
     requeued = requeueOrphans(ctx, a.run, types)
     writeAtomic(ledger, '[]')
+    rmSync(retiredPath(ctx, a.run, a.broker as string), { force: true })
   } else if (a.ack !== null && a.ack !== undefined) {
     requeued = requeueUnacked(ctx, a.run, a.broker, new Set(idList(a.ack)))
   }

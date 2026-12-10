@@ -132,6 +132,96 @@ test('ci gate', (t) => {
   assert.deepEqual([r.state, r.gate, r.result.failed[0].run_id], ['fail', 'ci', '11'])
 })
 
+/** A ci gate case whose head has no check run and no status yet; `seen(n)` backdates when the gate first saw it. */
+function noCi(t: TestContext, profile: Record<string, unknown>) {
+  const c = new GateCase(t)
+  c.project(profile)
+  const head = 'b'.repeat(40)
+  const runs = `repos/acme/widgets/commits/${head}/check-runs?per_page=100&page=1`
+  c.fakeGh(`repos/acme/widgets/commits/${head}/status?per_page=100`, { statuses: [] })
+  c.fakeGh(runs, { check_runs: [] })
+  return {
+    c, runs,
+    ci: () => c.gate('--pr', '5', '--head', head, '--gates', 'ci', '--wait', '0'),
+    seen: (secsAgo: number) => writeJson(join(c.gatesDir, `ci-${head.slice(0, 12)}.seen`), { head, first_seen: Date.now() / 1000 - secsAgo }),
+  }
+}
+
+test('ci gate: no check ever starts, no requiredChecks: pending in the grace period, then pass', (t) => {
+  const { c, ci, seen } = noCi(t, {}) // the default grace is 300 s
+  let r = ci()
+  assert.deepEqual([r.state, r.gates[0].missing], ['pending', ['(no check runs yet)']])
+  assert.ok(r.gates[0].grace_left_secs > 0 && r.gates[0].grace_left_secs <= 300, JSON.stringify(r))
+  assert.ok(existsSync(join(c.gatesDir, `ci-${'b'.repeat(12)}.seen`)), 'the first sighting is kept for the next call')
+  assert.equal(ci().state, 'pending')
+  seen(299)
+  assert.equal(ci().state, 'pending')
+  seen(301)
+  r = ci()
+  assert.deepEqual([r.state, r.gates[0].passed], ['pass', 0])
+  assert.match(r.gates[0].notes, /no CI started/)
+})
+
+test('ci gate: no check ever starts, requiredChecks set: pending in the grace period, then a clear fail', (t) => {
+  const { ci, seen } = noCi(t, { requiredChecks: ['test'], ciGraceSecs: 60 })
+  assert.equal(ci().state, 'pending')
+  seen(59)
+  assert.equal(ci().state, 'pending')
+  seen(61)
+  const r = ci()
+  assert.deepEqual([r.state, r.gate, r.result.missing], ['fail', 'ci', ['test']])
+  assert.match(r.result.notes, /^no CI started: .*60s.*required: test/)
+  assert.equal(ci().state, 'fail', 'asking again keeps failing while nothing started')
+})
+
+test('ci gate: a check that appears late is still waited for, also after the grace period', (t) => {
+  const { c, runs, ci, seen } = noCi(t, { requiredChecks: ['test'], ciGraceSecs: 60 })
+  assert.equal(ci().state, 'pending')
+  c.fakeGh(runs, { check_runs: [{ id: 1, name: 'test (linux)', status: 'queued' }] })
+  seen(30)
+  assert.equal(ci().state, 'pending')
+  seen(10_000) // a started check is never cut short by the grace period
+  assert.equal(ci().state, 'pending')
+  c.fakeGh(runs, { check_runs: [{ id: 1, name: 'test (linux)', status: 'completed', conclusion: 'success' }] })
+  assert.equal(ci().state, 'pass')
+  // a different required check missing while other runs exist stays pending (the grace period is only for "nothing started")
+  c.fakeGh(runs, { check_runs: [{ id: 2, name: 'lint', status: 'completed', conclusion: 'success' }] })
+  assert.equal(ci().state, 'pending')
+})
+
+test('ci gate: a late run after the failure ends the failure', (t) => {
+  const { c, runs, ci, seen } = noCi(t, { requiredChecks: ['test'], ciGraceSecs: 60 })
+  ci()
+  seen(61)
+  assert.equal(ci().state, 'fail')
+  c.fakeGh(runs, { check_runs: [{ id: 1, name: 'test', status: 'completed', conclusion: 'success' }] })
+  assert.equal(ci().state, 'pass')
+})
+
+test('ci gate: ciGraceSecs 0 decides at once; the grace period is kept per head', (t) => {
+  const { c, ci } = noCi(t, { ciGraceSecs: 0 })
+  assert.equal(ci().state, 'pass')
+  const other = 'c'.repeat(40)
+  c.fakeGh(`repos/acme/widgets/commits/${other}/check-runs?per_page=100&page=1`, { check_runs: [] })
+  c.fakeGh(`repos/acme/widgets/commits/${other}/status?per_page=100`, { statuses: [] })
+  assert.equal(c.gate('--pr', '5', '--head', other, '--gates', 'ci', '--wait', '0').state, 'pass')
+  assert.deepEqual(readdirSync(c.gatesDir).sort(), [`ci-${'b'.repeat(12)}.seen`, `ci-${'c'.repeat(12)}.seen`])
+})
+
+test('profile ciGraceSecs is a number of seconds, 0 or more', (t) => {
+  const c = new GateCase(t)
+  c.project({})
+  const msg = 'ciGraceSecs must be a number of seconds, 0 or more (0: no grace period)'
+  for (const v of [-1, '300', true]) {
+    writeJson(join(c.proj, '.lanewright', 'profile.json'), { repo: 'acme/widgets', ciGraceSecs: v })
+    assert.deepEqual(c.cli(['profile'], { cwd: c.proj, check: false }).errors, [msg], String(v))
+  }
+  for (const v of [0, 0.5, 300]) {
+    writeJson(join(c.proj, '.lanewright', 'profile.json'), { repo: 'acme/widgets', ciGraceSecs: v })
+    assert.ok(!('errors' in c.cli(['profile'], { cwd: c.proj, check: false })), String(v))
+  }
+})
+
 test('threads gate falls back to rest when graphql is refused', (t) => {
   const c = new GateCase(t)
   c.project({ gates: ['ci', 'threads'] })

@@ -6,9 +6,9 @@
 // A take that reports stop without events may come from a poller that never ran take; one short
 // take confirms it before the broker ends. Returns null when the stop is real.
 // A deliver agent, tried twice; a request whose answer still could not be written is taken again.
-import { LINES_SCHEMA, MERGE_SCHEMA, TAKE_SCHEMA, WRITTEN_SCHEMA, agentAs } from './agents.ts'
+import { LINES_SCHEMA, MERGE_SCHEMA, TAKE_SCHEMA, WRITTEN_SCHEMA, agentAs, atAgentLimit, callAgent } from './agents.ts'
 import { needsOwner, type RunContext } from './context.ts'
-import { deliverPrompt, helperPrompt, mergePrompt, takePrompt } from './prompts/broker.ts'
+import { deliverPrompt, helperPrompt, mergePrompt, retirePrompt, takePrompt } from './prompts/broker.ts'
 import { stopPrompt } from './prompts/coord.ts'
 
 export async function deliverAnswer(ctx: RunContext, id: any, text: any, phaseName: any) {
@@ -16,7 +16,7 @@ export async function deliverAnswer(ctx: RunContext, id: any, text: any, phaseNa
   for (let i = 0; i < 2; i++) {
     // Written only when the agent says its mv succeeded: an agent that died, hit its turn cap or
     // failed the move did not write the answer.
-    const r = await agentAs(ctx, 'deliver', deliverPrompt(ctx, id, text), { label: `deliver:${id}`, phase: phaseName, model: M.deliver, effort: 'low', schema: WRITTEN_SCHEMA })
+    const r = await agentAs(ctx, 'deliver', deliverPrompt(ctx, id, text), { label: `deliver:${id}`, phase: phaseName, model: M.deliver, schema: WRITTEN_SCHEMA })
       .catch(e => { log(`answer for ${id} failed: ${String(e).slice(0, 200)}`); return null })
     if (r && r.written) return
   }
@@ -25,11 +25,21 @@ export async function deliverAnswer(ctx: RunContext, id: any, text: any, phaseNa
 
 export async function confirmStop(ctx: RunContext, broker: any, phaseName: any, acked: any) {
   const { M, rt: { log } } = ctx
-  const c = await agentAs(ctx, 'coord', takePrompt(ctx, broker, false, true, acked, [...ctx.RETAKE]), { label: 'take:confirm-stop', phase: phaseName, model: M.coord, effort: 'low', schema: TAKE_SCHEMA })
+  const c = await agentAs(ctx, 'coord', takePrompt(ctx, broker, false, true, acked, [...ctx.RETAKE]), { label: 'take:confirm-stop', phase: phaseName, model: M.coord, schema: TAKE_SCHEMA })
     .catch(e => { log(`${broker} broker: the stop check failed: ${String(e).slice(0, 200)}`); return null })
   if (c && c.stop) return null
   log(`${broker} broker: a poller reported stop but the check did not confirm it; serving on`)
   return c || { events: [], timeout: true }
+}
+
+// A broker that ended on its own at the agent limit leaves the marker lw status lists, so the run's
+// owner relaunches it (the same epoch: its first take re-serves what the ended one held).
+async function retire(ctx: RunContext, broker: string, phaseName: string) {
+  const { M, rt: { log } } = ctx
+  const reason = `the ${broker} broker reached the agent limit (${ctx.AGENTS.n} of ${ctx.AGENT_LIMIT}): relaunch it with the same epoch`
+  log(`${broker} broker: ${reason}`)
+  await agentAs(ctx, 'coord', retirePrompt(ctx, broker, reason), { label: 'retire', phase: phaseName, model: M.coord, schema: LINES_SCHEMA })
+    .catch(e => log(`${broker} broker: the limit marker failed: ${String(e).slice(0, 200)}`))
 }
 
 // `helpers` (the merger): while it returns true the takes also report a waiting helper request,
@@ -39,10 +49,12 @@ export async function serve(ctx: RunContext, broker: any, phaseName: any, onEven
   let requeued = false
   let acked: any = [] // ids of the last take that returned events; a take without events changes nothing
   let takeFails = 0
-  // 900 takes that ran; failed takes (an outage) do not use them up.
-  for (let polls = 0; polls < 900;) {
+  // Takes go on while the run's agent count (every agent of this Workflow, failed ones too) is below
+  // 90% of the limit; then the broker ends and returns true, never silently.
+  for (;;) {
+    if (atAgentLimit(ctx)) { log(`${broker} broker: ${ctx.AGENTS.n} of ${ctx.AGENT_LIMIT} agents used; taking no new request`); return true }
     const retaking = [...RETAKE]
-    let t: any = await agentAs(ctx, 'coord', takePrompt(ctx, broker, !requeued, false, acked, retaking, !!helpers && helpers.want()), { label: 'take', phase: phaseName, model: M.coord, effort: 'low', schema: TAKE_SCHEMA })
+    let t: any = await agentAs(ctx, 'coord', takePrompt(ctx, broker, !requeued, false, acked, retaking, !!helpers && helpers.want()), { label: 'take', phase: phaseName, model: M.coord, schema: TAKE_SCHEMA })
       .catch(e => { log(`${broker} broker: take failed: ${String(e).slice(0, 200)}`); return null })
     if (!t) {
       // An outage: the queue keeps every request while no take runs, so try again. After many
@@ -51,19 +63,18 @@ export async function serve(ctx: RunContext, broker: any, phaseName: any, onEven
       // failing it serves on, so lanes never wait on a broker that left without a STOP marker.
       if (++takeFails % 30 === 0) {
         log(`${broker} broker: the take step failed ${takeFails} times in a row; stopping the run (lw resume, then relaunch)`)
-        const s = await agentAs(ctx, 'coord', stopPrompt(ctx, true), { label: 'stop', phase: phaseName, effort: 'low', schema: LINES_SCHEMA }).catch(() => null)
-        if (s && s.stop) return
+        const s = await agentAs(ctx, 'coord', stopPrompt(ctx, true), { label: 'stop', phase: phaseName, schema: LINES_SCHEMA }).catch(() => null)
+        if (s && s.stop) return false
         // Every agent has been failing for a very long time: nothing in this run can work any more.
-        if (takeFails >= 3000) { log(`${broker} broker: no agent could run for ${takeFails} tries; giving up`); return }
+        if (takeFails >= 3000) { log(`${broker} broker: no agent could run for ${takeFails} tries; giving up`); return false }
       }
       continue
     }
     takeFails = 0
-    polls++
     for (const id of retaking) RETAKE.delete(id)
     requeued = true // only a take that actually ran has re-served the orphans
     // Events are served even when stop is set (a real take never prints both); the next take re-reports a real stop.
-    if (t.stop && !(t.events || []).length && !(t = await confirmStop(ctx, broker, phaseName, acked))) break
+    if (t.stop && !(t.events || []).length && !(t = await confirmStop(ctx, broker, phaseName, acked))) return false
     if ((t.events || []).length) acked = t.events.map((ev: any) => String(ev.id))
     if (t.helpers && helpers && helpers.want()) helpers.start()
     await onEvents(t.events || [])
@@ -80,7 +91,7 @@ export async function mergerMain(ctx: RunContext) {
   const helped: any = []
   let helperRun: Promise<void> | null = null
   const helpers = {
-    want: () => HELPER_NAMES.length > 0 && !helperRun,
+    want: () => HELPER_NAMES.length > 0 && !helperRun && !atAgentLimit(ctx),
     start: () => {
       log('merger: a lane asked for a helper; starting the helper broker')
       helperRun = helperMain({ ...ctx, RETAKE: new Set<string>() }, false)
@@ -89,7 +100,7 @@ export async function mergerMain(ctx: RunContext) {
     },
   }
   log(`merger: serving merge requests for tracks ${TRACKS.join(',')}`)
-  await serve(ctx, 'merge', 'Merge', async (events: any) => {
+  const limit = await serve(ctx, 'merge', 'Merge', async (events: any) => {
     for (const ev of events) {
       const slug = String(ev.from).split('/')[0]
       const L = LANE_BY[slug] || { slug, issues: [] }
@@ -106,7 +117,8 @@ export async function mergerMain(ctx: RunContext) {
   }, helpers)
   // The helper broker ends on the same stop or finished tracks as the merge loop.
   while (helperRun) await helperRun
-  return { handled, served: helped }
+  if (limit) await retire(ctx, 'merge', 'Merge')
+  return { handled, served: helped, ...(limit ? { limit: true } : {}) }
 }
 
 // Helper role: serve helper requests from every track. A helper is defined in the profile:
@@ -115,9 +127,8 @@ export async function mergerMain(ctx: RunContext) {
 // slim lw-<role> type; neither runs lw-scout. The helper types are read-only, so a deliver agent
 // writes each answer back. `own`: false when the merger runs it beside its merge loop.
 export async function helperMain(ctx: RunContext, own = true) {
-  const { HELPERS_DEF, HELPER_NAMES, M, TRACKS, rt: { agent, log, phase } } = ctx
+  const { HELPERS_DEF, HELPER_NAMES, M, TRACKS, rt: { log, phase } } = ctx
   if (own) phase('Helpers')
-  const pending: any = []
   const perLane: any = {}
   const counted = new Set()
   const denied = new Set()
@@ -129,11 +140,13 @@ export async function helperMain(ctx: RunContext, own = true) {
     const opts: any = { label: `${ev.type}:${ev.from}`, phase: 'Helpers' }
     const model = h.model || (h.agentType ? null : M[h.role || 'scout'])
     if (model) opts.model = model
-    if (h.effort) opts.effort = h.effort
+    // The helper's own effort, else efforts.<role>; a project agentType (callAgent below) gets it too.
+    const effort = h.effort || ctx.EF[h.role || 'scout']
+    if (effort) opts.effort = effort
     if (h.agentType) {
       // A project helper type that is missing never falls back to the default subagent (every tool):
       // the lane gets an error answer and does the lookup itself.
-      return agent(helperPrompt(ctx, ev), Object.assign({}, opts, { agentType: h.agentType })).catch(e => {
+      return callAgent(ctx, helperPrompt(ctx, ev), Object.assign({}, opts, { agentType: h.agentType })).catch(e => {
         if (!/agent type .* not found/i.test(String(e))) throw e
         log(`helper agent type ${h.agentType} is not in this session's registry; ${ev.type} requests get an error answer`)
         return `ERROR: the ${ev.type} helper's agent type ${h.agentType} is not installed in this session. Do this lookup inline.`
@@ -143,13 +156,17 @@ export async function helperMain(ctx: RunContext, own = true) {
     return agentAs(ctx, h.role || 'scout', helperPrompt(ctx, ev), opts)
   }
   log(`helper broker: serving ${HELPER_NAMES.join(', ') || 'no'} helpers for tracks ${TRACKS.join(',')}`)
-  await serve(ctx, 'helper', 'Helpers', async (events: any) => {
+  const limit = await serve(ctx, 'helper', 'Helpers', async (events: any) => {
+    // The whole batch (the helper agents and the deliver agents) is served before the next take: a take
+    // polls for up to an hour, and at a low agent cap a deliver agent queued behind it would leave
+    // the lane waiting on an answer that is already written.
+    const batch: any = []
     for (const ev of events) {
       const lane = String(ev.from).split('/')[0]
       const limit = (HELPERS_DEF[ev.type] || {}).perLane
       if (denied.has(String(ev.id))) {
         // Denied before, and the denial could not be written: deny it again, never serve it.
-        pending.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`))
+        batch.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`))
         continue
       }
       if (limit && !counted.has(String(ev.id))) {
@@ -158,16 +175,17 @@ export async function helperMain(ctx: RunContext, own = true) {
         perLane[k] = (perLane[k] || 0) + 1
         if (perLane[k] > limit) {
           denied.add(String(ev.id))
-          pending.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`))
+          batch.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`))
           continue
         }
       }
       served.push(`${ev.type} ${ev.from}`)
-      pending.push(helperRun(ev).catch(e => { log(`helper ${ev.type} for ${ev.from} failed: ${String(e).slice(0, 200)}`); return null }).then(ans =>
+      batch.push(helperRun(ev).catch(e => { log(`helper ${ev.type} for ${ev.from} failed: ${String(e).slice(0, 200)}`); return null }).then(ans =>
         deliver(ev.id, ans ? String(ans) : `ERROR: the ${ev.type} helper failed. Research inline.`)))
     }
+    await Promise.all(batch)
   })
-  await Promise.all(pending)
+  if (limit && own) await retire(ctx, 'helper', 'Helpers')
   log(`helper broker: served ${served.length} requests`)
-  return { served }
+  return { served, ...(limit ? { limit: true } : {}) }
 }

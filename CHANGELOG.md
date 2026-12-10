@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- A `laneModels` rule can carry `advisor`, the project's text for when a lane's first implementation agent
+  consults the session's advisor: once, after the brief and before coding, a second time only when stuck.
+  Continuation agents and every other agent are told not to call the advisor tool once any rule declares
+  one; with no `advisor` no prompt changes. The advisor model is the session's (`/advisor`, `advisorModel`);
+  `docs/profile.md` has the cost caveat (#73).
+- A lane whose implementation agent exited too often after the first push no longer leaves its review
+  agent polling until `maxIdleMin`: a coordinator agent sends the review agent a `blocked` message,
+  the review agent returns it, and the lane ends `failed` with the note "implementation agent exited too
+  often". A PR that is clean still merges first (#79).
+- Optional run metrics: with `"metrics": true` in the profile the CLI appends one JSON line per `lw` call that has
+  a `--run`, and one per change of a lane's status, stage, round or pr, to `<state>/<run>/metrics.jsonl`:
+  names and ids only. Off by default: no file, same output (#90).
+- `lw metrics --run <run> --transcripts <dir> [--compare <run2>]`: a read-only per-role, per-lane and per-model
+  token report from the agent transcripts (each response counted once, advisor calls added under their own
+  model, turns after a wait and cache misses, thinking tokens), joined with the event log when the run has one.
+  A cost is shown only with the new profile field `pricing` (#91).
+
 ## 0.5.1
 
 - A worker starts a lane only when the claim answer carries the grant `lw claim` printed for that

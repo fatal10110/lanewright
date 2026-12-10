@@ -55,100 +55,6 @@ var __lw = (() => {
     rolesUsed: () => rolesUsed
   });
 
-  // src/engine/agents.ts
-  var MISSING = "lanewright: missing agent type. ";
-  var MISSING_TYPES = (ctx, role) => `no agent type for the ${role} role is installed in this session (tried ${ctx.TRIED[role].join(", ")}). ${ctx.TRIED[role].some((t) => /lw-/.test(t)) ? "Install the lanewright plugin, or copy its agents into the project with lw agents --install" : "Install that project agent"}, start a new session, run lw resume and relaunch. To run ${role} agents on the default subagent with every tool anyway, set agentTypes.${role} to [] in the profile.`;
-  var clean = (opts) => Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== null && v !== void 0));
-  async function agentAs(ctx, role, prompt, opts) {
-    const { AT, rt } = ctx;
-    while ((AT[role] || []).length) {
-      const type = AT[role][0];
-      try {
-        return await rt.agent(prompt, clean(Object.assign({}, opts, { agentType: type })));
-      } catch (e) {
-        if (!/agent type .* not found/i.test(String(e))) throw e;
-        rt.log(`agent type ${type} is not in this session's registry; ${role} agents try the next candidate`);
-        AT[role] = AT[role].filter((t) => t !== type);
-      }
-    }
-    if (!ctx.DEFAULT_OK.has(role)) throw new Error(MISSING + MISSING_TYPES(ctx, role));
-    return rt.agent(prompt, clean(opts));
-  }
-  var IMPL_SCHEMA = {
-    type: "object",
-    properties: {
-      status: { type: "string", enum: ["merged", "no_change", "blocked", "unresolved", "stalled", "merge_blocked", "failed", "stopped", "idle_exit", "checkpoint", "awaiting_owner", "ready", "refused"] },
-      pr_number: { type: "integer" },
-      closes: { type: "array", items: { type: "integer" } },
-      summary: { type: "string" },
-      followups_filed: { type: "array", items: { type: "string" } }
-    },
-    required: ["status", "summary"]
-  };
-  var REVIEWER_SCHEMA = {
-    type: "object",
-    properties: {
-      status: { type: "string", enum: ["merged", "unresolved", "stalled", "merge_blocked", "failed", "stopped", "idle_exit", "no_change", "blocked", "awaiting_owner", "ready"] },
-      pr_number: { type: "integer" },
-      rounds: { type: "integer" },
-      merge_sha: { type: "string" },
-      summary: { type: "string", description: "one line per round: verdict and item count; merge attempts and outcomes" }
-    },
-    required: ["status", "summary"]
-  };
-  var WAIT_SCHEMA = {
-    type: "object",
-    properties: {
-      messages: { type: "array", items: { type: "object", properties: { seq: { type: "integer" }, kind: { type: "string" }, data: { type: "string", description: "the message data object, as a JSON string" } }, required: ["seq", "kind", "data"] } },
-      timeout: { type: "boolean" },
-      stop: { type: "boolean" }
-    },
-    required: ["messages", "timeout"]
-  };
-  var MERGE_SCHEMA = {
-    type: "object",
-    properties: {
-      status: { type: "string", enum: ["merged", "ready", "conflict", "ci_failed", "threads_open", "awaiting_owner", "head_moved", "merge_blocked", "retry"] },
-      answered: { type: "boolean", description: "true once the answer file was written" },
-      merge_sha: { type: "string" },
-      notes: { type: "string" }
-    },
-    required: ["status", "answered", "notes"]
-  };
-  var LINES_SCHEMA = {
-    type: "object",
-    properties: { passed: { type: "boolean" }, stop: { type: "boolean" }, lines: { type: "array", items: { type: "string" } } },
-    required: ["lines"]
-  };
-  var CLAIM_SCHEMA = {
-    type: "object",
-    properties: {
-      lane: { type: "string" },
-      grant: { type: "string" },
-      prev_line: { type: "string" },
-      retried: { type: "boolean" },
-      done: { type: "boolean" },
-      wait: { type: "boolean" },
-      stop: { type: "boolean" },
-      drain: { type: "boolean" },
-      recorded: { type: "boolean" },
-      skipped: { type: "array", items: { type: "string" } },
-      waiting_owner: { type: "array", items: { type: "string" } },
-      waiting_on: { type: "array", items: { type: "string" } }
-    }
-  };
-  var WRITTEN_SCHEMA = { type: "object", properties: { written: { type: "boolean" } }, required: ["written"] };
-  var TAKE_SCHEMA = {
-    type: "object",
-    properties: {
-      events: { type: "array", items: { type: "object", properties: { id: { type: "string" }, type: { type: "string" }, from: { type: "string" } }, required: ["id", "type", "from"] } },
-      timeout: { type: "boolean" },
-      stop: { type: "boolean" },
-      helpers: { type: "boolean" }
-    },
-    required: ["events", "stop"]
-  };
-
   // src/shared/names.ts
   var MAX_WAIT = 570;
   function fullRe(source, flags = "") {
@@ -202,6 +108,8 @@ ${lane}`;
   }
 
   // src/shared/models.ts
+  var ROLE_EFFORTS = { coord: "low", deliver: "low", merge: "low", brief: "low", scout: "low", runner: "low" };
+  var EFFORT_ROLES = Object.keys(ROLE_EFFORTS);
   var ESCALATE_FROM = ["failed", "stalled"];
   function whenMatches(when, lane) {
     return Object.entries(when || {}).every(([k, re]) => {
@@ -209,8 +117,17 @@ ${lane}`;
       return v !== void 0 && [].concat(v).some((x) => new RegExp(String(re)).test(String(x)));
     });
   }
+  var firstRule = (lane, rules) => (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane)) || {};
+  function laneAdvisor(lane, rules, retriedFrom) {
+    const rule = firstRule(lane, rules);
+    const text = typeof rule.advisor === "string" ? rule.advisor.trim() : "";
+    if (!text) return null;
+    const escalated = rule.escalate === true && !lane.implModel && ESCALATE_FROM.includes(retriedFrom || "");
+    return escalated ? null : text;
+  }
+  var profileAdvisor = (rules) => Array.isArray(rules) && rules.some((r) => r && typeof r === "object" && typeof r.advisor === "string" && r.advisor.trim() !== "");
   function resolveLaneModels(lane, rules, models, retriedFrom) {
-    const rule = (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane)) || {};
+    const rule = firstRule(lane, rules);
     const M = models || {};
     const pick = (k, dflt) => lane[k] || rule[k] || dflt || null;
     const escalated = rule.escalate === true && !lane.implModel && ESCALATE_FROM.includes(retriedFrom || "");
@@ -285,12 +202,16 @@ ${lane}`;
       // on its agent type's own model (agents/lw-<role>.md). impl/review: a lane's implModel/reviewModel,
       // else the first profile `laneModels` rule that matches the lane, overrides them (laneModels below).
       M: Object.assign({ merge: null, coord: null, deliver: null, scout: null, runner: null, brief: null, impl: null, review: null }, P.models || {}, A.models || {}),
+      // Efforts per role: ROLE_EFFORTS, then the profile's `efforts` (lw profile checks it). An effort a
+      // role does not have (impl, review) is the lane's, else the session's.
+      EF: Object.assign({}, ROLE_EFFORTS, P.efforts || {}),
       LANES: A.lanesPerTrack || Math.max(1, Math.floor(SLOTS / 2)),
       MAX_ROUNDS: A.maxRounds || 8,
       REVIEW_CI_FIXES: A.reviewCiFixes !== false,
       // lw-coord's turn cap (40) bounds one agent's polls: a few turns go to the output and a first drain.
       WAIT_CALLS: Math.min(A.waitCalls || POLLS, 30),
       TAKE_CALLS: Math.min(A.takeCalls || POLLS, 30),
+      AGENT_LIMIT: Math.min(wholeNumber(A.agentLimit, 1) ?? 1e3, 1e3),
       MAX_IDLE_MIN: A.maxIdleMin || 240,
       // Before the first push the implementation agent is working, not idle: it gets its own budget.
       MAX_IMPL_MIN: A.maxImplMin || 720,
@@ -298,6 +219,9 @@ ${lane}`;
       // A lane brief (a cheap scout gathers the lane's issues, references, code anchors and commands)
       // before the implementation agent starts, so the expensive agent does not explore with dozens of lookups.
       BRIEF: A.brief !== false,
+      // Probe the agent types before any work (see preflight): the run skill passes false to every
+      // workflow of a launch but one, and on a relaunch in the same session.
+      PROBE: A.probe !== false,
       // An implementation agent returns "checkpoint" to hand over to a fresh agent with an empty context;
       // checkpoints are not failures and do not use the restart budget.
       // The arg wins over the profile; a value that is not a whole number in range falls back.
@@ -353,7 +277,7 @@ ${lane}`;
     const TRIED = Object.fromEntries(Object.entries(AT).map(([r, t]) => [r, t.slice()]));
     const hotLocks = {};
     for (const L of cfg.ALL_LANES) for (const h of L.hot || []) if (!hotLocks[h]) hotLocks[h] = sem(1);
-    return { AT, DEFAULT_OK, TRIED, STOPPING: false, hotLocks, RETAKE: /* @__PURE__ */ new Set() };
+    return { AT, DEFAULT_OK, TRIED, STOPPING: false, hotLocks, RETAKE: /* @__PURE__ */ new Set(), AGENTS: { n: 0 } };
   }
   function buildContext(args, rt) {
     const cfg = buildConfig(args, rt.log);
@@ -371,6 +295,7 @@ ${lane}`;
   }
   var matches = whenMatches;
   var laneModels = (c, L) => resolveLaneModels(L, c.P.laneModels, c.M, L.retriedFrom);
+  var advisorText = (c, L) => laneAdvisor(L, c.P.laneModels, L.retriedFrom);
   function laneText(c, L) {
     return (c.T.lanes || []).filter((e) => matches(e.when, L)).map((e) => fill(c, e.text, L)).join("\n");
   }
@@ -403,6 +328,8 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
   var jsonArg = (data) => `'${sq(data)}'`;
   var lw = {
     stop: (c) => line(c, "stop", {}),
+    // reason: free text, single-quoted here for the shell.
+    retire: (c, o) => line(c, "retire", { broker: o.broker, reason: `'${o.reason.replace(/'/g, "'\\''")}'` }),
     status: (c) => line(c, "status", {}),
     state: (c, o) => line(c, "state", { lane: o.lane, set: o.set }),
     // data: an object (quoted with jsonArg) or a placeholder written as given.
@@ -425,6 +352,159 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
     // The two commands that take no --run.
     prState: (c, o) => line(c, "pr-state", { pr: o.pr }, false),
     pause: (c, o) => line(c, "pause", { secs: o.secs }, false)
+  };
+
+  // src/engine/prompts/common.ts
+  var TESTRULE = (c, L) => `CHECKS (HIGHEST PRIORITY; they override every skill and doc on what to run and when):
+${fill(c, c.T.checks, L) || (c.LOCAL ? `- Run only the checks your change can affect while iterating, and the project's local gate before every commit you send for review. The run's gates check every head before it lands.
+- Report the checks you ran and their results in the lane worklog.` : `- Run only the checks your change can affect while iterating, and the project's local gate before every push. PR CI runs the full suite on every push.
+- Report in the PR body the checks you ran and their results.`)}
+`;
+  var HELPERS = (c, slug, role) => c.HELPER_NAMES.length ? `
+Cheap helper agents: you cannot spawn subagents, so a broker workflow runs them for you on cheaper models. One Bash call (timeout 600000):
+  ${lw.ask(c, { from: `${slug}/${role}`, type: "<type>", worktree: "<your worktree or ''>", question: "-" })} <<'EOF_ASK'
+  <self-contained question: what you need, the leads you already have (paths, symbols), the answer shape you want>
+  EOF_ASK
+Types:
+${c.HELPER_NAMES.map((n) => `- ${n}: ${fill(c, c.HELPERS_DEF[n].describe)}${c.HELPERS_DEF[n].perLane ? ` At most ${c.HELPERS_DEF[n].perLane} per lane: put everything in one question.` : ""}`).join("\n")}
+The call prints {"answer": ...}, or {"pending": true, "id": ...} (keep waiting with \`${lw.answerWait(c, { id: "<id>", wait: c.WAIT_SECS })}\`, or work on and check later with --wait 0), or {"error": ...} (broker down: do it inline), or {"stop": true} (the run is stopping: wrap up as your stop rule says). Add --nowait to fire a request and keep working. Answer inline when a search or a targeted read settles it in a few calls. Verify a helper's evidence paths before relying on them.
+` : "";
+  var ENV = (c, L) => `
+Environment rules (all agents):
+- Repository: ${c.ROOT} is the primary checkout of GitHub ${c.GH_REPO} (base branch ${c.BASE}). Never write in the primary checkout; edits happen only in lane worktrees under ${c.WT}/, based on ${c.BASE_REF}. Your inherited cwd may be an unrelated worktree: ignore it and use absolute paths.
+- Working directory: start every shell call with \`cd <worktree> &&\` (the worktree ROOT, never a subdirectory) and write every path root-relative, or use \`git -C <worktree>\`. Tools are always called by the absolute paths in this prompt.
+- Never guess a path. When you do not know a file's location, find it in the same call (\`rg --files <dir> -g '<Name>*'\`). "No such file" means look it up, not try a variant.
+${fill(c, c.T.env, L)}
+- GitHub: the gh CLI with REST calls (\`gh api repos/${c.GH_REPO}/...\`), Bash timeout 300000, up to two retries on HTTP 401 or a network error. gh porcelain (gh pr view/list/ready/checks, gh issue view/list) goes through GraphQL, which some environments refuse with HTTP 403 "GraphQL is not available": use the REST calls named here. Issues: \`gh api repos/${c.GH_REPO}/issues/<n> --jq '{number,title,state,body,labels:[.labels[].name]}' and gh api repos/${c.GH_REPO}/issues/<n>/comments --jq '.[]|{user:.user.login,created_at,body}'\`. A PR: \`gh api repos/${c.GH_REPO}/pulls/<n> --jq '{number,state,draft,head:.head.sha,body}'\`. Review threads (list, resolve): \`gh api graphql\` where it is allowed; where GraphQL is refused, gh api repos/${c.GH_REPO}/pulls/<n>/ccr/review_threads and gh api -X POST repos/${c.GH_REPO}/pulls/<n>/ccr/comments/<comment id>/resolve. Read each issue once per agent and keep what you need in your notes or worklog.
+- Cost model: every tool call re-sends your WHOLE context (often 100k+ tokens), so the number of calls matters far more than their size. Put every lookup you need right now into ONE call, and never spend a call on something another call can carry.
+- Output caps (every output stays in your context and is re-read on every later turn): searches always bounded by path and glob, with \`-m 5\` and \`| head -60\`; git diff of named files or \`--stat\` first; test output through \`| tail -40\`; a known range with the Read tool (offset + limit), at most 80 lines; never print a generated file, a golden or a whole test file.
+- Batching: before you look anything up, list every lookup the next step needs and fetch them all in ONE call. Two single-lookup calls in a row is a mistake; so is a lookup the lane brief already answers.
+- Editing: the Edit tool needs a Read of that file first (a cat/sed view does not count): Read the range, then Edit. For several mechanical edits at once a heredoc script in one call is fine.
+- Waiting: never use sleep loops; wait only through the ${c.MB} commands named in your instructions, each in one Bash call with timeout 600000.
+${c.LOCAL ? "- This run is local: write nothing to GitHub (no comments, issues or closes). List follow-ups in your result and the worklog instead." : `- Follow-up issues: dedupe with \`gh api -X GET search/issues -f q='repo:${c.GH_REPO} is:issue <terms>' --jq '.items[]|{number,title,state}'\` and amend a matching issue instead of duplicating.`}
+- Where an issue offers several options, choose the one the project's rules or references settle, else the conservative one, and record it in ${c.DECISIONS}.
+${c.LOCAL ? "" : `- PRs: one "Closes #n" line per fully resolved issue, "Part of #n" for a partial one.${c.T.pr ? " " + fill(c, c.T.pr, L) : ""}
+`}${commitTrailer(c, "", L) ? `- Commit messages end with a blank line then the trailer your lane instructions name.
+` : ""}${c.P.prFooter ? `- PR bodies end with: ${fill(c, c.P.prFooter, L)}
+` : ""}- Put new tests in new or small test files to avoid conflicts between lanes.
+${c.PLAN.exclusions ? "- Never touch (other sessions / owner decisions): " + fill(c, c.PLAN.exclusions, L) + "\n" : ""}${c.PLAN.env ? fill(c, c.PLAN.env, L) + "\n" : ""}- Other lanes run concurrently or later; stay within your lane and do not implement what other lanes own: ${c.ALL_LANES.map((l) => l.slug + "=" + (l.issues || []).concat(l.tasks && l.tasks.length ? ["tasks"] : []).join("/")).join("; ")}.
+`;
+  var STOP_TOOLS = (c, L) => c.T.stopTools ? ` ${fill(c, c.T.stopTools, L)}` : "";
+  var NO_USER = (c) => `- No user is watching: never stop to ask or to show something first. Where a skill says to ask, decide by the project's rules and references, record the decision in ${c.DECISIONS}, and go on; where the decision is genuinely the owner's, ${c.LOCAL ? "send blocked with the question in its reason" : "comment the question on the issue and send blocked"}.
+- Branches and worktrees come from the worktree command below, never from git checkout or a skill's own branch step.`;
+  var IMPL_OVERRIDES = (c, L) => `LANE OVERRIDES for the skills (they win over the skill text):
+${NO_USER(c)}${c.T.implOverrides ? "\n" + fill(c, c.T.implOverrides, L) : ""}`;
+  var REVIEW_OVERRIDES = (c, L) => `LANE OVERRIDES for the review skill (they win over the skill text):
+- Review in the review worktree below, not with gh pr checkout; verify as CHECKS says.
+- Do not show the user anything first: ${c.LOCAL ? "write the round file below; nothing goes to GitHub" : "post the review directly (event COMMENT, verdict on the first line of the body), then write the round file below"}.
+- A lane with several issues or tasks was approved in the plan: one PR for them is not a finding; check every issue's and task's acceptance.${c.T.reviewOverrides ? "\n" + fill(c, c.T.reviewOverrides, L) : ""}`;
+  var NO_ADVISOR = (c) => profileAdvisor(c.P.laneModels) ? "- Advisor: do not call the advisor tool, even when one is listed. It is session-wide, a call re-reads your whole context at its price, and this agent has no use for it." : "";
+  var IMPL_ADVISOR = (c, L, resume) => {
+    const text = resume ? null : advisorText(c, L);
+    return text ? `- Advisor: a session-wide advisor tool may be listed (a stronger model that reads your whole conversation; every call re-reads all of it, about as costly as ten ordinary turns). Consult it ONCE, after you read the brief and the code you will change and before you write code, and a second time only when you are stuck (an error that keeps coming back, results that do not fit). Never before the first push or before declaring done. ${text}
+` : NO_ADVISOR(c) ? NO_ADVISOR(c) + "\n" : "";
+  };
+
+  // src/engine/agents.ts
+  var MISSING = "lanewright: missing agent type. ";
+  var MISSING_TYPES = (ctx, role) => `no agent type for the ${role} role is installed in this session (tried ${ctx.TRIED[role].join(", ")}). ${ctx.TRIED[role].some((t) => /lw-/.test(t)) ? "Install the lanewright plugin, or copy its agents into the project with lw agents --install" : "Install that project agent"}, start a new session, run lw resume and relaunch. To run ${role} agents on the default subagent with every tool anyway, set agentTypes.${role} to [] in the profile.`;
+  var clean = (opts) => Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== null && v !== void 0));
+  function callAgent(ctx, prompt, opts) {
+    ctx.AGENTS.n++;
+    return ctx.rt.agent(prompt, opts);
+  }
+  var atAgentLimit = (ctx) => ctx.AGENTS.n >= Math.floor(ctx.AGENT_LIMIT * 0.9);
+  async function agentAs(ctx, role, prompt, opts) {
+    const { AT, rt } = ctx;
+    if (role !== "impl" && NO_ADVISOR(ctx)) prompt = `${prompt}
+${NO_ADVISOR(ctx)}`;
+    if (!opts.effort && ctx.EF[role]) opts = Object.assign({}, opts, { effort: ctx.EF[role] });
+    while ((AT[role] || []).length) {
+      const type = AT[role][0];
+      try {
+        return await callAgent(ctx, prompt, clean(Object.assign({}, opts, { agentType: type })));
+      } catch (e) {
+        if (!/agent type .* not found/i.test(String(e))) throw e;
+        rt.log(`agent type ${type} is not in this session's registry; ${role} agents try the next candidate`);
+        AT[role] = AT[role].filter((t) => t !== type);
+      }
+    }
+    if (!ctx.DEFAULT_OK.has(role)) throw new Error(MISSING + MISSING_TYPES(ctx, role));
+    return callAgent(ctx, prompt, clean(opts));
+  }
+  var IMPL_SCHEMA = {
+    type: "object",
+    properties: {
+      status: { type: "string", enum: ["merged", "no_change", "blocked", "unresolved", "stalled", "merge_blocked", "failed", "stopped", "idle_exit", "checkpoint", "awaiting_owner", "ready", "refused"] },
+      pr_number: { type: "integer" },
+      closes: { type: "array", items: { type: "integer" } },
+      summary: { type: "string" },
+      followups_filed: { type: "array", items: { type: "string" } }
+    },
+    required: ["status", "summary"]
+  };
+  var REVIEWER_SCHEMA = {
+    type: "object",
+    properties: {
+      status: { type: "string", enum: ["merged", "unresolved", "stalled", "merge_blocked", "failed", "stopped", "idle_exit", "no_change", "blocked", "awaiting_owner", "ready"] },
+      pr_number: { type: "integer" },
+      rounds: { type: "integer" },
+      merge_sha: { type: "string" },
+      summary: { type: "string", description: "one line per round: verdict and item count; merge attempts and outcomes" }
+    },
+    required: ["status", "summary"]
+  };
+  var WAIT_SCHEMA = {
+    type: "object",
+    properties: {
+      messages: { type: "array", items: { type: "object", properties: { seq: { type: "integer" }, kind: { type: "string" }, data: { type: "string", description: "the message data object, as a JSON string" } }, required: ["seq", "kind", "data"] } },
+      timeout: { type: "boolean" },
+      stop: { type: "boolean" }
+    },
+    required: ["messages", "timeout"]
+  };
+  var MERGE_SCHEMA = {
+    type: "object",
+    properties: {
+      status: { type: "string", enum: ["merged", "ready", "conflict", "ci_failed", "threads_open", "awaiting_owner", "head_moved", "merge_blocked", "retry"] },
+      answered: { type: "boolean", description: "true once the answer file was written" },
+      merge_sha: { type: "string" },
+      notes: { type: "string" }
+    },
+    required: ["status", "answered", "notes"]
+  };
+  var LINES_SCHEMA = {
+    type: "object",
+    properties: { passed: { type: "boolean" }, stop: { type: "boolean" }, lines: { type: "array", items: { type: "string" } } },
+    required: ["lines"]
+  };
+  var CLAIM_SCHEMA = {
+    type: "object",
+    properties: {
+      lane: { type: "string" },
+      grant: { type: "string" },
+      prev_line: { type: "string" },
+      retried: { type: "boolean" },
+      done: { type: "boolean" },
+      wait: { type: "boolean" },
+      stop: { type: "boolean" },
+      drain: { type: "boolean" },
+      recorded: { type: "boolean" },
+      skipped: { type: "array", items: { type: "string" } },
+      waiting_owner: { type: "array", items: { type: "string" } },
+      waiting_on: { type: "array", items: { type: "string" } }
+    }
+  };
+  var WRITTEN_SCHEMA = { type: "object", properties: { written: { type: "boolean" } }, required: ["written"] };
+  var TAKE_SCHEMA = {
+    type: "object",
+    properties: {
+      events: { type: "array", items: { type: "object", properties: { id: { type: "string" }, type: { type: "string" }, from: { type: "string" } }, required: ["id", "type", "from"] } },
+      timeout: { type: "boolean" },
+      stop: { type: "boolean" },
+      helpers: { type: "boolean" }
+    },
+    required: ["events", "stop"]
   };
 
   // src/engine/prompts/broker.ts
@@ -502,6 +582,9 @@ PR state comes from a compact command (use it instead of polling gh pr view):
 5. After the merge: the merge SHA from pr-state; git -C ${ROOT} push origin --delete ${branch} (if the remote refuses, note it and go on); confirm every "Closes" issue is closed (gh api repos/${GH_REPO}/issues/<i> --jq .state; close any that did not auto-close, commenting the merge SHA); ${lw.state(c, { lane: slug, set: ["status=merged", "merge_sha=<sha>"] })} ; answer merged with merge_sha.`}
 Return: status, answered (true once the answer command printed "written": true), merge_sha, notes.`;
   }
+  function retirePrompt(c, broker, reason) {
+    return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${lw.retire(c, { broker, reason })}`;
+  }
 
   // src/engine/prompts/coord.ts
   function watchPrompt(c, L, drain) {
@@ -511,10 +594,27 @@ ${drain ? `1. ${lw.drain(c, { lane: L.slug, box: "review", kinds: ["no_change", 
 While its output has "timeout": true and no "stop", run it again: at most ${c.WAIT_CALLS} recv runs in total.
 Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.`;
   }
+  function implWatchPrompt(c, L) {
+    return `You are a mailbox watcher. Run only this command in one Bash call with timeout 600000, copied exactly; do nothing else:
+${lw.recv(c, { lane: L.slug, box: "impl", peek: true, wait: c.WAIT_SECS })}
+While its output has "timeout": true and no "stop", run it again: at most ${c.WAIT_CALLS} recv runs in total.
+Return the last output: messages (seq, kind, and data re-encoded as a JSON string), timeout, stop.`;
+  }
   var finalLine = (c, f) => lw.send(c, { lane: f.slug, box: "impl", kind: "final", once: true, data: f.data, set: [`status=${f.data.reason}`] });
   function deliverFinalPrompt(c, L, data) {
     return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
 ${finalLine(c, { slug: L.slug, data })}`;
+  }
+  function laneEndPrompt(c, L, data) {
+    const remove = data.reason === "merged" ? ` ; ${lw.worktree(c, { lane: L.slug, remove: true })}` : "";
+    return `Run only ${remove ? "these commands" : "this command"} in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+${finalLine(c, { slug: L.slug, data })}${remove}`;
+  }
+  var GIVE_UP_REASON = "implementation agent exited too often";
+  function giveUpPrompt(c, L) {
+    const send = lw.send(c, { lane: L.slug, box: "review", kind: "blocked", once: true, data: { reason: GIVE_UP_REASON } });
+    return `Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else; then return messages [], timeout true:
+${send}`;
   }
   function retryDrainPrompt(c, L) {
     return `Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
@@ -523,11 +623,17 @@ ${lw.drain(c, { lane: L.slug, box: "impl", kinds: ["final"], history: true })} ;
   function statusPrompt(c) {
     return `Run exactly this Bash command (timeout 600000) and return its "lines" array verbatim: ${lw.status(c)}`;
   }
-  function barrierPrompt(c, wi, finish) {
+  function barrierPrompt(c, wi, finish, outcomes = []) {
+    const record = outcomes.map((o) => {
+      const notes = String(o.notes || "").replace(/\s+/g, " ").slice(0, 200).replace(/'/g, "'\\''");
+      return lw.state(c, { lane: o.slug, set: [`status=${o.status}`, `'notes=${notes}'`] });
+    }).join(" ; ");
+    const n = record ? 1 : 0;
     return `You are a wave barrier. Run only these commands, each in its own Bash call with timeout 600000, copied exactly:
-1. ${lw.barrier(c, { epoch: c.EPOCH, wave: wi, track: c.TRACK, tracks: c.TRACKS, wait: c.WAIT_SECS })}
+${record ? `1. It records lanes this run ended without an agent; run it once and ignore its output: ${record}
+` : ""}${n + 1}. ${lw.barrier(c, { epoch: c.EPOCH, wave: wi, track: c.TRACK, tracks: c.TRACKS, wait: c.WAIT_SECS })}
    While it prints "passed": false without "stop", run it again: at most 30 runs.
-${finish ? `2. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}
+${finish ? `${n + 2}. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}
 ` : ""}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).`;
   }
   function claimPrompt(c, done, calls, holding, finals = []) {
@@ -562,7 +668,7 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
   async function deliverAnswer(ctx, id, text, phaseName) {
     const { M, RETAKE, rt: { log } } = ctx;
     for (let i = 0; i < 2; i++) {
-      const r = await agentAs(ctx, "deliver", deliverPrompt(ctx, id, text), { label: `deliver:${id}`, phase: phaseName, model: M.deliver, effort: "low", schema: WRITTEN_SCHEMA }).catch((e) => {
+      const r = await agentAs(ctx, "deliver", deliverPrompt(ctx, id, text), { label: `deliver:${id}`, phase: phaseName, model: M.deliver, schema: WRITTEN_SCHEMA }).catch((e) => {
         log(`answer for ${id} failed: ${String(e).slice(0, 200)}`);
         return null;
       });
@@ -572,7 +678,7 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
   }
   async function confirmStop(ctx, broker, phaseName, acked) {
     const { M, rt: { log } } = ctx;
-    const c = await agentAs(ctx, "coord", takePrompt(ctx, broker, false, true, acked, [...ctx.RETAKE]), { label: "take:confirm-stop", phase: phaseName, model: M.coord, effort: "low", schema: TAKE_SCHEMA }).catch((e) => {
+    const c = await agentAs(ctx, "coord", takePrompt(ctx, broker, false, true, acked, [...ctx.RETAKE]), { label: "take:confirm-stop", phase: phaseName, model: M.coord, schema: TAKE_SCHEMA }).catch((e) => {
       log(`${broker} broker: the stop check failed: ${String(e).slice(0, 200)}`);
       return null;
     });
@@ -580,34 +686,43 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
     log(`${broker} broker: a poller reported stop but the check did not confirm it; serving on`);
     return c || { events: [], timeout: true };
   }
+  async function retire(ctx, broker, phaseName) {
+    const { M, rt: { log } } = ctx;
+    const reason = `the ${broker} broker reached the agent limit (${ctx.AGENTS.n} of ${ctx.AGENT_LIMIT}): relaunch it with the same epoch`;
+    log(`${broker} broker: ${reason}`);
+    await agentAs(ctx, "coord", retirePrompt(ctx, broker, reason), { label: "retire", phase: phaseName, model: M.coord, schema: LINES_SCHEMA }).catch((e) => log(`${broker} broker: the limit marker failed: ${String(e).slice(0, 200)}`));
+  }
   async function serve(ctx, broker, phaseName, onEvents, helpers) {
     const { M, RETAKE, rt: { log } } = ctx;
     let requeued = false;
     let acked = [];
     let takeFails = 0;
-    for (let polls = 0; polls < 900; ) {
+    for (; ; ) {
+      if (atAgentLimit(ctx)) {
+        log(`${broker} broker: ${ctx.AGENTS.n} of ${ctx.AGENT_LIMIT} agents used; taking no new request`);
+        return true;
+      }
       const retaking = [...RETAKE];
-      let t = await agentAs(ctx, "coord", takePrompt(ctx, broker, !requeued, false, acked, retaking, !!helpers && helpers.want()), { label: "take", phase: phaseName, model: M.coord, effort: "low", schema: TAKE_SCHEMA }).catch((e) => {
+      let t = await agentAs(ctx, "coord", takePrompt(ctx, broker, !requeued, false, acked, retaking, !!helpers && helpers.want()), { label: "take", phase: phaseName, model: M.coord, schema: TAKE_SCHEMA }).catch((e) => {
         log(`${broker} broker: take failed: ${String(e).slice(0, 200)}`);
         return null;
       });
       if (!t) {
         if (++takeFails % 30 === 0) {
           log(`${broker} broker: the take step failed ${takeFails} times in a row; stopping the run (lw resume, then relaunch)`);
-          const s = await agentAs(ctx, "coord", stopPrompt(ctx, true), { label: "stop", phase: phaseName, effort: "low", schema: LINES_SCHEMA }).catch(() => null);
-          if (s && s.stop) return;
+          const s = await agentAs(ctx, "coord", stopPrompt(ctx, true), { label: "stop", phase: phaseName, schema: LINES_SCHEMA }).catch(() => null);
+          if (s && s.stop) return false;
           if (takeFails >= 3e3) {
             log(`${broker} broker: no agent could run for ${takeFails} tries; giving up`);
-            return;
+            return false;
           }
         }
         continue;
       }
       takeFails = 0;
-      polls++;
       for (const id of retaking) RETAKE.delete(id);
       requeued = true;
-      if (t.stop && !(t.events || []).length && !(t = await confirmStop(ctx, broker, phaseName, acked))) break;
+      if (t.stop && !(t.events || []).length && !(t = await confirmStop(ctx, broker, phaseName, acked))) return false;
       if ((t.events || []).length) acked = t.events.map((ev) => String(ev.id));
       if (t.helpers && helpers && helpers.want()) helpers.start();
       await onEvents(t.events || []);
@@ -620,7 +735,7 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
     const helped = [];
     let helperRun = null;
     const helpers = {
-      want: () => HELPER_NAMES.length > 0 && !helperRun,
+      want: () => HELPER_NAMES.length > 0 && !helperRun && !atAgentLimit(ctx),
       start: () => {
         log("merger: a lane asked for a helper; starting the helper broker");
         helperRun = helperMain({ ...ctx, RETAKE: /* @__PURE__ */ new Set() }, false).then((r) => {
@@ -633,7 +748,7 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
       }
     };
     log(`merger: serving merge requests for tracks ${TRACKS.join(",")}`);
-    await serve(ctx, "merge", "Merge", async (events) => {
+    const limit = await serve(ctx, "merge", "Merge", async (events) => {
       for (const ev of events) {
         const slug = String(ev.from).split("/")[0];
         const L = LANE_BY[slug] || { slug, issues: [] };
@@ -649,12 +764,12 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
       }
     }, helpers);
     while (helperRun) await helperRun;
-    return { handled, served: helped };
+    if (limit) await retire(ctx, "merge", "Merge");
+    return { handled, served: helped, ...limit ? { limit: true } : {} };
   }
   async function helperMain(ctx, own = true) {
-    const { HELPERS_DEF, HELPER_NAMES, M, TRACKS, rt: { agent, log, phase } } = ctx;
+    const { HELPERS_DEF, HELPER_NAMES, M, TRACKS, rt: { log, phase } } = ctx;
     if (own) phase("Helpers");
-    const pending = [];
     const perLane = {};
     const counted = /* @__PURE__ */ new Set();
     const denied = /* @__PURE__ */ new Set();
@@ -666,9 +781,10 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
       const opts = { label: `${ev.type}:${ev.from}`, phase: "Helpers" };
       const model = h.model || (h.agentType ? null : M[h.role || "scout"]);
       if (model) opts.model = model;
-      if (h.effort) opts.effort = h.effort;
+      const effort = h.effort || ctx.EF[h.role || "scout"];
+      if (effort) opts.effort = effort;
       if (h.agentType) {
-        return agent(helperPrompt(ctx, ev), Object.assign({}, opts, { agentType: h.agentType })).catch((e) => {
+        return callAgent(ctx, helperPrompt(ctx, ev), Object.assign({}, opts, { agentType: h.agentType })).catch((e) => {
           if (!/agent type .* not found/i.test(String(e))) throw e;
           log(`helper agent type ${h.agentType} is not in this session's registry; ${ev.type} requests get an error answer`);
           return `ERROR: the ${ev.type} helper's agent type ${h.agentType} is not installed in this session. Do this lookup inline.`;
@@ -677,34 +793,36 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
       return agentAs(ctx, h.role || "scout", helperPrompt(ctx, ev), opts);
     };
     log(`helper broker: serving ${HELPER_NAMES.join(", ") || "no"} helpers for tracks ${TRACKS.join(",")}`);
-    await serve(ctx, "helper", "Helpers", async (events) => {
+    const limit = await serve(ctx, "helper", "Helpers", async (events) => {
+      const batch = [];
       for (const ev of events) {
         const lane = String(ev.from).split("/")[0];
-        const limit = (HELPERS_DEF[ev.type] || {}).perLane;
+        const limit2 = (HELPERS_DEF[ev.type] || {}).perLane;
         if (denied.has(String(ev.id))) {
-          pending.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`));
+          batch.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit2} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`));
           continue;
         }
-        if (limit && !counted.has(String(ev.id))) {
+        if (limit2 && !counted.has(String(ev.id))) {
           counted.add(String(ev.id));
           const k = lane + "/" + ev.type;
           perLane[k] = (perLane[k] || 0) + 1;
-          if (perLane[k] > limit) {
+          if (perLane[k] > limit2) {
             denied.add(String(ev.id));
-            pending.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`));
+            batch.push(deliver(ev.id, `DENIED: the ${ev.type} limit (${limit2} per lane) is used up for ${lane}. Ask a cheaper helper for single facts or research inline.`));
             continue;
           }
         }
         served.push(`${ev.type} ${ev.from}`);
-        pending.push(helperRun(ev).catch((e) => {
+        batch.push(helperRun(ev).catch((e) => {
           log(`helper ${ev.type} for ${ev.from} failed: ${String(e).slice(0, 200)}`);
           return null;
         }).then((ans) => deliver(ev.id, ans ? String(ans) : `ERROR: the ${ev.type} helper failed. Research inline.`)));
       }
+      await Promise.all(batch);
     });
-    await Promise.all(pending);
+    if (limit && own) await retire(ctx, "helper", "Helpers");
     log(`helper broker: served ${served.length} requests`);
-    return { served };
+    return { served, ...limit ? { limit: true } : {} };
   }
 
   // src/shared/status.ts
@@ -757,51 +875,6 @@ ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
   var ROUND_LIMIT = (n) => `N >= ${n}: send final`;
   var REFUSED = "REFUSED";
 
-  // src/engine/prompts/common.ts
-  var TESTRULE = (c, L) => `CHECKS (HIGHEST PRIORITY; they override every skill and doc on what to run and when):
-${fill(c, c.T.checks, L) || (c.LOCAL ? `- Run only the checks your change can affect while iterating, and the project's local gate before every commit you send for review. The run's gates check every head before it lands.
-- Report the checks you ran and their results in the lane worklog.` : `- Run only the checks your change can affect while iterating, and the project's local gate before every push. PR CI runs the full suite on every push.
-- Report in the PR body the checks you ran and their results.`)}
-`;
-  var HELPERS = (c, slug, role) => c.HELPER_NAMES.length ? `
-Cheap helper agents: you cannot spawn subagents, so a broker workflow runs them for you on cheaper models. One Bash call (timeout 600000):
-  ${lw.ask(c, { from: `${slug}/${role}`, type: "<type>", worktree: "<your worktree or ''>", question: "-" })} <<'EOF_ASK'
-  <self-contained question: what you need, the leads you already have (paths, symbols), the answer shape you want>
-  EOF_ASK
-Types:
-${c.HELPER_NAMES.map((n) => `- ${n}: ${fill(c, c.HELPERS_DEF[n].describe)}${c.HELPERS_DEF[n].perLane ? ` At most ${c.HELPERS_DEF[n].perLane} per lane: put everything in one question.` : ""}`).join("\n")}
-The call prints {"answer": ...}, or {"pending": true, "id": ...} (keep waiting with \`${lw.answerWait(c, { id: "<id>", wait: c.WAIT_SECS })}\`, or work on and check later with --wait 0), or {"error": ...} (broker down: do it inline), or {"stop": true} (the run is stopping: wrap up as your stop rule says). Add --nowait to fire a request and keep working. Answer inline when a search or a targeted read settles it in a few calls. Verify a helper's evidence paths before relying on them.
-` : "";
-  var ENV = (c, L) => `
-Environment rules (all agents):
-- Repository: ${c.ROOT} is the primary checkout of GitHub ${c.GH_REPO} (base branch ${c.BASE}). Never write in the primary checkout; edits happen only in lane worktrees under ${c.WT}/, based on ${c.BASE_REF}. Your inherited cwd may be an unrelated worktree: ignore it and use absolute paths.
-- Working directory: start every shell call with \`cd <worktree> &&\` (the worktree ROOT, never a subdirectory) and write every path root-relative, or use \`git -C <worktree>\`. Tools are always called by the absolute paths in this prompt.
-- Never guess a path. When you do not know a file's location, find it in the same call (\`rg --files <dir> -g '<Name>*'\`). "No such file" means look it up, not try a variant.
-${fill(c, c.T.env, L)}
-- GitHub: the gh CLI with REST calls (\`gh api repos/${c.GH_REPO}/...\`), Bash timeout 300000, up to two retries on HTTP 401 or a network error. gh porcelain (gh pr view/list/ready/checks, gh issue view/list) goes through GraphQL, which some environments refuse with HTTP 403 "GraphQL is not available": use the REST calls named here. Issues: \`gh api repos/${c.GH_REPO}/issues/<n> --jq '{number,title,state,body,labels:[.labels[].name]}' and gh api repos/${c.GH_REPO}/issues/<n>/comments --jq '.[]|{user:.user.login,created_at,body}'\`. A PR: \`gh api repos/${c.GH_REPO}/pulls/<n> --jq '{number,state,draft,head:.head.sha,body}'\`. Review threads (list, resolve): \`gh api graphql\` where it is allowed; where GraphQL is refused, gh api repos/${c.GH_REPO}/pulls/<n>/ccr/review_threads and gh api -X POST repos/${c.GH_REPO}/pulls/<n>/ccr/comments/<comment id>/resolve. Read each issue once per agent and keep what you need in your notes or worklog.
-- Cost model: every tool call re-sends your WHOLE context (often 100k+ tokens), so the number of calls matters far more than their size. Put every lookup you need right now into ONE call, and never spend a call on something another call can carry.
-- Output caps (every output stays in your context and is re-read on every later turn): searches always bounded by path and glob, with \`-m 5\` and \`| head -60\`; git diff of named files or \`--stat\` first; test output through \`| tail -40\`; a known range with the Read tool (offset + limit), at most 80 lines; never print a generated file, a golden or a whole test file.
-- Batching: before you look anything up, list every lookup the next step needs and fetch them all in ONE call. Two single-lookup calls in a row is a mistake; so is a lookup the lane brief already answers.
-- Editing: the Edit tool needs a Read of that file first (a cat/sed view does not count): Read the range, then Edit. For several mechanical edits at once a heredoc script in one call is fine.
-- Waiting: never use sleep loops; wait only through the ${c.MB} commands named in your instructions, each in one Bash call with timeout 600000.
-${c.LOCAL ? "- This run is local: write nothing to GitHub (no comments, issues or closes). List follow-ups in your result and the worklog instead." : `- Follow-up issues: dedupe with \`gh api -X GET search/issues -f q='repo:${c.GH_REPO} is:issue <terms>' --jq '.items[]|{number,title,state}'\` and amend a matching issue instead of duplicating.`}
-- Where an issue offers several options, choose the one the project's rules or references settle, else the conservative one, and record it in ${c.DECISIONS}.
-${c.LOCAL ? "" : `- PRs: one "Closes #n" line per fully resolved issue, "Part of #n" for a partial one.${c.T.pr ? " " + fill(c, c.T.pr, L) : ""}
-`}${commitTrailer(c, "", L) ? `- Commit messages end with a blank line then the trailer your lane instructions name.
-` : ""}${c.P.prFooter ? `- PR bodies end with: ${fill(c, c.P.prFooter, L)}
-` : ""}- Put new tests in new or small test files to avoid conflicts between lanes.
-${c.PLAN.exclusions ? "- Never touch (other sessions / owner decisions): " + fill(c, c.PLAN.exclusions, L) + "\n" : ""}${c.PLAN.env ? fill(c, c.PLAN.env, L) + "\n" : ""}- Other lanes run concurrently or later; stay within your lane and do not implement what other lanes own: ${c.ALL_LANES.map((l) => l.slug + "=" + (l.issues || []).concat(l.tasks && l.tasks.length ? ["tasks"] : []).join("/")).join("; ")}.
-`;
-  var STOP_TOOLS = (c, L) => c.T.stopTools ? ` ${fill(c, c.T.stopTools, L)}` : "";
-  var NO_USER = (c) => `- No user is watching: never stop to ask or to show something first. Where a skill says to ask, decide by the project's rules and references, record the decision in ${c.DECISIONS}, and go on; where the decision is genuinely the owner's, ${c.LOCAL ? "send blocked with the question in its reason" : "comment the question on the issue and send blocked"}.
-- Branches and worktrees come from the worktree command below, never from git checkout or a skill's own branch step.`;
-  var IMPL_OVERRIDES = (c, L) => `LANE OVERRIDES for the skills (they win over the skill text):
-${NO_USER(c)}${c.T.implOverrides ? "\n" + fill(c, c.T.implOverrides, L) : ""}`;
-  var REVIEW_OVERRIDES = (c, L) => `LANE OVERRIDES for the review skill (they win over the skill text):
-- Review in the review worktree below, not with gh pr checkout; verify as CHECKS says.
-- Do not show the user anything first: ${c.LOCAL ? "write the round file below; nothing goes to GitHub" : "post the review directly (event COMMENT, verdict on the first line of the body), then write the round file below"}.
-- A lane with several issues or tasks was approved in the plan: one PR for them is not a finding; check every issue's and task's acceptance.${c.T.reviewOverrides ? "\n" + fill(c, c.T.reviewOverrides, L) : ""}`;
-
   // src/engine/prompts/lane.ts
   function implPrompt(c, L, resume, brief, canCheckpoint) {
     const { BASE, BASE_REF, CHECKPOINT_CALLS, GH_REPO, GRAPH, LOCAL, MAX_IDLE_MIN, MB, T, TRACK } = c;
@@ -831,7 +904,7 @@ ${(L.deps || []).length ? `- This lane builds on lane(s) ${L.deps.join(", ")}, a
 
 MAILBOX (each command in its own Bash call, timeout 600000):
 - To the review agent: ${lw.send(c, { lane: L.slug, box: "review", kind: "<kind>", data: "'<json object>'" })} [--set key=value ...]
-  * ready {"reason":"initial|review-fix|ci-fix|conflict","pr":${LOCAL ? "0" : "<n>"},"head":"<${LOCAL ? "branch head" : "pushed"} sha>","semantic":<bool>} after every ${LOCAL ? "commit" : "push"} that should move on; add --set stage=review${LOCAL ? "" : " --set pr=<n>"} --set head=<sha>. Run ${lw.touched(c, { lane: L.slug, head: "<sha>" })} first, in a Bash call of its own: it records the paths the branch changed, so lanes that overlap them wait for this one.
+  * ready {"reason":"initial|review-fix|ci-fix|conflict","pr":${LOCAL ? "0" : "<n>"},"head":"<${LOCAL ? "branch head" : "pushed"} sha>","semantic":<bool>} after every ${LOCAL ? "commit" : "push"} that should move on; send it in ONE Bash call that runs touched first (it records the paths the branch changed, so lanes that overlap them wait for this one; it never waits itself): ${lw.touched(c, { lane: L.slug, head: "<sha>" })} && ${lw.send(c, { lane: L.slug, box: "review", kind: "ready", data: "'<json object>'", set: ["stage=review", ...LOCAL ? [] : ["pr=<n>"], "head=<sha>"] })} . If touched prints an error, the send is skipped: fix the cause and run the whole line again.
   * no_change {"summary":"..."} with --set status=no_change, or blocked {"reason":"..."} with --set status=blocked (${LOCAL ? "the blocker in its reason" : "after commenting the blocker on the issue"}): only before a PR exists; then return at once.
 - Wait for the review agent: ${lw.recv(c, { lane: L.slug, box: "impl", wait: c.WAIT_SECS })} ; run it again while it prints "timeout": true.${LOCAL ? "" : ` Before working on a review, ci or conflict message, run git -C ${LWT(c, L)} pull --no-rebase origin ${BRANCH(c, L)} : the merge agent may have pushed a branch-update merge commit, and your push must stay a fast-forward (not for final: a merged branch is already deleted).`} Messages:
   * review {"round":N,"file":"..."}: ${LOCAL ? `read the file, verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, answer every item in ${D}/worklog.md with evidence (fixed in <sha>, or a rebuttal citing the rule, decision or reference file:line), run CHECKS, commit, send ready reason review-fix.` : `read the file (and the PR's unresolved threads), then ${fixer ? `follow ${skillRef(c, fixer, true)}: ` : ""}verify each item against the code and the project's references, fix every confirmed in-scope finding with tests, reply on every thread with evidence (fixed-in SHA, or a rebuttal citing the rule, decision or reference file:line), resolve fixed threads, file follow-ups for valid out-of-scope items, run CHECKS, push (never force-push), send ready reason review-fix.`} You already know the code: re-read only what the findings point at.
@@ -846,7 +919,7 @@ ${checkpointRules}
 ${IMPL_OVERRIDES(c, L)}
 ${HELPERS(c, L.slug, "impl")}
 ${ENV(c, L)}${commitTrailer(c, laneModels(c, L).implModel, L) ? `- Your commit trailer: ${commitTrailer(c, laneModels(c, L).implModel, L)}
-` : ""}
+` : ""}${IMPL_ADVISOR(c, L, resume)}
 ${resume ? "\n" + RESUME + resume : ""}
 Return: status, pr_number, closes, summary (what changed, key files, decisions), followups_filed.`;
   }
@@ -874,7 +947,7 @@ Write the brief as markdown, at most 250 lines: sections BLOCKER (only if any), 
 STOP: once the run is stopping (or draining), ${MB} calls print "stop": true.${STOP_TOOLS(c, L)} When you see it, do nothing more and make your final message exactly STOP.
 ${ENV(c, L)}`;
   }
-  function reviewerPrompt(c, L, resume, roundLimit) {
+  function reviewerPrompt(c, L, resume, roundLimit, hasBrief = false) {
     const { BASE, GH_REPO, LOCAL, MAX_IDLE_MIN, REVIEW_CI_FIXES, T, WT } = c;
     const D = LANE_DIR(c, L.slug);
     const RW = `${WT}/review-${L.slug}`;
@@ -885,10 +958,10 @@ ${ENV(c, L)}`;
 You are the long-lived review agent for lane "${L.slug}" (${issuesText(L)}) of ${GH_REPO}. You stay alive for the PR's whole life: you review the first push in full, then wait for the implementation agent's fixes and re-review ONLY what changed, request the merge when the PR is clean, and route CI failures and conflicts back to the implementation agent. You keep your context between rounds: never re-read a file, issue, thread or reference you already read unless the new delta touches it.
 ${L.note || ""}${tasksBlock(L)}${laneText(c, L)}
 Review worktree: ${RW}, detached. At the start of every round run ${lw.worktree(c, { lane: L.slug, review: true })} in a Bash call of its own (creates and sets it up the first time, then moves it to the current ${LOCAL ? BRANCH(c, L) : `origin/${BRANCH(c, L)}`}, and prints the head; while it prints setup.pending true, run it again). Remove it when you return: the same command with --remove.
-Cost rules: ${reviewer ? `Read the review skill's SKILL.md ONCE (round 1) with the Read tool and keep its checklist in your notes; never re-read or \`cat\` it again, and never chain it to another command. ${SKILL_MCP} ` : ""}Review from the diff: \`git -C ${RW} diff --stat <base>..<head>\`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.
+Cost rules: ${reviewer ? `Read the review skill's SKILL.md ONCE (round 1) with the Read tool and keep its checklist in your notes; never re-read or \`cat\` it again, and never chain it to another command. ${SKILL_MCP} ` : ""}Review from the diff: \`git -C ${RW} diff --stat <base>..<head>\`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.${hasBrief ? ` The lane brief is in ${D}/brief.md (a scout's notes, not the content here): Read it once in round 1 for the acceptance and the decisions of the issues; verify its claims about the code yourself.` : ""}
 
 MAILBOX (each command in its own Bash call, timeout 600000):
-- Wait for the implementation agent: ${lw.recv(c, { lane: L.slug, box: "review", wait: c.WAIT_SECS })} ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status).
+- Wait for the implementation agent: ${lw.recv(c, { lane: L.slug, box: "review", wait: c.WAIT_SECS })} ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status). A blocked whose reason says the implementation agent exited too often means no fix will come, and it can arrive in the same output as a ready: review that head, merge it if it is clean, otherwise return blocked instead of sending the implementation agent anything.
 - To the implementation agent: ${lw.send(c, { lane: L.slug, box: "impl", kind: "<review|ci|conflict|final>", data: "'<json object>'" })} [--set key=value ...]
 - ${owner ? `This lane lands only on the owner's explicit approval, so your request never merges: the merge agent runs the lane's other gates on the head and answers ready when they pass (step 4 says what follows). ` : ""}Merge requests go to the merge agent (cheap model) through the merger broker:
   ${lw.ask(c, { from: `${L.slug}/review`, type: "merge", question: `'{"pr":${LOCAL ? 0 : "<n>"},"head":"<sha>"}'`, wait: c.WAIT_SECS })}
@@ -896,14 +969,14 @@ MAILBOX (each command in its own Bash call, timeout 600000):
 
 LOOP:
 1. Round 1 (the first ready): ${reviewer ? `load ${skillRef(c, reviewer, true)} and follow it end to end: ` : ""}check the acceptance of every issue the PR closes or is part of and every lane task, run CHECKS in the review worktree, review correctness, tests and the project's rules; ${LOCAL ? "the review lives only in the round file (a local run has no PR)" : "post one GitHub review with inline comments"}; decide the verdict. Action required = every blocker and must-fix, and every other item you did not mark "(optional)".${T.review ? "\n" + fill(c, T.review, L) : ""}
-2. Every round N: write ${D}/reviews/r<N>.md (verdict, the reviewed head, the numbered action list '[severity] path:line — what to do' or "none", and for N > 1 the status of each earlier item), then ${lw.state(c, { lane: L.slug, set: ["round=<N>"] })} .
-   - Action required and N < ${roundLimit}: send review {"round":N,"file":"${D}/reviews/r<N>.md"} --set stage=fix, then wait.
-   - Action required and ${ROUND_LIMIT(roundLimit)} {"reason":"unresolved"} --set status=unresolved --set stage=fix and return status unresolved (a retry resumes at stage fix with this round's file).
+2. Every round N: write ${D}/reviews/r<N>.md (verdict, the reviewed head, the numbered action list '[severity] path:line — what to do' or "none", and for N > 1 the status of each earlier item). The round number is recorded by the command that follows, never by a call of its own.
+   - Action required and N < ${roundLimit}: in one call ${lw.send(c, { lane: L.slug, box: "impl", kind: "review", data: `'{"round":<N>,"file":"${D}/reviews/r<N>.md"}'`, set: ["round=<N>", "stage=fix"] })} , then wait.
+   - Action required and ${ROUND_LIMIT(roundLimit)} {"reason":"unresolved"} --set round=<N> --set status=unresolved --set stage=fix and return status unresolved (a retry resumes at stage fix with this round's file).
    - Clean: go to step 4.
 3. On ready (round N+1), by reason:
    - review-fix${REVIEW_CI_FIXES ? ", ci-fix" : ""}, or conflict with "semantic": true: a DELTA re-review. Diff your last reviewed head to the new head in the review worktree; verify each earlier item is fixed; run CHECKS for what the delta touches; review the delta in full and other code only where the delta reaches. Read the author's ${LOCAL ? "answers in the lane worklog" : "thread replies"}; do not re-raise a finding rebutted with concrete evidence unless you can show the rebuttal wrong with better evidence, and do not add nits you could have raised earlier unless they are real defects. ${gh("Post the re-review on GitHub, then ")}step 2.
    - ${REVIEW_CI_FIXES ? "" : "ci-fix, or "}conflict with "semantic": false: a RESOLUTION re-review, because every change that reaches ${BASE} is reviewed, conflict resolutions included. \`git -C ${RW} show --remerge-diff <the merge commit>\` shows only what was resolved by hand: check that it keeps both sides' intent; run CHECKS for what it touched. ${gh("Post it on GitHub as a short review, then ")}step 2. If the resolution changed the PR's logic after all, treat it as a delta re-review.
-4. Merge: ${lw.state(c, { lane: L.slug, set: ["stage=merge"] })} , then ask for the merge with head = the head of the latest ready you accepted (the head you reviewed, or for a ready you took to merge without review, the head it names), and act on the answer:
+4. Merge: ${lw.state(c, { lane: L.slug, set: ["round=<N>", "stage=merge"] })} (one call; N is this round), then ask for the merge with head = the head of the latest ready you accepted (the head you reviewed, or for a ready you took to merge without review, the head it names), and act on the answer:
 ${owner ? `   - ready (every gate but the owner's passed on that head): ${LOCAL ? `write ${D}/owner-request.md` : `post one PR comment addressed to the owner by role (never an @-mention)`} asking for explicit approval of that full head sha, with the gate results from the answer's notes, and saying that the owner approves by telling the session that runs the lanes "approve ${L.slug} <sha>"; then ${lw.state(c, { lane: L.slug, set: ["stage=owner"] })} , send final {"reason":"awaiting_owner"} --set status=awaiting_owner and return status awaiting_owner. The PR and the worktree stay; the merge happens later, on the owner's approval, without you.
 ` : `   - merged: send final {"reason":"merged","merge_sha":"<sha>"} --set status=merged; return status merged.
    - ready (this run leaves PRs open): send final {"reason":"ready"} --set status=ready; return status ready.
@@ -950,7 +1023,17 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     }
   }
   async function deliverFinal(ctx, slug, data) {
-    await agentAs(ctx, "coord", deliverFinalPrompt(ctx, { slug }, data), { label: `final:${slug}`, phase: "Coordinate", model: ctx.M.coord, effort: "low" });
+    await agentAs(ctx, "coord", deliverFinalPrompt(ctx, { slug }, data), { label: `final:${slug}`, phase: "Coordinate", model: ctx.M.coord });
+  }
+  async function endLane(ctx, slug, data) {
+    await agentAs(ctx, "coord", laneEndPrompt(ctx, { slug }, data), { label: `laneend:${slug}`, phase: "Coordinate", model: ctx.M.coord });
+  }
+  async function notifyGaveUp(ctx, slug) {
+    try {
+      await agentAs(ctx, "coord", giveUpPrompt(ctx, { slug }), { label: `giveup:${slug}`, phase: "Coordinate", model: ctx.M.coord });
+    } catch (e) {
+      ctx.rt.log(`${slug}: could not notify the review agent: ${String(e).slice(0, 200)}`);
+    }
   }
   async function lifecycle(ctx, L, prev, retried, deferFinal = false) {
     const { BRIEF, M, MAX_CHECKPOINTS, MAX_IMPL_MIN, MAX_ROUNDS, RESTARTS, WAIT_CALLS, WAIT_SECS, rt: { log } } = ctx;
@@ -966,6 +1049,10 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     const live = { impl: null, review: null };
     const done = { impl: null, review: null };
     const seen = { impl: 0, review: 0 };
+    let gaveUp = false;
+    let implIdle = false;
+    let implWatch = null;
+    let implWatchFails = 0;
     const start = (role, resume) => {
       const n = ++runs[role];
       done[role] = null;
@@ -975,7 +1062,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       if (model) opts.model = model;
       const effort = role === "impl" ? lm.implEffort : lm.reviewEffort;
       if (effort) opts.effort = effort;
-      const prompt = role === "impl" ? implPrompt(ctx, L, resume, pushed ? null : brief, checkpoints < MAX_CHECKPOINTS) : reviewerPrompt(ctx, L, resume, roundLimit);
+      const prompt = role === "impl" ? implPrompt(ctx, L, resume, pushed ? null : brief, checkpoints < MAX_CHECKPOINTS) : reviewerPrompt(ctx, L, resume, roundLimit, BRIEF && !!(brief || resuming));
       live[role] = agentAs(ctx, role, prompt, opts).catch((e) => {
         log(`${slug}: ${role} agent failed: ${String(e).slice(0, 200)}`);
         return null;
@@ -1002,7 +1089,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       log(`${slug}: lw worktree refused the lane (${by}): a finished lane does not run again; ended as ${status}`);
       return { slug, status, pr: prev && prev.pr, refused: true, resumed: true, notes: "lw worktree refused a finished lane", history };
     };
-    if (retried) await agentAs(ctx, "coord", retryDrainPrompt(ctx, L), { label: `drain:${slug}`, phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
+    if (retried) await agentAs(ctx, "coord", retryDrainPrompt(ctx, L), { label: `drain:${slug}`, phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA });
     if (BRIEF && !resuming) {
       const b = await agentAs(ctx, "brief", briefPrompt(ctx, L), { label: `brief:${slug}`, phase: "Implement", model: M.brief });
       if (typeof b === "string" && b.trim() === "STOP") {
@@ -1026,7 +1113,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       return res;
     };
     while (!reviewing) {
-      if (!watching) watching = agentAs(ctx, "coord", watchPrompt(ctx, L, firstWatch), { label: `watch:${slug}`, phase: "Coordinate", model: M.coord, effort: "low", schema: WAIT_SCHEMA }).catch(() => null).then((w2) => ({ w: w2 }));
+      if (!watching) watching = agentAs(ctx, "coord", watchPrompt(ctx, L, firstWatch), { label: `watch:${slug}`, phase: "Coordinate", model: M.coord, schema: WAIT_SCHEMA }).catch(() => null).then((w2) => ({ w: w2 }));
       const ev = await Promise.race([watching, live.impl.then(() => null)]);
       const w = ev && ev.w;
       if (ev) watching = null;
@@ -1054,6 +1141,22 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         if (["no_change", "blocked", "stopped"].includes(done.impl.status)) return settle({ slug, status: done.impl.status, history, impl: done.impl });
         if (checkpointed(done.impl)) {
           history.push(`impl#${runs.impl} checkpoint`);
+          if (done.impl.pr_number) {
+            let late = null;
+            for (let i = 0; i < 3 && !(late && (late.messages || []).some((m) => m.kind === "ready")); i++) {
+              if (!watching) watching = agentAs(ctx, "coord", watchPrompt(ctx, L, firstWatch), { label: `watch:${slug}`, phase: "Coordinate", model: M.coord, schema: WAIT_SCHEMA }).catch(() => null).then((w2) => ({ w: w2 }));
+              late = (await watching).w;
+              watching = null;
+              if (late && late.stop) {
+                ctx.STOPPING = true;
+                return { slug, status: "stopped", history, impl: done.impl };
+              }
+            }
+            if (late && (late.messages || []).some((m) => m.kind === "ready")) {
+              reviewing = pushed = implIdle = true;
+              break;
+            }
+          }
           start("impl", implResume(ctx, L, ckptWhy));
           idleMin = 0;
           continue;
@@ -1063,6 +1166,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
           watching = null;
           if (!(late && (late.messages || []).some((m) => m.kind === "ready"))) return { slug, status: "failed", notes: "implementation agent exited too often", history, impl: done.impl };
           history.push(`impl gave up after the first push: ${done.impl.status}`);
+          gaveUp = true;
           reviewing = pushed = true;
           break;
         }
@@ -1082,13 +1186,45 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     }
     log(`${slug}: first push ready; review agent starting`);
     start("review", resuming && resuming.stage !== "impl" ? reviewerResume(ctx, L, "A previous review agent for this lane stopped (run restart).") : null);
+    if (gaveUp) await notifyGaveUp(ctx, slug);
+    const watchImpl = () => {
+      implWatch = agentAs(ctx, "coord", implWatchPrompt(ctx, L), { label: `implwatch:${slug}`, phase: "Coordinate", model: M.coord, schema: WAIT_SCHEMA }).catch(() => null).then((w) => ({ role: "watch", w }));
+    };
+    const endIdle = async (data, res) => {
+      try {
+        await endLane(ctx, slug, data);
+        if (implWatch) await implWatch;
+      } catch (e) {
+        log(`${slug}: could not end the lane through a coordinator: ${String(e).slice(0, 200)}`);
+      }
+      return res();
+    };
+    if (implIdle) watchImpl();
     for (let guard = 0; guard < 50; guard++) {
       const exitOf = (role2) => done[role2] && seen[role2] < runs[role2] ? { role: role2, n: runs[role2], r: done[role2] } : null;
       let ev = exitOf("review") || exitOf("impl");
       if (!ev) {
         const pending = ["impl", "review"].filter((role2) => !done[role2]).map((role2) => live[role2]);
+        if (implWatch) pending.push(implWatch);
         if (!pending.length) break;
         ev = await Promise.race(pending);
+      }
+      if (ev.role === "watch") {
+        guard--;
+        implWatch = null;
+        const w = ev.w;
+        if (w && w.stop) {
+          ctx.STOPPING = true;
+          continue;
+        }
+        const msgs = w ? (w.messages || []).map((m) => m.kind) : [];
+        if (msgs.some((k) => ["review", "ci", "conflict"].includes(k)) || !w && ++implWatchFails > 3) {
+          implIdle = false;
+          implWatchFails = 0;
+          log(`${slug}: ${msgs.join(", ") || "no watcher answer"} for the implementation box; starting an implementation agent`);
+          start("impl", implResume(ctx, L, ckptWhy));
+        } else if (!msgs.length) watchImpl();
+        continue;
       }
       const { role, r } = ev;
       seen[role] = ev.n;
@@ -1096,7 +1232,15 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         if (FINAL.includes(r.status)) {
           history.push(`review: ${r.status} — ${(r.summary || "").slice(0, 300)}`);
           log(`${slug}: ${r.status}${r.pr_number ? " (PR #" + r.pr_number + ")" : ""}${r.merge_sha ? " " + r.merge_sha : ""}`);
-          const res = () => ({ slug, status: r.status, pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r });
+          const gaveUpBlocked = r.status === "blocked" && fails.impl > RESTARTS;
+          const res = () => ({ slug, status: gaveUpBlocked ? "failed" : r.status, ...gaveUpBlocked ? { notes: GIVE_UP_REASON, record: true } : {}, pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r });
+          if (implIdle) {
+            if (r.status === "stopped") {
+              if (implWatch) await implWatch;
+              return res();
+            }
+            return endIdle({ reason: r.status, merge_sha: r.merge_sha || "" }, res);
+          }
           if (done.impl) return res();
           if (r.status === "stopped") {
             await live.impl;
@@ -1107,7 +1251,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         const implGone = done.impl && seen.impl === runs.impl && (FINAL.includes(done.impl.status) || fails.impl > RESTARTS);
         if (++fails.review > RESTARTS || implGone) {
           const res = () => ({ slug, status: "failed", notes: "review agent exited too often", history, impl: done.impl, review: r });
-          return done.impl ? res() : endWith({ reason: "failed" }, res);
+          return implIdle ? endIdle({ reason: "failed" }, res) : done.impl ? res() : endWith({ reason: "failed" }, res);
         }
         history.push(`review#${runs.review} exited: ${r.status}`);
         log(`${slug}: review agent exited (${r.status}); starting a replacement`);
@@ -1117,12 +1261,17 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       if (FINAL.includes(r.status)) continue;
       if (checkpointed(r)) {
         history.push(`impl#${runs.impl} checkpoint`);
-        start("impl", implResume(ctx, L, ckptWhy));
+        implIdle = true;
+        watchImpl();
         continue;
       }
       if (++fails.impl > RESTARTS) {
         history.push(`impl gave up: ${r.status}`);
-        if (!done.review) continue;
+        if (!done.review) {
+          log(`${slug}: implementation agent gave up; telling the review agent`);
+          await notifyGaveUp(ctx, slug);
+          continue;
+        }
         return { slug, status: "failed", notes: "implementation agent exited too often", history, impl: r, review: done.review };
       }
       history.push(`impl#${runs.impl} exited: ${r.status}`);
@@ -1136,7 +1285,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
   async function trackMain(ctx) {
     const { LANES, M, PLAN, RETRY, TRACK, rt: { log, parallel, phase } } = ctx;
     phase("Coordinate");
-    const st0 = await agentAs(ctx, "coord", statusPrompt(ctx), { label: "status", phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
+    const st0 = await agentAs(ctx, "coord", statusPrompt(ctx), { label: "status", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA });
     let STATE = parseLines(st0 && st0.lines);
     const laneSem = sem(LANES);
     const results = [];
@@ -1153,7 +1302,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       }
       const runOne = async (L) => {
         const prev = STATE[L.slug];
-        const retrying = RETRY.includes(L.slug) && !(prev && prev.status === "merged");
+        const retrying = (RETRY.includes(L.slug) || prev && prev.status === "skipped") && !(prev && prev.status === "merged");
         if (prev && DONE_BEFORE.includes(prev.status) && !retrying) return { slug: L.slug, status: prev.status, pr: prev.pr, resumed: true };
         const same = (L.deps || []).filter((d) => settled[d]);
         const sameSt = await Promise.all(same.map((d) => settled[d].p));
@@ -1163,11 +1312,11 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         });
         if (bad.length) {
           log(`${L.slug}: skipped, deps not merged: ${bad.join(", ")}`);
-          return { slug: L.slug, status: "skipped", notes: "deps not merged: " + bad.join(", ") };
+          return { slug: L.slug, status: "skipped", notes: "deps not merged: " + bad.join(", "), record: true };
         }
         const retryPrev = prev && retrying ? Object.assign({}, prev, { status: "active" }) : prev;
         if (prev && retrying) L.retriedFrom = prev.status;
-        const notStarted = { slug: L.slug, status: "stopped", notes: "run stopping: lane not started" };
+        const notStarted = { slug: L.slug, status: "stopped", notes: "run stopping: lane not started", record: true };
         if (ctx.STOPPING) return notStarted;
         return withHot(ctx, L.hot || [], () => laneSem(() => ctx.STOPPING ? notStarted : lifecycle(ctx, L, retryPrev, retrying)));
       };
@@ -1176,7 +1325,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         try {
           r = await runOne(L);
         } catch (e) {
-          r = { slug: L.slug, status: "failed", notes: String(e) };
+          r = { slug: L.slug, status: "failed", notes: String(e), record: true };
         }
         if (r.status === "stopped") ctx.STOPPING = true;
         settled[L.slug].res(r.status);
@@ -1184,10 +1333,11 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         return r;
       }));
       results.push(...rs.filter(Boolean));
+      const outcomes = rs.filter((r) => r && r.record).map((r) => ({ slug: r.slug, status: r.status, notes: r.notes }));
       log(`track ${TRACK}: wave ${wi + 1} done (${rs.filter((r) => r && r.status === "merged").length}/${mine.length} merged); waiting for the other tracks`);
       let b = null;
       for (let tries = 0; tries < 20; tries++) {
-        b = await agentAs(ctx, "coord", barrierPrompt(ctx, wi, wi === waves.length - 1), { label: `barrier:w${wi + 1}`, phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
+        b = await agentAs(ctx, "coord", barrierPrompt(ctx, wi, wi === waves.length - 1, outcomes), { label: `barrier:w${wi + 1}`, phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA });
         if (b && (b.passed || b.stop)) break;
       }
       if (!b || b.stop || !b.passed) {
@@ -1215,7 +1365,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     const { EPOCH, LANES, LANE_BY, M, RUN, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx;
     const grantedLane = (c) => c && !c.done && !c.stop && typeof c.lane === "string" && LANE_BY[c.lane] && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null;
     phase("Coordinate");
-    await agentAs(ctx, "coord", workerStartPrompt(ctx), { label: "release", phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA });
+    await agentAs(ctx, "coord", workerStartPrompt(ctx), { label: "release", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA });
     const active = /* @__PURE__ */ new Map();
     const results = [];
     let done = [];
@@ -1231,7 +1381,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         const sentFinals = finals;
         done = [];
         finals = [];
-        const c = await agentAs(ctx, "coord", claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, [...active.keys()], sentFinals), { label: "claim", phase: "Coordinate", model: M.coord, effort: "low", schema: CLAIM_SCHEMA });
+        const c = await agentAs(ctx, "coord", claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, [...active.keys()], sentFinals), { label: "claim", phase: "Coordinate", model: M.coord, schema: CLAIM_SCHEMA });
         const L = grantedLane(c);
         if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} without its grant for this worker and epoch${c.done || c.stop ? " and says it is done" : ""}: not started`);
         if (!c || !(L || c.stop || c.done || c.wait)) {
@@ -1279,7 +1429,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       for (const f of finals.splice(0)) await deliverFinal(ctx, f.slug, f.data);
       await Promise.race(active.values());
     }
-    const end = await agentAs(ctx, "coord", workerFinishPrompt(ctx, { finals, done, release: gaveUp }), { label: "finish", phase: "Coordinate", model: M.coord, effort: "low", schema: LINES_SCHEMA }).catch((e) => ({ error: e }));
+    const end = await agentAs(ctx, "coord", workerFinishPrompt(ctx, { finals, done, release: gaveUp }), { label: "finish", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA }).catch((e) => ({ error: e }));
     if (!end || end.error) for (const f of finals) await deliverFinal(ctx, f.slug, f.data);
     await Promise.all(exits);
     if (end && end.error) throw end.error;
@@ -1300,9 +1450,9 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
 
   // src/engine/main.ts
   function rolesUsed(c) {
-    if (c.ROLE === "merger") return ["coord", "merge", "deliver"];
-    if (c.ROLE === "helper") return ["coord", "deliver"].concat(Object.values(c.HELPERS_DEF).filter((h) => !h.agentType).map((h) => h.role || "scout"));
-    return ["coord", c.BRIEF ? "brief" : null, "impl", "review"];
+    const helpers = Object.values(c.HELPERS_DEF).filter((h) => !h.agentType).map((h) => h.role || "scout");
+    if (c.ROLE === "helper") return ["coord", "deliver"].concat(helpers);
+    return ["coord", "merge", "deliver", c.BRIEF ? "brief" : null, "impl", "review"].concat(helpers);
   }
   async function preflight(ctx) {
     const roles = [...new Set(rolesUsed(ctx).filter((r) => r && !ctx.DEFAULT_OK.has(r)))];
@@ -1317,13 +1467,13 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     }
     if (!missing.length) return;
     if (!missing.includes("coord")) {
-      await agentAs(ctx, "coord", stopPrompt(ctx, false), { label: "stop", phase: "Coordinate", effort: "low", schema: LINES_SCHEMA }).catch(() => null);
+      await agentAs(ctx, "coord", stopPrompt(ctx, false), { label: "stop", phase: "Coordinate", schema: LINES_SCHEMA }).catch(() => null);
     }
     throw new Error(MISSING + missing.map((r) => MISSING_TYPES(ctx, r)).join(" "));
   }
   async function main(rt, args) {
     const ctx = buildContext(args, rt);
-    await preflight(ctx);
+    if (ctx.PROBE) await preflight(ctx);
     if (ctx.ROLE === "merger") return await mergerMain(ctx);
     if (ctx.ROLE === "helper") return await helperMain(ctx);
     if (ctx.ROLE === "worker") return await workerMain(ctx);

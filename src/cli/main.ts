@@ -13,7 +13,7 @@ import { Config, NO_STATE_COMMANDS, STATE_REQUIRED, stateFromEnv } from './confi
 import type { Env } from './config.ts'
 import { adoptSilently } from './adopt.ts'
 import { cmdAgents } from './agents.ts'
-import { cmdAnswer, cmdAnswerWait, cmdAsk, cmdRequest, cmdTake } from './brokers.ts'
+import { cmdAnswer, cmdAnswerWait, cmdAsk, cmdRequest, cmdRetire, cmdTake } from './brokers.ts'
 import { cmdBarrier, cmdFinishTrack, cmdLock, cmdPause, cmdResume, cmdStop, cmdStopcheck } from './coord.ts'
 import { CliError, UsageError } from './errors.ts'
 import { cmdGate, cmdOwnerApprove } from './gates.ts'
@@ -22,6 +22,8 @@ import { cmdCiWait, cmdPrState } from './github.ts'
 import { cmdLanded } from './landed.ts'
 import type { Ctx, Streams } from './io.ts'
 import { LockError } from './lock.ts'
+import { beginCall } from './metrics.ts'
+import { cmdMetrics } from './metrics-report.ts'
 import { cmdDrain, cmdRecv, cmdSend, cmdState, cmdStatus } from './mailbox.ts'
 import { cmdClaim, cmdGraph, cmdReleaseWorker, cmdValidate } from './plan.ts'
 import { cmdProfile } from './profile.ts'
@@ -43,6 +45,7 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   'answer-wait': cmdAnswerWait,
   answer: cmdAnswer,
   take: cmdTake,
+  retire: cmdRetire,
   request: cmdRequest,
   lock: cmdLock,
   barrier: cmdBarrier,
@@ -56,6 +59,7 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   claim: cmdClaim,
   'release-worker': cmdReleaseWorker,
   agents: cmdAgents,
+  metrics: cmdMetrics,
   profile: cmdProfile,
   worktree: cmdWorktree,
   'pr-state': cmdPrState,
@@ -80,6 +84,14 @@ export interface MainOptions {
   handlers?: Readonly<Record<string, Handler>>
 }
 
+/** The exit status a thrown error maps to. */
+function exitCodeOf(e: unknown): number {
+  if (e instanceof UsageError) return 2
+  if (e instanceof CliError) return e.code
+  if (e instanceof LockError) return e.exitCode
+  return 1
+}
+
 /** Run one command line; returns the exit status. Never throws. */
 export async function main(argv: readonly string[], opts: MainOptions): Promise<number> {
   const { io } = opts
@@ -97,24 +109,28 @@ export async function main(argv: readonly string[], opts: MainOptions): Promise<
     if (!handler) throw new CliError(`lw ${a.cmd}: not available in this version of the Node CLI yet`)
     const stopRun = typeof a.run === 'string' && a.run ? a.run : null
     const ctx: Ctx = { config, stopRun, io, env: opts.env, cwd: opts.cwd, cliPath: opts.cliPath }
+    const call = beginCall(ctx, a)
+    if (call) ctx.io = call.io
     // A run this CLI works on is adopted silently, unless the Python CLI started it (adopt.ts).
     if (stopRun) adoptSilently(ctx, stopRun)
-    return (await handler(a, ctx)) ?? 0
+    let code: number
+    try {
+      code = (await handler(a, ctx)) ?? 0
+    } catch (e) {
+      call?.end(exitCodeOf(e))
+      throw e
+    }
+    call?.end(code)
+    return code
   } catch (e) {
     if (e instanceof UsageError) {
       io.stderr(`${e.usage}\n${e.prog}: error: ${e.message}\n`)
-      return 2
-    }
-    if (e instanceof CliError) {
+    } else if (e instanceof CliError || e instanceof LockError) {
       io.stderr(`${e.message}\n`)
-      return e.code
+    } else {
+      io.stderr(`lw: internal error: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`)
     }
-    if (e instanceof LockError) {
-      io.stderr(`${e.message}\n`)
-      return e.exitCode
-    }
-    io.stderr(`lw: internal error: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`)
-    return 1
+    return exitCodeOf(e)
   }
 }
 
