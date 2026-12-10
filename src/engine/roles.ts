@@ -4,7 +4,7 @@ import { claimGrant } from '../shared/names.ts'
 import { DONE_BEFORE, SATISFIED } from '../shared/status.ts'
 import type { RunContext } from './context.ts'
 import { deliverFinal, lifecycle, parseLines } from './lifecycle.ts'
-import { type Final, barrierPrompt, claimPrompt, statusPrompt, workerFinishPrompt, workerStartPrompt } from './prompts/coord.ts'
+import { type Final, barrierPrompt, claimPrompt, laneReportPrompt, statusPrompt, workerFinishPrompt, workerStartPrompt } from './prompts/coord.ts'
 import { sem, withHot } from './sync.ts'
 
 export async function trackMain(ctx: RunContext) {
@@ -92,14 +92,41 @@ export async function workerMain(ctx: RunContext) {
   let finished = false
   let fails = 0
   log(`worker ${TRACK}: claiming lanes, ${LANES} at a time`)
+  // The claim in flight. With lanes running it polls for WAIT_CALLS waits (one agent per
+  // WAIT_CALLS x WAIT_SECS while nothing is claimable) and the loop races it against the lanes; a
+  // lane that ends meanwhile is reported by a short agent, never by a second claim (two claims of
+  // one worker could be granted the same lane). `claimed` is its answer once it returned.
+  let claim: Promise<any> | null = null
+  let claimed: { c: any, sent: any, sentFinals: Final[] } | null = null
+  const reports: Promise<any>[] = [] // short agents reporting lanes that ended during a claim
   for (;;) {
-    if (!finished && !ctx.STOPPING && active.size < LANES) {
+    if (!claim && !finished && !ctx.STOPPING && active.size < LANES) {
       // Lanes that finish while this call runs land in `done` again; only what it carries is cleared.
       const sent: any = done
       const sentFinals = finals
       done = []
       finals = []
-      const c = await agentAs(ctx, 'coord', claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, [...active.keys()], sentFinals), { label: 'claim', phase: 'Coordinate', model: M.coord, schema: CLAIM_SCHEMA })
+      claim = agentAs(ctx, 'coord', claimPrompt(ctx, sent, WAIT_CALLS, [...active.keys()], sentFinals), { label: 'claim', phase: 'Coordinate', model: M.coord, schema: CLAIM_SCHEMA })
+        .then(c => { claimed = { c, sent, sentFinals }; return c })
+    }
+    if (claim) {
+      await Promise.race([claim, ...active.values()])
+      if (!claimed) {
+        // A lane ended while the claim polls: its final and --done go out now, not after the claim.
+        if (done.length || finals.length) {
+          const sent: any = done
+          const sentFinals = finals
+          done = []
+          finals = []
+          reports.push(agentAs(ctx, 'coord', laneReportPrompt(ctx, { finals: sentFinals, done: sent }), { label: 'report', phase: 'Coordinate', model: M.coord, schema: LINES_SCHEMA })
+            .catch(() => null)
+            .then(r => { if (!r) { done = sent.concat(done); finals = sentFinals.concat(finals) } })) // again with the next claim, or the finish
+        }
+        continue
+      }
+      const { c, sent, sentFinals } = claimed as { c: any, sent: any, sentFinals: Final[] }
+      claim = null
+      claimed = null
       const L = grantedLane(c)
       if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} without its grant for this worker and epoch${c.done || c.stop ? ' and says it is done' : ''}: not started`)
       if (!c || !(L || c.stop || c.done || c.wait)) {
@@ -146,6 +173,8 @@ export async function workerMain(ctx: RunContext) {
     for (const f of finals.splice(0)) await deliverFinal(ctx, f.slug, f.data)
     await Promise.race(active.values())
   }
+  // The reports under way land before the finish agent reads `done` and `finals`.
+  await Promise.all(reports)
   // One agent ends the worker: the finals left, the lanes finished since the last claim, and the
   // release of every claim this worker still holds, whatever ended it (stop, done, a claim step that
   // gave up): a claim whose answer was lost or never started stays open under an ended worker

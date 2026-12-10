@@ -373,6 +373,10 @@ Run only these Bash commands, in this order, each once in its own Bash call (tim
 2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r2 --worker w2 --epoch 1 --retry beta --done beta=failed --record-only --wait 0
 3. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright release-worker --run r2 --worker w2 --epoch 1
 4. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run r2 --epoch 1 --track w2
+======== laneReportPrompt(final, record) ========
+Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
+1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane beta --box impl --kind final --once --data '{"reason":"merged","merge_sha":"it\u0027s-abc123"}' --set status=merged
+2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r2 --worker w2 --epoch 1 --retry beta --done beta=merged --record-only --wait 0
 ======== stopPrompt(preflight) ========
 Run only this Bash command (timeout 600000), copied exactly, and return lines []: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright stop --run r2
 ======== stopPrompt(broker) ========

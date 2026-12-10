@@ -98,6 +98,20 @@ export function workerStartPrompt(c: RunConfig) {
   return `Run only this Bash command (timeout 600000), copied exactly, and return its "lines" array verbatim (empty if absent): ${lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })}`
 }
 
+// The finals to deliver and the lanes to record with --record-only (it claims nothing).
+const reportSteps = (c: RunConfig, o: { finals?: readonly Final[], done?: readonly string[] }) => [
+  ...(o.finals || []).map(f => finalLine(c, f)),
+  ...((o.done || []).length ? [lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry: c.RETRY.length ? c.RETRY : undefined, done: o.done, recordOnly: true, wait: 0 })] : []),
+]
+
+// A lane of a worker ends while that worker's long claim is still polling: this agent delivers the
+// final and records the lane (--record-only) at once instead of after the claim returns. It never
+// claims: a second claim next to the one in flight could be granted the same lane twice.
+export function laneReportPrompt(c: RunConfig, o: { finals?: readonly Final[], done?: readonly string[] }) {
+  return `Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
+${reportSteps(c, o).map((s, i) => `${i + 1}. ${s}`).join('\n')}`
+}
+
 // The worker's last coordinator agent: the finals not delivered yet, the lanes finished since the
 // last claim (--record-only), the release of every claim this worker still holds (a lane claimed
 // whose answer was lost or never started: it would stay open under an ended worker, and other workers
@@ -106,8 +120,7 @@ export function workerStartPrompt(c: RunConfig) {
 export function workerFinishPrompt(c: RunConfig, o: { finals?: readonly Final[], done?: readonly string[] } = {}) {
   const finish = lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })
   const steps = [
-    ...(o.finals || []).map(f => finalLine(c, f)),
-    ...((o.done || []).length ? [lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry: c.RETRY.length ? c.RETRY : undefined, done: o.done, recordOnly: true, wait: 0 })] : []),
+    ...reportSteps(c, o),
     lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH }),
   ]
   return `Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:

@@ -651,11 +651,18 @@ Return the fields of the last output that are in your schema (lane, grant, prev_
   function workerStartPrompt(c) {
     return `Run only this Bash command (timeout 600000), copied exactly, and return its "lines" array verbatim (empty if absent): ${lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })}`;
   }
+  var reportSteps = (c, o) => [
+    ...(o.finals || []).map((f) => finalLine(c, f)),
+    ...(o.done || []).length ? [lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry: c.RETRY.length ? c.RETRY : void 0, done: o.done, recordOnly: true, wait: 0 })] : []
+  ];
+  function laneReportPrompt(c, o) {
+    return `Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
+${reportSteps(c, o).map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
+  }
   function workerFinishPrompt(c, o = {}) {
     const finish = lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK });
     const steps = [
-      ...(o.finals || []).map((f) => finalLine(c, f)),
-      ...(o.done || []).length ? [lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry: c.RETRY.length ? c.RETRY : void 0, done: o.done, recordOnly: true, wait: 0 })] : [],
+      ...reportSteps(c, o),
       lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })
     ];
     return `Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
@@ -1375,13 +1382,40 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     let finished = false;
     let fails = 0;
     log(`worker ${TRACK}: claiming lanes, ${LANES} at a time`);
+    let claim = null;
+    let claimed = null;
+    const reports = [];
     for (; ; ) {
-      if (!finished && !ctx.STOPPING && active.size < LANES) {
+      if (!claim && !finished && !ctx.STOPPING && active.size < LANES) {
         const sent = done;
         const sentFinals = finals;
         done = [];
         finals = [];
-        const c = await agentAs(ctx, "coord", claimPrompt(ctx, sent, active.size ? 1 : WAIT_CALLS, [...active.keys()], sentFinals), { label: "claim", phase: "Coordinate", model: M.coord, schema: CLAIM_SCHEMA });
+        claim = agentAs(ctx, "coord", claimPrompt(ctx, sent, WAIT_CALLS, [...active.keys()], sentFinals), { label: "claim", phase: "Coordinate", model: M.coord, schema: CLAIM_SCHEMA }).then((c) => {
+          claimed = { c, sent, sentFinals };
+          return c;
+        });
+      }
+      if (claim) {
+        await Promise.race([claim, ...active.values()]);
+        if (!claimed) {
+          if (done.length || finals.length) {
+            const sent2 = done;
+            const sentFinals2 = finals;
+            done = [];
+            finals = [];
+            reports.push(agentAs(ctx, "coord", laneReportPrompt(ctx, { finals: sentFinals2, done: sent2 }), { label: "report", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA }).catch(() => null).then((r) => {
+              if (!r) {
+                done = sent2.concat(done);
+                finals = sentFinals2.concat(finals);
+              }
+            }));
+          }
+          continue;
+        }
+        const { c, sent, sentFinals } = claimed;
+        claim = null;
+        claimed = null;
         const L = grantedLane(c);
         if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} without its grant for this worker and epoch${c.done || c.stop ? " and says it is done" : ""}: not started`);
         if (!c || !(L || c.stop || c.done || c.wait)) {
@@ -1429,6 +1463,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       for (const f of finals.splice(0)) await deliverFinal(ctx, f.slug, f.data);
       await Promise.race(active.values());
     }
+    await Promise.all(reports);
     const end = await agentAs(ctx, "coord", workerFinishPrompt(ctx, { finals, done }), { label: "finish", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA }).catch((e) => ({ error: e }));
     if (!end || end.error) for (const f of finals) await deliverFinal(ctx, f.slug, f.data);
     await Promise.all(exits);
