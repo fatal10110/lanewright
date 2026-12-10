@@ -6,7 +6,7 @@ import { buildConfig, type RunConfig } from '../../src/engine/context.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from '../../src/engine/prompts/lane.ts'
 import { deliverPrompt, helperPrompt, mergePrompt, retirePrompt, takePrompt } from '../../src/engine/prompts/broker.ts'
 import {
-  barrierPrompt, claimPrompt, deliverFinalPrompt, giveUpPrompt, implWatchPrompt, laneEndPrompt, retryDrainPrompt, statusPrompt, stopPrompt, watchPrompt, workerFinishPrompt,
+  barrierPrompt, claimPrompt, deliverFinalPrompt, giveUpPrompt, implWatchPrompt, laneEndPrompt, laneReportPrompt, retryDrainPrompt, statusPrompt, stopPrompt, watchPrompt, workerFinishPrompt,
   workerStartPrompt,
 } from '../../src/engine/prompts/coord.ts'
 
@@ -107,6 +107,7 @@ export function prompts(c: RunConfig, L: any): Array<[string, string]> {
     ['workerFinishPrompt', workerFinishPrompt(c)],
     ['workerFinishPrompt(record only)', workerFinishPrompt(c, { done: ['beta=merged'] })],
     ['workerFinishPrompt(final, record)', workerFinishPrompt(c, { finals: [{ slug: 'beta', data: { reason: 'failed' } }], done: ['beta=failed'] })],
+    ['laneReportPrompt(final, record)', laneReportPrompt(c, { finals: [{ slug: 'beta', data: { reason: 'merged', merge_sha: "it's-abc123" } }], done: ['beta=merged'] })],
     ['stopPrompt(preflight)', stopPrompt(c, false)],
     ['stopPrompt(broker)', stopPrompt(c, true)],
     ['takePrompt(first take)', takePrompt(c, 'merge', true, false, [], [])],
