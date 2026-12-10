@@ -106,7 +106,7 @@ export function prompts(c: RunConfig, L: any): Array<[string, string]> {
     ['workerStartPrompt', workerStartPrompt(c)],
     ['workerFinishPrompt', workerFinishPrompt(c)],
     ['workerFinishPrompt(record only)', workerFinishPrompt(c, { done: ['beta=merged'] })],
-    ['workerFinishPrompt(final, record, release)', workerFinishPrompt(c, { finals: [{ slug: 'beta', data: { reason: 'failed' } }], done: ['beta=failed'], release: true })],
+    ['workerFinishPrompt(final, record)', workerFinishPrompt(c, { finals: [{ slug: 'beta', data: { reason: 'failed' } }], done: ['beta=failed'], })],
     ['stopPrompt(preflight)', stopPrompt(c, false)],
     ['stopPrompt(broker)', stopPrompt(c, true)],
     ['takePrompt(first take)', takePrompt(c, 'merge', true, false, [], [])],

@@ -263,7 +263,15 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   one took. It starts a new helper broker once the dead one's has not polled for 10 minutes and a
   helper request waits or was taken and never answered; that broker's first take re-serves them. (A `role: "helper"` Workflow still runs a standalone helper broker, for a run launched
   that way.) A crashed worker or track is relaunched alone with the same `epoch`: a
-  worker first releases the lanes its dead instance claimed and resumes them.
+  worker first releases the lanes its dead instance claimed and resumes them. A worker that
+  ends normally (done, stop, or a claim step that gave up) releases the lanes it still holds in its
+  last agent, after recording the finished ones (`lw claim --record-only --done`, then
+  `lw release-worker`), so the other workers take them in the same epoch. To spot a lane held by a
+  worker that is gone: `lw status` shows it `active` with no stage and no PR for longer than a first
+  push takes, and `<run>/lanes/<slug>/state.json` holds a `claim` (`worker`, `epoch`, no `done`) of a
+  worker whose Workflow has ended while the other workers wait (`lw claim` answers `wait`). Relaunch
+  that worker alone with the same `epoch`: its first agent runs `lw release-worker`. (A Workflow that
+  was killed cannot release; only the relaunch frees its claims.)
 - Waves and tracks: a lane whose dep did not merge (an `awaiting_owner` dep included) is
   `skipped`, recorded in the state; a relaunch with a new epoch checks it again and runs it once
   its deps have merged, with no `retry`. A `failed` lane runs again only when listed in `retry`.
