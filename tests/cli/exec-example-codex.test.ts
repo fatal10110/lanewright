@@ -43,8 +43,10 @@ function world() {
   writeFileSync(task, 'change the thing\nacceptance: it works\n')
   return { dir, bin, task, wt: join(dir, 'wt') }
 }
+// bash by absolute path, so a test can run the script with a PATH that holds no tools at all.
+const bash = spawnSync('sh', ['-c', 'command -v bash'], { encoding: 'utf8' }).stdout.trim()
 const run = (args: string[], path: string, extra: Record<string, string> = {}) =>
-  spawnSync('bash', [script, ...args], { encoding: 'utf8', env: { PATH: path, HOME: tmp, ...extra } })
+  spawnSync(bash, [script, ...args], { encoding: 'utf8', env: { PATH: path, HOME: tmp, ...extra } })
 const argv = (bin: string) => readFileSync(join(bin, 'argv.txt'), 'utf8').trimEnd().split('\n')
 
 test('write mode: workspace-write sandbox, task on stdin, last message on stdout', () => {
@@ -97,8 +99,8 @@ test('errors: one line on stderr, non-zero exit', () => {
   assert.notEqual(noTask.status, 0)
   assert.match(noTask.stderr, /^codex-exec: task file '.*nope\.md' not found\n$/)
 
-  const bare = '/usr/bin:/bin'
-  assert.equal(spawnSync('bash', ['-c', 'command -v codex'], { env: { PATH: bare } }).status, 1, 'this host has no codex on the bare PATH')
+  const bare = join(w.dir, 'empty')
+  mkdirSync(bare)
   const noCodex = run(['write', w.task, w.wt], bare)
   assert.notEqual(noCodex.status, 0)
   assert.match(noCodex.stderr, /^codex-exec: codex is not on PATH.*\n$/)
