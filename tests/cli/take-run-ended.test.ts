@@ -89,3 +89,13 @@ test('a lane waiting for the owner: the take stops, an owner approval then relau
   assert.equal(r.stop, false)
   assert.deepEqual((r.events as Json[]).map((e) => (e as { from: string }).from), ['b/owner'])
 })
+
+test('a call shorter than two polls (the engine confirm wait) still stops when the run ended on every poll', (t) => {
+  const c = new TakeCase(t)
+  c.env.LW_POLL = '1'
+  c.plan('a')
+  c.put('a', { status: 'merged' })
+  assert.deepEqual(c.take([], 0.2), { events: [], timeout: false, stop: true })
+  c.put('a', { status: 'active', stage: 'merge' })
+  assert.deepEqual(c.take([], 0.2), { events: [], timeout: true, stop: false })
+})

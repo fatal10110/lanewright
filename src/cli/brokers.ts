@@ -295,6 +295,13 @@ export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
       return
     }
     if (nowSecs() >= deadline) {
+      // A call too short for two polls (a long LW_POLL, the engine's short confirm wait) still stops when
+      // the ended state held on every poll it made: otherwise a stop that needs confirming never ends.
+      if (endedPolls >= 1) {
+        rmSync(alive, { force: true })
+        out(ctx, { events: [], timeout: false, stop: true })
+        return
+      }
       out(ctx, { events: [], timeout: true, stop: false })
       return
     }

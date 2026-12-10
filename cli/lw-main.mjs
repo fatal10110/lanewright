@@ -2311,6 +2311,11 @@ async function cmdTake(a, ctx) {
       return;
     }
     if (nowSecs() >= deadline) {
+      if (endedPolls >= 1) {
+        rmSync2(alive, { force: true });
+        out(ctx, { events: [], timeout: false, stop: true });
+        return;
+      }
       out(ctx, { events: [], timeout: true, stop: false });
       return;
     }
