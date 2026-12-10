@@ -3427,11 +3427,21 @@ function shellParts(cmd) {
   endPart();
   return parts;
 }
+function sedRunsOrWrites(script) {
+  const sCmd = /s([^\s\w\\])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1([a-zA-Z0-9]*)/g;
+  for (const m of script.matchAll(sCmd)) if (/[weW]/.test(m[2])) return true;
+  const bare = script.replace(sCmd, "s").replace(/\/(?:\\.|[^/\\])*\//g, "");
+  return /(^|[;{}\n!\s\d$,])[wWe](?![a-zA-Z])/.test(bare);
+}
 function readOnlyPart(w) {
   const cmd = w[0];
   const args = w.slice(1);
   if (!READ_ONLY_COMMANDS.includes(cmd)) return false;
-  if (cmd === "sed") return !args.some((a) => a === "--in-place" || /^-[a-zA-Z]*i/.test(a) || a.startsWith("--in-place="));
+  if (cmd === "sed") {
+    return !args.some(
+      (a) => a === "--in-place" || a.startsWith("--in-place=") || a === "--file" || a.startsWith("--file=") || /^-[a-zA-Z]*[if]/.test(a) || sedRunsOrWrites(a.replace(/^--expression=/, ""))
+    );
+  }
   if (cmd === "find") return !args.some((a) => ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"].includes(a));
   if (cmd === "rg" || cmd === "grep") return !args.some((a) => a === "--pre" || a.startsWith("--pre="));
   if (cmd === "git") {
@@ -3439,7 +3449,8 @@ function readOnlyPart(w) {
     while (args[i] === "-C" && i + 1 < args.length) i += 2;
     const sub = args[i];
     if (sub === void 0 || !READ_ONLY_GIT.includes(sub)) return false;
-    return !args.some((a) => a === "--output" || a.startsWith("--output="));
+    if (args.some((a) => a === "--output" || a.startsWith("--output="))) return false;
+    return !(sub === "grep" && args.some((a) => a === "--open-files-in-pager" || a.startsWith("--open-files-in-pager=") || /^-[a-zA-Z]*O/.test(a)));
   }
   if (cmd === "gh") {
     if (args[0] !== "api") return false;

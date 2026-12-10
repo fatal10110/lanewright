@@ -141,10 +141,11 @@ const roleOf = (agentType: unknown): string => {
  *      `tee`. Quoted text (`rg '->' src`, `rg 'a|b'`) is not an operator.
  *    - The line is split on `&&`, `||`, `;`, `|` and newlines (a lone `&`, a background job, is rejected); the first word of every part must be one
  *      of `READ_ONLY_COMMANDS`, and the part must pass that command's own rule below.
- *    - `sed` without `-i` (or `--in-place`); `find` without `-delete`, `-exec`, `-execdir`, `-ok`,
+ *    - `sed` without `-i` (or `--in-place`), `-f`/`--file`, and with no script that can write or run a
+ *      program (`w`/`W`/`e` as a command, or as a flag of `s`: see `sedRunsOrWrites`); `find` without `-delete`, `-exec`, `-execdir`, `-ok`,
  *      `-fprint` or `-fls`; `rg` and `grep` without `--pre`; `git` (after `-C <dir>`) only
  *      `diff`, `log`, `show`, `status`, `rev-parse`, `ls-files`, `grep`, `blame`, `cat-file`, `merge-base`
- *      and `describe`, without `--output`; `gh` only `api` with no field or body flag (`-f`, `-F`,
+ *      and `describe`, without `--output` and (for `grep`) without `-O` or `--open-files-in-pager`; `gh` only `api` with no field or body flag (`-f`, `-F`,
  *      `--field`, `--raw-field`, `--input`: any of them makes `gh api` a POST), no `-X`/`--method`
  *      other than GET, and not the `graphql` endpoint.
  *    - Left out on purpose: `node`, `npm`, `lw` (`recv` and `send` change the run's state), `awk`,
@@ -225,11 +226,28 @@ function shellParts(cmd: string): string[][] | null {
   return parts
 }
 
+/**
+ * Whether a `sed` script argument may write a file or run a program: the `w` and `W` commands, the GNU
+ * `e` command, and the `w`/`e` flags of `s`. Conservative: a script it cannot tell apart counts as
+ * writing, so the batching count stays a lower bound. Regex addresses and `s` bodies are stripped
+ * first, so `sed -n '/error/p'` is still read-only.
+ */
+function sedRunsOrWrites(script: string): boolean {
+  const sCmd = /s([^\s\w\\])(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1([a-zA-Z0-9]*)/g
+  for (const m of script.matchAll(sCmd)) if (/[weW]/.test(m[2]!)) return true
+  const bare = script.replace(sCmd, 's').replace(/\/(?:\\.|[^/\\])*\//g, '')
+  return /(^|[;{}\n!\s\d$,])[wWe](?![a-zA-Z])/.test(bare)
+}
+
 function readOnlyPart(w: string[]): boolean {
   const cmd = w[0]!
   const args = w.slice(1)
   if (!READ_ONLY_COMMANDS.includes(cmd)) return false
-  if (cmd === 'sed') return !args.some((a) => a === '--in-place' || /^-[a-zA-Z]*i/.test(a) || a.startsWith('--in-place='))
+  if (cmd === 'sed') {
+    return !args.some(
+      (a) => a === '--in-place' || a.startsWith('--in-place=') || a === '--file' || a.startsWith('--file=') || /^-[a-zA-Z]*[if]/.test(a) || sedRunsOrWrites(a.replace(/^--expression=/, '')),
+    )
+  }
   if (cmd === 'find') return !args.some((a) => ['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-fprintf', '-fls'].includes(a))
   if (cmd === 'rg' || cmd === 'grep') return !args.some((a) => a === '--pre' || a.startsWith('--pre='))
   if (cmd === 'git') {
@@ -237,7 +255,8 @@ function readOnlyPart(w: string[]): boolean {
     while (args[i] === '-C' && i + 1 < args.length) i += 2
     const sub = args[i]
     if (sub === undefined || !READ_ONLY_GIT.includes(sub)) return false
-    return !args.some((a) => a === '--output' || a.startsWith('--output='))
+    if (args.some((a) => a === '--output' || a.startsWith('--output='))) return false
+    return !(sub === 'grep' && args.some((a) => a === '--open-files-in-pager' || a.startsWith('--open-files-in-pager=') || /^-[a-zA-Z]*O/.test(a)))
   }
   if (cmd === 'gh') {
     if (args[0] !== 'api') return false
