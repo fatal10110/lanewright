@@ -37,6 +37,7 @@ test('50. A laneModels rule with implExecutor / reviewExecutor: the block appear
   const rev: string = w.rev['core-one'].prompts[0]
   assert.ok(rev.includes(REVIEW) && rev.includes('--mode read'))
   assert.ok(rev.includes('verify each finding against the code before you post it') && rev.includes('git -C') && rev.includes('not in '))
+  assert.ok(rev.includes('return status stopped (no final message)') && !rev.includes('STOP rule'), 'the review block has its own stop clause')
   assert.ok(sc['core-one'].prompts.every((p: string) => !/executor/i.test(p) && !p.includes(' exec --')), 'no implementation block for a review-only lane')
 
   assert.ok(sc.plain.prompts.concat(w.rev.plain.prompts).every((p: string) => !/executor/i.test(p) && !p.includes(' exec --')), 'a lane no rule matches')
@@ -64,5 +65,5 @@ test('50b. A rule naming an executor the profile does not define, or one without
   const { w } = await run({ run: 'sim', track: 'A', plan, profile, restarts: 0 }, sc)
   assert.ok(sc['a-one'].prompts.every((p: string) => !/executor/i.test(p)))
   const rev: string = w.rev['b-one'].prompts[0]
-  assert.ok(rev.includes('has no read mode, so skip it') && !rev.includes('--mode read'))
+  assert.ok(!/executor|second opinion/i.test(rev) && !rev.includes('--mode read'))
 })
