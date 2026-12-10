@@ -123,8 +123,9 @@ export function workerFinishPrompt(c: RunConfig, o: { finals?: readonly Final[],
     ...reportSteps(c, o),
     lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH }),
   ]
-  return `Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
-${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join('\n')}`
+  return `These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly:
+${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join('\n')}
+Return lines [] and finished set to the "finished" value of the JSON the last command printed. If you did not run the last command, leave finished out.`
 }
 
 // The run-wide stop a preflight or a failing broker issues.

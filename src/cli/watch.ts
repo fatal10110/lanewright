@@ -9,9 +9,9 @@ import type { Args } from './args.ts'
 import { readJson, writeAtomic } from './fsx.ts'
 import { out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
-import { allStates, asObj, isObj, unclaimed } from './mailbox.ts'
+import { runEnded } from './coord.ts'
+import { allStates, asObj, unclaimed } from './mailbox.ts'
 import type { Obj } from './mailbox.ts'
-import { planLanes, runPlan } from './plan.ts'
 import { pyGet, pyJson, pySortKeys, pyStr } from './pycompat.ts'
 import { LockBudget, nowSecs, poll, waitSecs } from './wait.ts'
 
@@ -33,12 +33,6 @@ function snapshot(st: Obj, stateOf: ReadonlyMap<string, Obj>): Seen {
     pr: str(st.pr),
     waits: waiting ? `${blocker}: ${str(w.why)}` : '',
   }
-}
-
-/** Every planned lane is finished (stopped lanes are not: a relaunch resumes them); false without a plan. */
-function runEnded(ctx: Ctx, run: unknown, stateOf: ReadonlyMap<string, Obj>): boolean {
-  const slugs = planLanes(runPlan(ctx, run)).filter(isObj).map((l) => String(l.slug))
-  return slugs.length > 0 && slugs.every((s) => FINISHED.has(stateOf.get(s)?.status as string))
 }
 
 /** The changes since the cursor, and the cursor to store once they are reported. */

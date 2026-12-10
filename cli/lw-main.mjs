@@ -1961,6 +1961,10 @@ function trackDir(ctx, run, epoch2) {
 function tracksFinished(ctx, run, epoch2, tracks) {
   return tracks.every((t) => exists(join9(trackDir(ctx, run, epoch2), `${check(t, NAME_RE, "track")}.finished`)));
 }
+function runEnded(ctx, run, stateOf = new Map(allStates(ctx, run))) {
+  const slugs = planLanes(runPlan(ctx, run)).filter(isObj2).map((l) => String(l.slug));
+  return slugs.length > 0 && slugs.every((s) => FINISHED.has(stateOf.get(s)?.status));
+}
 async function cmdLock(a, ctx) {
   const name = check(a.name, NAME_RE, "lock name");
   const budget = new LockBudget(a.wait);
@@ -2095,6 +2099,7 @@ async function cmdStopcheck(a, ctx) {
 // src/cli/brokers.ts
 var BROKER_STALE_SEC = 60 * 60;
 var TAKEN_MAX_SEC = 4 * 60 * 60;
+var RUN_ENDED_POLLS = 2;
 var HELPER_WATCH_STALE_SEC = 10 * 60;
 var errCode2 = (e) => e?.code;
 function moveIfThere(src, dst) {
@@ -2268,6 +2273,7 @@ async function cmdTake(a, ctx) {
   const helperTypes = a.helpers && a.broker === "merge" ? brokerTypes(ctx, "helper") : [];
   const alive = join10(runDir(ctx, a.run), `broker-${a.broker}.alive`);
   const deadline = nowSecs() + waitSecs(a.wait);
+  let endedPolls = 0;
   for (; ; ) {
     touch(alive);
     const events = [];
@@ -2294,11 +2300,22 @@ async function cmdTake(a, ctx) {
       out(ctx, { events: [], timeout: false, stop: false, helpers: true });
       return;
     }
-    if (stopRequested(ctx, a.run) || tracks.length && tracksFinished(ctx, a.run, a.epoch, tracks)) {
+    endedPolls = runEnded(ctx, a.run) && !helperOrphaned(ctx, a.run, ["merge"]) ? endedPolls + 1 : 0;
+    if (stopRequested(ctx, a.run)) {
+      out(ctx, { events: [], timeout: false, stop: true });
+      return;
+    }
+    if (tracks.length && tracksFinished(ctx, a.run, a.epoch, tracks) || endedPolls >= RUN_ENDED_POLLS) {
+      rmSync2(alive, { force: true });
       out(ctx, { events: [], timeout: false, stop: true });
       return;
     }
     if (nowSecs() >= deadline) {
+      if (endedPolls >= 1) {
+        rmSync2(alive, { force: true });
+        out(ctx, { events: [], timeout: false, stop: true });
+        return;
+      }
       out(ctx, { events: [], timeout: true, stop: false });
       return;
     }
@@ -4284,10 +4301,6 @@ function snapshot(st, stateOf) {
     pr: str(st.pr),
     waits: waiting ? `${blocker}: ${str(w.why)}` : ""
   };
-}
-function runEnded(ctx, run, stateOf) {
-  const slugs = planLanes(runPlan(ctx, run)).filter(isObj2).map((l) => String(l.slug));
-  return slugs.length > 0 && slugs.every((s) => FINISHED.has(stateOf.get(s)?.status));
 }
 function diff(states, cursor) {
   const stateOf = new Map(states);

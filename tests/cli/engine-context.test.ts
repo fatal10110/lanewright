@@ -86,7 +86,7 @@ test('the arguments are checked when the context is built', () => {
 test('a prompt is a pure function: a hand-built context is enough', () => {
   const c = { MB: 'node /p/lw.mjs --state /s', RUN: 'r9', EPOCH: '3', TRACK: 'w2' } as RunConfig
   assert.equal(statusPrompt(c), 'Run exactly this Bash command (timeout 600000) and return its "lines" array verbatim: node /p/lw.mjs --state /s status --run r9')
-  assert.match(workerFinishPrompt(c), /lw\.mjs --state \/s finish-track --run r9 --epoch 3 --track w2$/)
+  assert.match(workerFinishPrompt(c), /lw\.mjs --state \/s finish-track --run r9 --epoch 3 --track w2\n/)
 })
 
 test('no engine module keeps run state: no export let, no setters, prompts read no runtime or mutable state', () => {

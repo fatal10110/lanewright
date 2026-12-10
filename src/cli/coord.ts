@@ -5,6 +5,7 @@ import { mkdirSync, rmSync, unlinkSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { NAME_RE, reviewWorktreeName } from '../shared/names.ts'
+import { FINISHED } from '../shared/status.ts'
 import { markAdopted } from './adopt.ts'
 import type { Args } from './args.ts'
 import { exists, globSorted, readJson, resolvePath, touch, writeAtomic } from './fsx.ts'
@@ -13,6 +14,8 @@ import type { Ctx } from './io.ts'
 import { CliError } from './errors.ts'
 import { STATE_REQUIRED } from './config.ts'
 import { allStates, isObj, statusLines } from './mailbox.ts'
+import type { Obj } from './mailbox.ts'
+import { planLanes, runPlan } from './plan.ts'
 import { pyEq, pyJson, pyTruthy } from './pycompat.ts'
 import { LockBudget, nowSecs, poll, waitSecs } from './wait.ts'
 
@@ -25,6 +28,15 @@ export function trackDir(ctx: Ctx, run: unknown, epoch: unknown): string {
 
 export function tracksFinished(ctx: Ctx, run: unknown, epoch: unknown, tracks: readonly string[]): boolean {
   return tracks.every((t) => exists(join(trackDir(ctx, run, epoch), `${check(t, NAME_RE, 'track')}.finished`)))
+}
+
+/**
+ * Every planned lane is finished (stopped lanes are not: a relaunch resumes them); false without a
+ * plan. `lw watch` reports it as `ended`, and the brokers' take ends on it.
+ */
+export function runEnded(ctx: Ctx, run: unknown, stateOf: ReadonlyMap<string, Obj> = new Map(allStates(ctx, run))): boolean {
+  const slugs = planLanes(runPlan(ctx, run)).filter(isObj).map((l) => String(l.slug))
+  return slugs.length > 0 && slugs.every((s) => FINISHED.has(stateOf.get(s)?.status as string))
 }
 
 /**
