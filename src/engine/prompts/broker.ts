@@ -1,6 +1,7 @@
 // Prompts: the brokers' take, helper, deliver and merge agents.
 import { BRANCH, LANE_DIR, fill, issuesText, laneGates, type RunConfig } from '../context.ts'
 import { lw } from '../lw.ts'
+import { BOOKKEEPING } from './coord.ts'
 
 // One take agent polls up to TAKE_CALLS times (WAIT_SECS each) before it returns, so an idle broker
 // pays one agent's context per TAKE_CALLS x WAIT_SECS instead of one per poll. --ack names the ids the
@@ -98,5 +99,6 @@ Return: status, answered (true once the answer command printed "written": true),
 // The marker a broker leaves when it ends on its own at the Workflow's agent limit: lw status lists
 // it until the broker is relaunched (its first take clears it). The reason carries no single quote.
 export function retirePrompt(c: RunConfig, broker: string, reason: string) {
-  return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${lw.retire(c, { broker, reason })}`
+  return `${BOOKKEEPING} Run only this Bash command (timeout 600000), copied exactly: ${lw.retire(c, { broker, reason })}
+Return lines [] and retired set to the "retired" value of the JSON it printed. If you did not run it, leave retired out.`
 }

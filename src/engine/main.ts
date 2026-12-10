@@ -1,5 +1,5 @@
 // The Workflow script: build the run context, run the preflight, then dispatch by role.
-import { LINES_SCHEMA, MISSING, MISSING_TYPES, agentAs } from './agents.ts'
+import { LINES_SCHEMA, MISSING, MISSING_TYPES, agentAs, confirmedStep, echoed } from './agents.ts'
 import { helperMain, mergerMain } from './brokers.ts'
 import { buildContext, type RunConfig, type RunContext } from './context.ts'
 import { stopPrompt } from './prompts/coord.ts'
@@ -31,7 +31,9 @@ export async function preflight(ctx: RunContext) {
   }
   if (!missing.length) return
   if (!missing.includes('coord')) {
-    await agentAs(ctx, 'coord', stopPrompt(ctx, false), { label: 'stop', phase: 'Coordinate', schema: LINES_SCHEMA }).catch(() => null)
+    // Cleanup before the throw below: the answer is checked and a miss run once more; the error is thrown either way.
+    const st = await confirmedStep(ctx, { label: 'stop', phase: 'Coordinate', who: 'preflight', output: 'lw stop', field: 'stop', prompt: stopPrompt(ctx), schema: LINES_SCHEMA, check: e => echoed(e, 'stop', v => v === true) })
+    if (!st.confirmed) ctx.rt.log('preflight: the stop agent twice returned without the output of lw stop; the run is not marked stopped')
   }
   throw new Error(MISSING + missing.map(r => MISSING_TYPES(ctx, r)).join(' '))
 }
