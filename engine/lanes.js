@@ -1384,7 +1384,8 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     log(`worker ${TRACK}: claiming lanes, ${LANES} at a time`);
     let claim = null;
     let claimed = null;
-    const reports = [];
+    const reports = /* @__PURE__ */ new Set();
+    let reportFails = 0;
     for (; ; ) {
       if (!claim && !finished && !ctx.STOPPING && active.size < LANES) {
         const sent = done;
@@ -1397,25 +1398,34 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         });
       }
       if (claim) {
-        await Promise.race([claim, ...active.values()]);
+        await Promise.race([claim, ...active.values(), ...reports]);
         if (!claimed) {
           if (done.length || finals.length) {
-            const sent2 = done;
-            const sentFinals2 = finals;
-            done = [];
-            finals = [];
-            reports.push(agentAs(ctx, "coord", laneReportPrompt(ctx, { finals: sentFinals2, done: sent2 }), { label: "report", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA }).catch(() => null).then((r) => {
-              if (!r) {
-                done = sent2.concat(done);
-                finals = sentFinals2.concat(finals);
-              }
-            }));
+            if (reportFails >= 2) {
+              for (const f of finals.splice(0)) await deliverFinal(ctx, f.slug, f.data);
+            } else {
+              const sent2 = done;
+              const sentFinals2 = finals;
+              done = [];
+              finals = [];
+              const rep = agentAs(ctx, "coord", laneReportPrompt(ctx, { finals: sentFinals2, done: sent2 }), { label: "report", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA }).catch(() => null).then((r) => {
+                reports.delete(rep);
+                if (r) reportFails = 0;
+                else {
+                  reportFails++;
+                  done = sent2.concat(done);
+                  finals = sentFinals2.concat(finals);
+                }
+              });
+              reports.add(rep);
+            }
           }
           continue;
         }
         const { c, sent, sentFinals } = claimed;
         claim = null;
         claimed = null;
+        reportFails = 0;
         const L = grantedLane(c);
         if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} without its grant for this worker and epoch${c.done || c.stop ? " and says it is done" : ""}: not started`);
         if (!c || !(L || c.stop || c.done || c.wait)) {
@@ -1463,7 +1473,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       for (const f of finals.splice(0)) await deliverFinal(ctx, f.slug, f.data);
       await Promise.race(active.values());
     }
-    await Promise.all(reports);
+    await Promise.all([...reports]);
     const end = await agentAs(ctx, "coord", workerFinishPrompt(ctx, { finals, done }), { label: "finish", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA }).catch((e) => ({ error: e }));
     if (!end || end.error) for (const f of finals) await deliverFinal(ctx, f.slug, f.data);
     await Promise.all(exits);

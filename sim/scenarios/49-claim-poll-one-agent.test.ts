@@ -24,7 +24,7 @@ const longPoll = (scen: any) => {
 test('49. A worker with a free slot while its lane runs and nothing claimable keeps one claim agent polling for the whole WAIT_CALLS x WAIT_SECS, not one agent per wait; a lane that ends meanwhile still gets its final and --done at once.', async () => {
   // b shares a hot group with a: it is claimable only once a has ended. a runs for a long time.
   const plan = { lanes: [{ slug: 'a', issues: [1], hot: ['g'] }, { slug: 'b', issues: [2], hot: ['g'] }] }
-  const scen: any = { $plan: plan, a: { slowWatches: 1, reviewNoFinal: true }, b: { reviewNoFinal: true } }
+  const scen: any = { $plan: plan, a: { slowWatches: 1, reviewDelay: 6, reviewNoFinal: true }, b: { reviewNoFinal: true } }
   longPoll(scen)
   const { res, w } = await run({ run: 'sim', role: 'worker', worker: 'w1', workers: ['w1'], plan, brief: false, slots: 4 }, scen, 6)
   const r = by(res)
@@ -48,4 +48,32 @@ test('49. A worker with a free slot while its lane runs and nothing claimable ke
   assert.ok(w.labels.indexOf('report') < w.labels.indexOf('impl:b'), 'the report comes before b starts')
   for (const p of claims) assert.ok(!/--done a=/.test(p), 'no claim carries the lane the report agent recorded')
   assert.equal(w.state.a.status, 'merged')
+})
+
+const hotPlan = { lanes: [{ slug: 'a', issues: [1], hot: ['g'] }, { slug: 'b', issues: [2], hot: ['g'] }] }
+
+test('49. A report agent that fails once is sent again at once: the lane\'s final and --done do not wait for the claim.', async () => {
+  const scen: any = { $plan: hotPlan, a: { slowWatches: 1, reviewDelay: 6, reviewNoFinal: true }, b: { reviewNoFinal: true }, $reportFails: 1 }
+  longPoll(scen)
+  const { res, w } = await run({ run: 'sim', role: 'worker', worker: 'w1', workers: ['w1'], plan: hotPlan, brief: false, slots: 4 }, scen, 6)
+  const r = by(res)
+  assert.equal(r.a.summary, 'done a')
+  assert.equal(r.b.status, 'merged')
+  const reps: string[] = scen.$reportPrompts
+  assert.ok(reps.length >= 3, 'a failed, a again, then b: ' + reps.length)
+  assert.ok(/--done a=merged /.test(reps[0]) && /--done a=merged /.test(reps[1]), 'the second report carries the lane the first lost')
+  assert.ok(w.labels.indexOf('report') < w.labels.indexOf('impl:b'), 'a is reported before b starts')
+  assert.equal(w.labels.filter(l => l === 'report').length, reps.length)
+})
+
+test('49. Report agents that keep failing never hold a lane\'s final back, and the lane is still recorded with --done.', async () => {
+  const scen: any = { $plan: hotPlan, a: { slowWatches: 1, reviewDelay: 6, reviewNoFinal: true }, b: { reviewNoFinal: true }, $reportFails: 3 }
+  longPoll(scen)
+  const { res, w } = await run({ run: 'sim', role: 'worker', worker: 'w1', workers: ['w1'], plan: hotPlan, brief: false, slots: 4 }, scen, 6)
+  const r = by(res)
+  assert.equal(r.a.summary, 'done a', 'impl:a ended on its final although the report agents failed')
+  assert.equal(r.b.status, 'merged')
+  assert.ok(scen.$reportPrompts.filter((p: string) => /--done a=merged /.test(p)).length >= 2, 'a was reported again after a failure')
+  assert.equal(w.state.a.status, 'merged')
+  assert.equal(w.state.b.status, 'merged')
 })

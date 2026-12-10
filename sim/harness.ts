@@ -169,6 +169,7 @@ export function world(cap: number, scen: any) {
     if (kind === 'report') {
       // The short agent of a lane that ended during a long claim: its finals, then claim --record-only.
       ;(scen.$reportPrompts ||= []).push(prompt)
+      if (scen.$reportFails > 0) { scen.$reportFails--; return null } // a report agent that fails runs nothing
       postFinals(prompt)
       if (/--record-only/.test(prompt)) await fakeClaim(prompt)
       return { lines: [] }
