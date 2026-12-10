@@ -158,6 +158,15 @@ Rules the prompts state and the profile owner keeps:
   so write them unquoted in the template.
 - The tail the agent receives has terminal escapes and control characters removed and is capped at 4096 bytes;
   the log holds everything.
+
+Example: `examples/executors/` holds `codex-exec.sh`, a wrapper for an executor's `run` template that runs
+`codex exec` (task file on stdin, `workspace-write` for `write`, `read-only` for `read`, the last message
+on stdout, Codex's exit code), and `profile.json`, an `executors` entry for it with two `laneModels`
+rules (`art` -> `implExecutor`, `risky` -> `reviewExecutor`). The flags were read from `codex exec --help`
+of @openai/codex 0.175.0; check them against your version. The wrapper has no sandbox-bypass flag and
+no key: the profile's `env` names `OPENAI_API_KEY` and `CODEX_HOME`, and you set them in the environment.
+It was tested only with a fake `codex` on PATH (`tests/cli/exec-example-codex.test.ts`), not run against a
+real Codex account.
 - `read` mode is a request, not a sandbox: the call runs in the lane's worktree and the tool is trusted
   to leave files alone.
 
