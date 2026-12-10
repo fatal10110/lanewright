@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.1
+
+- A worker whose Workflow ends while it holds a claim no longer strands the lane: a finishing worker
+  runs `lw release-worker` after its last `--record-only` and before the finish-track step, so another
+  worker can claim the lane at once (#104, fixed in #106).
+- The advisor consult is a step of the first implementation agent's phase 1, not a trailing rule: after
+  it has read the brief and the code it will change and before its first edit it calls the advisor tool
+  once, and records `advisor: consulted` or `advisor: not available` in the lane worklog. The "may be
+  listed" hedge is gone. A profile with no `advisor`, every other role and every continuation agent
+  keep their prompts byte for byte (#107). In run r1211 the first implementation agent called the
+  advisor once (`lw metrics`: `advisor.calls` 1); in r1210, with the old wording, it made none.
+
 ## 0.6.0
 
 - The `ci` gate no longer stays `pending` for hours when a head never gets a check run or commit status.
