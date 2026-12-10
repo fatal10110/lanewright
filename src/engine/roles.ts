@@ -90,7 +90,6 @@ export async function workerMain(ctx: RunContext) {
   let finals: Final[] = [] // final messages not delivered yet
   const exits: any = [] // implementation agents still ending after their lane returned
   let finished = false
-  let gaveUp = false
   let fails = 0
   log(`worker ${TRACK}: claiming lanes, ${LANES} at a time`)
   for (;;) {
@@ -108,7 +107,7 @@ export async function workerMain(ctx: RunContext) {
         // again next time, and never loop on it. A lane the CLI claimed but the answer lost is offered again.
         done = sent.concat(done)
         finals = sentFinals.concat(finals) // sent again: --once makes a repeat a no-op
-        if (++fails > 3) { finished = gaveUp = true; log(`worker ${TRACK}: the claim step failed repeatedly; finishing the lanes under way`) }
+        if (++fails > 3) { finished = true; log(`worker ${TRACK}: the claim step failed repeatedly; finishing the lanes under way`) }
       } else {
         fails = 0
         if ((c.skipped || []).length) log(`worker ${TRACK}: skipped (deps did not land): ${c.skipped.join(', ')}`)
@@ -147,10 +146,11 @@ export async function workerMain(ctx: RunContext) {
     for (const f of finals.splice(0)) await deliverFinal(ctx, f.slug, f.data)
     await Promise.race(active.values())
   }
-  // One agent ends the worker: the finals left, the lanes finished since the last claim, and, when
-  // the claim step gave up, the release of a claim whose answer was lost (it stays open under this
-  // worker otherwise, and other workers wait on it and its conflicts forever); then finish-track.
-  const end = await agentAs(ctx, 'coord', workerFinishPrompt(ctx, { finals, done, release: gaveUp }), { label: 'finish', phase: 'Coordinate', model: M.coord, schema: LINES_SCHEMA })
+  // One agent ends the worker: the finals left, the lanes finished since the last claim, and the
+  // release of every claim this worker still holds, whatever ended it (stop, done, a claim step that
+  // gave up): a claim whose answer was lost or never started stays open under an ended worker
+  // otherwise, and other workers wait on it and its conflicts until a relaunch; then finish-track.
+  const end = await agentAs(ctx, 'coord', workerFinishPrompt(ctx, { finals, done }), { label: 'finish', phase: 'Coordinate', model: M.coord, schema: LINES_SCHEMA })
     .catch(e => ({ error: e }))
   // Without an answer the finals may not have gone out: an implementation agent waits for its final.
   if (!end || end.error) for (const f of finals) await deliverFinal(ctx, f.slug, f.data)

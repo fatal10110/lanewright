@@ -99,15 +99,17 @@ export function workerStartPrompt(c: RunConfig) {
 }
 
 // The worker's last coordinator agent: the finals not delivered yet, the lanes finished since the
-// last claim (--record-only), the release of claims a lost answer may hold, then finish-track.
-export function workerFinishPrompt(c: RunConfig, o: { finals?: readonly Final[], done?: readonly string[], release?: boolean } = {}) {
+// last claim (--record-only), the release of every claim this worker still holds (a lane claimed
+// whose answer was lost or never started: it would stay open under an ended worker, and other workers
+// would wait on it and its conflicts until a relaunch; the lanes just recorded are done and stay), then
+// finish-track.
+export function workerFinishPrompt(c: RunConfig, o: { finals?: readonly Final[], done?: readonly string[] } = {}) {
   const finish = lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })
   const steps = [
     ...(o.finals || []).map(f => finalLine(c, f)),
     ...((o.done || []).length ? [lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry: c.RETRY.length ? c.RETRY : undefined, done: o.done, recordOnly: true, wait: 0 })] : []),
-    ...(o.release ? [lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })] : []),
+    lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH }),
   ]
-  if (!steps.length) return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${finish}`
   return `Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
 ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join('\n')}`
 }

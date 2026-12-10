@@ -153,7 +153,7 @@ export function world(cap: number, scen: any) {
       if (scen.$stopFails > 0) { scen.$stopFails--; throw new Error('stop crashed') }
       scen.$runStopped = true; return { lines: [], stop: true }
     }
-    if (kind === 'release') { (scen.$coord ||= []).push('release ' + prompt.match(/--worker (\S+)/)![1]); return { lines: [] } }
+    if (kind === 'release') { const wk = prompt.match(/--worker (\S+)/)![1]; (scen.$coord ||= []).push('release ' + wk); releaseWorker(wk); return { lines: [] } }
     if (kind === 'finish') {
       // The worker's last agent: finals, then claim --record-only, release-worker, finish-track.
       ;(scen.$finishPrompts ||= []).push(prompt)
@@ -162,6 +162,7 @@ export function world(cap: number, scen: any) {
       for (const ln of prompt.split('\n')) {
         const m = ln.match(/ release-worker .*--worker (\S+)| finish-track .*--track (\S+)/)
         if (m) (scen.$coord ||= []).push(m[1] ? 'release ' + m[1] : 'finish ' + m[2])
+        if (m && m[1]) releaseWorker(m[1])
       }
       return { lines: [] }
     }
@@ -257,6 +258,11 @@ export function world(cap: number, scen: any) {
   // with a running lane or an unmerged lane holding a PR, dead deps skip, a skipped lane runs once no dep of it is dead (a dep retried or
   // landed by hand), nothing left -> done.
   const claimed: Record<string, string> = {}
+  const claimedBy: Record<string, string> = {} // lane -> the worker whose lw claim granted it
+  // lw release-worker: the lanes the worker holds and has not recorded done are claimable again.
+  function releaseWorker(worker: string) {
+    for (const sl of Object.keys(claimed)) if (claimed[sl] === 'run' && claimedBy[sl] === worker) delete claimed[sl]
+  }
   let claims = 0
   let tampered = 0
   // Posts every final a coordinator prompt sends (lw send --lane <slug> ... final --once): the count.
@@ -302,6 +308,7 @@ export function world(cap: number, scen: any) {
       const blocker = [...running, ...lanes.filter(h => h !== l && holds(h) && !(holds(l) && lanes.indexOf(l) < lanes.indexOf(h)))].find(r => overlap(l, r))
       if (blocker) { waits.push(`${l.slug} waits on ${blocker.slug}`); waiting.add(l.slug); continue }
       claimed[l.slug] = 'run'
+      claimedBy[l.slug] = prompt.match(/ --worker (\S+)/)![1]
       const prev = state[l.slug]
       const grant = claimGrant(prompt.match(/ --run (\S+)/)![1], l.slug, prompt.match(/ --worker (\S+)/)![1], prompt.match(/ --epoch (\S+)/)![1])
       return { lane: l.slug, grant, prev_line: prev ? `${l.slug}|${prev.status || 'active'}|${prev.stage || ''}|${prev.pr || ''}|${prev.round || ''}` : '', retried: (scen.$retry || []).includes(l.slug), skipped }

@@ -359,12 +359,15 @@ Return the fields of the last output that are in your schema (lane, grant, prev_
 ======== workerStartPrompt ========
 Run only this Bash command (timeout 600000), copied exactly, and return its "lines" array verbatim (empty if absent): node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright release-worker --run r2 --worker w2 --epoch 1
 ======== workerFinishPrompt ========
-Run only this Bash command (timeout 600000), copied exactly, and return lines []: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run r2 --epoch 1 --track w2
+Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
+1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright release-worker --run r2 --worker w2 --epoch 1
+2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run r2 --epoch 1 --track w2
 ======== workerFinishPrompt(record only) ========
 Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
 1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r2 --worker w2 --epoch 1 --retry beta --done beta=merged --record-only --wait 0
-2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run r2 --epoch 1 --track w2
-======== workerFinishPrompt(final, record, release) ========
+2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright release-worker --run r2 --worker w2 --epoch 1
+3. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run r2 --epoch 1 --track w2
+======== workerFinishPrompt(final, record) ========
 Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
 1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r2 --lane beta --box impl --kind final --once --data '{"reason":"failed"}' --set status=failed
 2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r2 --worker w2 --epoch 1 --retry beta --done beta=failed --record-only --wait 0
