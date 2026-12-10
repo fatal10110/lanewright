@@ -654,9 +654,8 @@ Return the fields of the last output that are in your schema (lane, grant, prev_
     const steps = [
       ...(o.finals || []).map((f) => finalLine(c, f)),
       ...(o.done || []).length ? [lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry: c.RETRY.length ? c.RETRY : void 0, done: o.done, recordOnly: true, wait: 0 })] : [],
-      ...o.release ? [lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })] : []
+      lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })
     ];
-    if (!steps.length) return `Run only this Bash command (timeout 600000), copied exactly, and return lines []: ${finish}`;
     return `Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
 ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
   }
@@ -1372,7 +1371,6 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     let finals = [];
     const exits = [];
     let finished = false;
-    let gaveUp = false;
     let fails = 0;
     log(`worker ${TRACK}: claiming lanes, ${LANES} at a time`);
     for (; ; ) {
@@ -1388,7 +1386,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
           done = sent.concat(done);
           finals = sentFinals.concat(finals);
           if (++fails > 3) {
-            finished = gaveUp = true;
+            finished = true;
             log(`worker ${TRACK}: the claim step failed repeatedly; finishing the lanes under way`);
           }
         } else {
@@ -1429,7 +1427,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       for (const f of finals.splice(0)) await deliverFinal(ctx, f.slug, f.data);
       await Promise.race(active.values());
     }
-    const end = await agentAs(ctx, "coord", workerFinishPrompt(ctx, { finals, done, release: gaveUp }), { label: "finish", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA }).catch((e) => ({ error: e }));
+    const end = await agentAs(ctx, "coord", workerFinishPrompt(ctx, { finals, done }), { label: "finish", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA }).catch((e) => ({ error: e }));
     if (!end || end.error) for (const f of finals) await deliverFinal(ctx, f.slug, f.data);
     await Promise.all(exits);
     if (end && end.error) throw end.error;
