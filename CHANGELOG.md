@@ -2,88 +2,58 @@
 
 ## 0.6.2
 
-- Executors: a project can route a lane's implementation or review to an external tool (another
-  provider's coding CLI, an image generator) by task type. The profile's new `executors` field names
-  each tool (`run` command template, `modes`, `perLane` call limit, `timeoutMin` of at most 9, `env`
-  names the child may see), and `laneModels` rules take `implExecutor` and `reviewExecutor`. The new
-  `lw exec --lane L --executor E --mode M --task-file F` runs the command in the lane's worktree with
-  only the listed environment (plus the base and proxy variables), kills its whole process session on
-  timeout and after every exit, writes the full output to `<lane>/exec/<n>.log` and prints one JSON
-  object with a capped tail (40 lines, 4 KB, control characters removed), the number of changed files
-  and the call count. A call past `perLane`, an unknown executor or mode, a lane without a worktree and
-  a stopping run are refused without starting a process. The implementation prompt gets a delegation
-  step and the review prompt a read-only second opinion whose output is data: every finding is checked
-  against the code. With no `executors` no prompt changes. `docs/profile.md` (Executors) has the
-  fields and the credential rule (names only; a key never goes in the profile) (#112, #116).
-- A worker with a free slot keeps one long claim agent polling and races it against its running lanes
-  instead of starting a claim agent per wait. A lane that ends while the claim polls gets a short
-  report agent that delivers its final and records `--done`, so both still happen within one wait; a
-  failed report wakes the loop and is retried (#78).
-- `lw metrics` counts back-to-back read-only single-call turns: every `roles[]` and `lanes[]` row and
-  `total` have `batchable` (`turns` and `weighted`), the turns that follow a one-call read-only turn
-  and are themselves one-call read-only turns, and their weighted tokens, which batching might save.
-  A fixed, conservative pattern list decides what is read-only; a command that writes, commits, pushes
-  or posts never counts. Measurement only: no prompt changes (#110).
+### Added
+- **Executors.** A lane's implementation or review can now be done by an outside tool, such as another
+  provider's coding CLI or an image generator, picked by the lane's labels. Describe each tool under
+  `executors` in the profile and choose it with `implExecutor` or `reviewExecutor` in a `laneModels` rule.
+  Agents call it through the new `lw exec`, which limits how many calls a lane gets, how long each may
+  run and which environment variables it sees, and shows the agent only the end of the output. A profile
+  without `executors` behaves exactly as before. Details in `docs/profile.md` (#112, #116).
+- `lw metrics` now reports `batchable`: how many turns were one read-only lookup right after another,
+  and so could have been a single call (#110).
+
+### Changed
+- A worker keeps one claim agent waiting instead of starting a new one for every wait, which is cheaper.
+  A lane that finishes in the meantime is still reported within one wait (#78).
 
 ## 0.6.1
 
-- A worker whose Workflow ends while it holds a claim no longer strands the lane: a finishing worker
-  runs `lw release-worker` after its last `--record-only` and before the finish-track step, so another
-  worker can claim the lane at once (#104, fixed in #106).
-- The advisor consult is a step of the first implementation agent's phase 1, not a trailing rule: after
-  it has read the brief and the code it will change and before its first edit it calls the advisor tool
-  once, and records `advisor: consulted` or `advisor: not available` in the lane worklog. The "may be
-  listed" hedge is gone. A profile with no `advisor`, every other role and every continuation agent
-  keep their prompts byte for byte (#107). In run r1211 the first implementation agent called the
-  advisor once (`lw metrics`: `advisor.calls` 1); in r1210, with the old wording, it made none.
+### Fixed
+- A worker that stopped while holding a lane no longer leaves the lane stuck: it now hands the lane back,
+  so another worker can pick it up at once (#104).
+
+### Changed
+- The advisor is now an explicit step of the implementation agent's first phase: after reading the brief
+  and the code, before the first edit, it consults the advisor once and notes in the lane's worklog
+  whether it did. Before, the wording was optional and the agent usually skipped it (#107).
 
 ## 0.6.0
 
-- The `ci` gate no longer stays `pending` for hours when a head never gets a check run or commit status.
-  New profile field `ciGraceSecs` (default 300, 0 for no grace): measured from the first time the gate
-  saw the head. After it, nothing started passes the gate when `requiredChecks` is empty and fails
-  with "no CI started" when it is set. Once any run exists the grace period no longer applies (#76).
-- The helper broker serves a whole helper batch (helper agent, deliver agent) before its next take, so
-  at an agent cap of 2 a helper answer is no longer queued behind long-polling take agents. The merge
-  loop and the broker share one agent counter; at 90% of the Workflow's 1000-agent limit a broker ends
-  cleanly and writes a marker with the new `lw retire` verb, which `lw status` shows and `take --requeue`
-  clears (#75, #77).
-- Merge, brief, deliver, coordination and helper agents no longer inherit the session's effort: each
-  role has a default (`low`), and the new profile field `efforts.<role>` overrides it. A helper's own
-  `effort` still wins. Prompts are unchanged (#81).
-- A track run records the outcomes only its engine decides (`skipped`, `failed`, a lane `stopped`
-  before it started) in the lane state, through the barrier agent that already runs once per wave, so
-  `lw status` and `lw watch` show them (#80). `docs/profile.md` says which mode skips the dependents of an
-  `awaiting_owner` lane (waves) and which keeps them pending (a dependency graph) (#82).
-- New run arg `probe` (default true): the workflow that probes the agent types probes every role the
-  run uses, and the `run` skill passes `probe: false` to every other workflow of a launch (#87).
-- After an implementation agent checkpoints past the first push, a cheap watcher holds its mailbox
-  (`lw recv --box impl --peek`) and the session-model continuation starts only when a `review`, `ci` or
-  `conflict` message arrives; a `final` while no implementation agent runs is handled by a coordinator
-  agent. A lane that merges after one review round now starts one session-model implementation agent (#83, part:
-  the measurement is still to do).
-- Fewer Bash calls in the lane protocol: the implementation agent's `touched` and `send ready`, and the
-  reviewer's round and stage updates, are one call each (#84). The review agent's prompt names the lane
-  brief's path when the brief is on (#85, part: the measurement is still to do).
-- `lw state --set` and `lw claim` print `touched` as a count, followed by `outside_touches`; the full
-  list stays in `state.json` and in a plain `lw state` (#88).
+### Added
+- `ciGraceSecs` (default 300): how long the CI gate waits for checks to start before it stops waiting.
+  Before, a head that never got a check kept the gate pending for hours (#76).
+- `efforts.<role>`: sets the effort of the merge, brief, deliver and coordination agents. They now default
+  to `low` instead of inheriting the session's effort (#81).
+- `probe` run option: only the first workflow of a launch checks that the agent types exist (#87).
+- An `advisor` text on `laneModels` rules lets a lane's first implementation agent consult the session's
+  advisor. Other agents are told not to call it (#73).
+- Run metrics: with `"metrics": true` the CLI logs one line per `lw` call and per lane change to
+  `<state>/<run>/metrics.jsonl` (#90). `lw metrics` reads it and the agent transcripts to report tokens
+  per role, lane and model; add a `pricing` field to see costs (#91).
+- `lw retire`: records that a broker stopped on its own at the agent limit; `lw status` shows it (#77).
 
-- A `laneModels` rule can carry `advisor`, the project's text for when a lane's first implementation agent
-  consults the session's advisor: once, after the brief and before coding, a second time only when stuck.
-  Continuation agents and every other agent are told not to call the advisor tool once any rule declares
-  one; with no `advisor` no prompt changes. The advisor model is the session's (`/advisor`, `advisorModel`);
-  `docs/profile.md` has the cost caveat (#73).
-- A lane whose implementation agent exited too often after the first push no longer leaves its review
-  agent polling until `maxIdleMin`: a coordinator agent sends the review agent a `blocked` message,
-  the review agent returns it, and the lane ends `failed` with the note "implementation agent exited too
-  often". A PR that is clean still merges first (#79).
-- Optional run metrics: with `"metrics": true` in the profile the CLI appends one JSON line per `lw` call that has
-  a `--run`, and one per change of a lane's status, stage, round or pr, to `<state>/<run>/metrics.jsonl`:
-  names and ids only. Off by default: no file, same output (#90).
-- `lw metrics --run <run> --transcripts <dir> [--compare <run2>]`: a read-only per-role, per-lane and per-model
-  token report from the agent transcripts (each response counted once, advisor calls added under their own
-  model, turns after a wait and cache misses, thinking tokens), joined with the event log when the run has one.
-  A cost is shown only with the new profile field `pricing` (#91).
+### Fixed
+- Helper answers no longer wait behind long-polling agents when the agent cap is 2 (#75).
+- A review agent no longer polls until its idle limit after the implementation agent gave up: the lane now
+  ends `failed` with a clear note (#79).
+- Wave and track runs now record skipped, failed and stopped lanes, so `lw status` and `lw watch` show them
+  (#80). `docs/profile.md` explains what happens to the lanes that wait on one that needs the owner (#82).
+
+### Changed
+- After the first push, a cheap watcher waits for the review instead of a full-price implementation agent.
+  A lane that merges after one review round now starts only one such agent (#83).
+- Fewer shell calls in the lane protocol (#84); the review prompt points to the lane brief (#85).
+- `lw state` and `lw claim` print how many paths a lane touched instead of listing them (#88).
 
 ## 0.5.1
 
