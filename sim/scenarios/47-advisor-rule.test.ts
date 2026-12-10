@@ -19,13 +19,21 @@ test('47. A laneModels rule with an advisor: the matching lane\'s first implemen
 
   const first: string = sc.quest.prompts[0]
   assert.ok(first.includes(TEXT), 'the matching lane\'s first agent carries the project text')
-  assert.ok(first.includes('after you read the brief and the code you will change and before you write code'))
-  assert.ok(first.includes('a second time only when you are stuck'))
+  assert.ok(first.includes('after you read the brief and the code you will change, and before your first edit, call the advisor tool once'))
+  assert.ok(first.includes('Call it a second time only when you are stuck'))
   assert.ok(!first.includes(NO))
-  assert.ok(first.includes('Never before the first push or before declaring done'), 'the timing frame rules out the first push')
+  assert.ok(first.includes('never before the first push or before declaring done'), 'the timing frame rules out the first push')
+  assert.ok(first.includes('If no advisor tool is available to you, skip it'))
+  assert.ok(first.includes('`advisor: consulted` or `advisor: not available`'), 'the worklog records the outcome')
+  assert.ok(!first.includes('may be listed'), 'no hedge')
+  // The consult is a step of PHASE 1, not part of the trailing rules block.
+  const at = first.indexOf('- Advisor (a step of this phase)')
+  assert.ok(at > first.indexOf('PHASE 1') && at < first.indexOf('- Worktree:'), 'the consult sits inside the implementation step')
+  assert.equal(first.split('Advisor').length - 1, 1, 'the advisor is named once, in the step')
   assert.ok(sc.quest.prompts.length >= 2, 'the checkpoint started a continuation agent')
   const resumed: string = sc.quest.prompts[1]
   assert.ok(resumed.includes(NO) && !resumed.includes(TEXT), 'a continuation agent must not consult')
+  assert.ok(!resumed.includes('advisor: consulted') && !resumed.includes('a step of this phase'), 'a continuation agent has no consult step')
   assert.ok(!sc.plain.prompts[0].includes(TEXT) && sc.plain.prompts[0].includes(NO), 'a lane no rule matches is told not to call it')
   assert.ok(sc.plain.prompts.every((p: string) => p.includes(NO)))
 

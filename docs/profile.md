@@ -102,10 +102,16 @@ model has no alias in `commitTrailers`). `lw graph` shows the first-run models.
 
 `"advisor": "<text>"` on a rule (empty by default) lets the implementation agent of the lanes the rule
 matches consult a stronger model through Claude Code's advisor feature. The text is the project's own
-instruction for what to consult about; lanewright adds the timing: the lane's FIRST implementation
-agent consults ONCE, after it read the brief and the code it will change and before it writes code,
-and a second time only when stuck (an error that keeps coming back, results that do not fit), never
-before the first push or before declaring done. Put it on the rule that moves a lane to a weaker
+instruction for what to consult about; lanewright adds the timing and puts the request inside the
+implementation step (PHASE 1 of the prompt, not the trailing rules block), in the imperative: the lane's
+FIRST implementation agent, after it read the brief and the code it will change and before its first
+edit, calls the advisor tool once; if no advisor tool is available to it, it skips the call. It writes
+one line in the lane worklog, `advisor: consulted` or `advisor: not available`. A second call is allowed
+only when stuck (an error that keeps coming back, results that do not fit), never before the first push
+or before declaring done. The request cannot be forced: no agent file or Workflow option controls the
+advisor, so the agent may still skip it; `lw metrics` shows `advisor_calls` (when above zero),
+which is the check on whether the consults happen.
+Put it on the rule that moves a lane to a weaker
 model (`lw profile` requires `implModel` in the same rule): on a lane that runs on the session model
 a same-rank advisor is allowed and is pure cost. A lane whose rule `escalate` moved to the session
 model gets no consult text either.
