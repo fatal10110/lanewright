@@ -3356,6 +3356,121 @@ var roleOf = (agentType) => {
   const t = agentType.slice(agentType.lastIndexOf(":") + 1);
   return t.startsWith("lw-") && t.length > 3 ? t.slice(3) : t;
 };
+var READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
+var READ_ONLY_COMMANDS = ["cd", "ls", "cat", "head", "tail", "wc", "rg", "grep", "find", "sed", "git", "gh", "pwd", "stat", "diff", "jq"];
+var READ_ONLY_GIT = ["diff", "log", "show", "status", "rev-parse", "ls-files", "grep", "blame", "cat-file", "merge-base", "describe"];
+function shellParts(cmd) {
+  const parts = [];
+  let words = [];
+  let word = null;
+  const endWord = () => {
+    if (word !== null) words.push(word);
+    word = null;
+  };
+  const endPart = () => {
+    endWord();
+    if (words.length > 0) parts.push(words);
+    words = [];
+  };
+  let quote = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else word += ch;
+      continue;
+    }
+    if (ch === "`" || ch === "$" && cmd[i + 1] === "(") return null;
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === "\\" && i + 1 < cmd.length) word += cmd[++i];
+      else word += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      word ??= "";
+      continue;
+    }
+    if (ch === "\\" && i + 1 < cmd.length) {
+      word = (word ?? "") + cmd[++i];
+      continue;
+    }
+    if (ch === "<" && cmd[i + 1] === "<") return null;
+    if (ch === ">") {
+      const rest = cmd.slice(i);
+      const m = /^>>?\s*\/dev\/null(?![\w/.-])/.exec(rest) ?? /^>&\d(?!\d)/.exec(rest);
+      if (!m) return null;
+      if (word !== null && /^\d*$/.test(word)) word = null;
+      i += m[0].length - 1;
+      endWord();
+      continue;
+    }
+    if (ch === "&" && cmd[i + 1] === "&") {
+      endPart();
+      i++;
+      continue;
+    }
+    if (ch === "&") return null;
+    if (ch === "|" || ch === ";" || ch === "\n") {
+      if (ch === "|" && cmd[i + 1] === "|") i++;
+      endPart();
+      continue;
+    }
+    if (ch === " " || ch === "	") {
+      endWord();
+      continue;
+    }
+    word = (word ?? "") + ch;
+  }
+  if (quote !== null) return null;
+  endPart();
+  return parts;
+}
+function readOnlyPart(w) {
+  const cmd = w[0];
+  const args = w.slice(1);
+  if (!READ_ONLY_COMMANDS.includes(cmd)) return false;
+  if (cmd === "sed") return !args.some((a) => a === "--in-place" || /^-[a-zA-Z]*i/.test(a) || a.startsWith("--in-place="));
+  if (cmd === "find") return !args.some((a) => ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"].includes(a));
+  if (cmd === "rg" || cmd === "grep") return !args.some((a) => a === "--pre" || a.startsWith("--pre="));
+  if (cmd === "git") {
+    let i = 0;
+    while (args[i] === "-C" && i + 1 < args.length) i += 2;
+    const sub = args[i];
+    if (sub === void 0 || !READ_ONLY_GIT.includes(sub)) return false;
+    return !args.some((a) => a === "--output" || a.startsWith("--output="));
+  }
+  if (cmd === "gh") {
+    if (args[0] !== "api") return false;
+    const rest = args.slice(1);
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i];
+      if (["-f", "-F", "--field", "--raw-field", "--input"].includes(a) || /^-[fF]./.test(a) || /^--(field|raw-field|input)=/.test(a)) return false;
+      const method = a === "-X" || a === "--method" ? rest[i + 1] ?? "" : /^-X./.test(a) ? a.slice(2) : a.startsWith("--method=") ? a.slice(9) : null;
+      if (method !== null && method.toUpperCase() !== "GET") return false;
+    }
+    return !rest.some((a) => a === "graphql" || a.endsWith("/graphql"));
+  }
+  return true;
+}
+function readOnlyCall(name, command) {
+  if (READ_ONLY_TOOLS.includes(name)) return true;
+  if (name !== "Bash" || command === null) return false;
+  const parts = shellParts(command);
+  return parts !== null && parts.length > 0 && parts.every(readOnlyPart);
+}
+function callsOf(rec) {
+  const c = isObj3(rec.message) ? rec.message.content : void 0;
+  if (!Array.isArray(c)) return [];
+  const found = [];
+  for (const b of c) {
+    if (!isObj3(b) || b.type !== "tool_use") continue;
+    const input = isObj3(b.input) ? b.input : {};
+    found.push({ name: typeof b.name === "string" ? b.name : "", command: typeof input.command === "string" ? input.command : null });
+  }
+  return found;
+}
 function parseResponse(rec, ts) {
   const msg = rec.message;
   const u = isObj3(msg.usage) ? msg.usage : {};
@@ -3389,7 +3504,8 @@ function parseResponse(rec, ts) {
     output: num(u.output_tokens),
     thinking: num(details.thinking_tokens),
     requests,
-    extras
+    extras,
+    calls: callsOf(rec)
   };
 }
 function readAgent(file) {
@@ -3397,7 +3513,7 @@ function readAgent(file) {
   const m = isObj3(meta) ? meta : {};
   const label = typeof m.description === "string" ? m.description : "";
   const responses = [];
-  const seen = /* @__PURE__ */ new Set();
+  const seen = /* @__PURE__ */ new Map();
   const prompts = [];
   let text = "";
   try {
@@ -3419,12 +3535,15 @@ function readAgent(file) {
     }
     if (rec.type !== "assistant" || !isObj3(rec.message)) continue;
     const id = rec.message.id ?? rec.requestId;
-    if (typeof id === "string" && id) {
-      if (seen.has(id)) continue;
-      seen.add(id);
+    const first = typeof id === "string" && id ? seen.get(id) : void 0;
+    if (first) {
+      first.calls.push(...callsOf(rec));
+      continue;
     }
     const t = typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) / 1e3 : NaN;
-    responses.push(parseResponse(rec, Number.isFinite(t) ? t : null));
+    const resp = parseResponse(rec, Number.isFinite(t) ? t : null);
+    if (typeof id === "string" && id) seen.set(id, resp);
+    responses.push(resp);
   }
   const prompt = prompts.join("\n");
   return { file, role: roleOf(m.agentType), lane: laneOf(label, prompt), run: runOf(prompt), responses };
@@ -3442,6 +3561,8 @@ var Tally = class {
   weighted = 0;
   afterWait = 0;
   cacheMisses = 0;
+  batchableTurns = 0;
+  batchableWeighted = 0;
   advisorCalls = 0;
   advisorInput = 0;
   advisorOutput = 0;
@@ -3514,6 +3635,7 @@ function report(run, agents, o) {
     for (const g of groups) g.agents++;
     const timeline = a.lane !== null ? o.events?.lanes.get(a.lane) : void 0;
     let prev = null;
+    let prevReadOnly = false;
     for (const r of a.responses) {
       const first = r.requests[0] ?? { context: r.input + r.cacheRead + r.cacheWrite, cacheWrite: r.cacheWrite };
       const context = r.requests.length > 0 ? r.requests[r.requests.length - 1].context : first.context;
@@ -3523,6 +3645,9 @@ function report(run, agents, o) {
       if (priced && !rate) unpriced.add(r.model);
       const waited = prev !== null && r.ts !== null && r.ts - prev > o.gap;
       const miss = waited && first.cacheWrite > first.context / 2;
+      const readOnly = r.calls.length === 1 && readOnlyCall(r.calls[0].name, r.calls[0].command);
+      const batchable = readOnly && prevReadOnly;
+      prevReadOnly = readOnly;
       let weighted = w;
       let stageKey = null;
       let roundKey = null;
@@ -3575,6 +3700,10 @@ function report(run, agents, o) {
         g.cost += cost;
         if (waited) g.afterWait++;
         if (miss) g.cacheMisses++;
+        if (batchable) {
+          g.batchableTurns++;
+          g.batchableWeighted += w;
+        }
         g.models.add(r.model);
       }
       if (stageKey !== null && roundKey !== null && a.lane !== null) {
@@ -3602,6 +3731,7 @@ function report(run, agents, o) {
     if (share) res2.share = total.weighted ? round(t.weighted / total.weighted, 4) : 0;
     res2.after_wait = t.afterWait;
     res2.cache_misses = t.cacheMisses;
+    res2.batchable = { turns: t.batchableTurns, weighted: round(t.batchableWeighted, 2) };
     res2.advisor = { calls: t.advisorCalls, input: t.advisorInput, output: t.advisorOutput, weighted: round(t.advisorWeighted, 2) };
     res2.models = [...t.models].sort();
     if (priced) res2.cost = round(t.cost, 4);

@@ -111,6 +111,23 @@ only when stuck (an error that keeps coming back, results that do not fit), neve
 or before declaring done. The request cannot be forced: no agent file or Workflow option controls the
 advisor, so the agent may still skip it; `lw metrics` shows `advisor_calls` (when above zero),
 which is the check on whether the consults happen.
+
+`lw metrics` also reports, in every `roles[]` and `lanes[]` row and in `total`, `batchable`:
+`{"turns": n, "weighted": w}`. A turn is counted when it has exactly one tool call, that call is
+read-only, and the agent's previous turn was also one read-only call (a turn with no call, with two
+or more calls, or with a call that is not read-only starts the chain again): two such turns in a
+row could have been one turn with two calls. `weighted` is the weighted tokens of the counted turns
+themselves (the second and later turns of each run, not the advisor's tokens): an upper bound on
+what batching them might save, since the batched turn would still carry the output of its calls. The
+read-only test is a fixed list in the CLI (`readOnlyCall` in `src/cli/metrics-report.ts`), and it is
+conservative: the tools `Read`, `Grep` and `Glob`, and shell commands made only of `cd`, `ls`,
+`cat`, `head`, `tail`, `wc`, `rg`, `grep`, `find`, `sed`, `git`, `gh`, `pwd`, `stat`, `diff` and `jq`,
+joined with `&&`, `||`, `;`, `|` or newlines. A command that writes (an output redirect other than
+to `/dev/null`, `tee`, `sed -i`, `find -delete` or `-exec`, a heredoc or a command substitution),
+commits, pushes or posts (`git` other than `diff`, `log`, `show`, `status`, `rev-parse`, `ls-files`,
+`grep`, `blame`, `cat-file`, `merge-base` and `describe`; `gh` other than `gh api` without a field
+or body flag, a method other than GET, or the `graphql` endpoint) never counts, nor do `node`, `npm`,
+`lw`, `awk`, `sort` and every other command or tool, so the count is a lower bound.
 Put it on the rule that moves a lane to a weaker
 model (`lw profile` requires `implModel` in the same rule): on a lane that runs on the session model
 a same-rank advisor is allowed and is pure cost. A lane whose rule `escalate` moved to the session
