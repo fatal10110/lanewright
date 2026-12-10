@@ -3,6 +3,19 @@
 ## Unreleased
 
 ### Fixed
+- The worker's release step at start, the mid-run lane report and the last-wave barrier's finish-track no longer
+  count an agent that refused its commands as done (#124, first half). Each agent now echoes one field of the JSON its
+  command printed (`released`, `recorded`, `finished`), one shared check in the engine verifies it, and the step runs
+  once more with a fresh agent when it is missing. A report that still fails goes through the existing path (the finals
+  go out directly, `--done` rides with the claim) with a log line; a release that fails twice is logged; a last-wave
+  barrier that fails twice fails the track with a clear error. The prompts say the commands are the run's bookkeeping.
+  Second half (#124): the lane's own coordinator steps get the same check through one shared helper. The final delivery,
+  the lane end (with the worktree removal of a merged lane), the give-up notice, the retry drain, the broker's limit
+  marker and the run-wide stop now return a field of the JSON their command printed (`seq` or `skipped`, `removed`,
+  `status`, `retired`, `stop`), and a missing one runs the step once more with a fresh agent. A final or lane end that
+  still fails is logged and the lane stops waiting for its implementation agent (it no longer idles up to maxIdleMin);
+  a worker hands an undelivered final to its next coordinator agent. A retry drain that fails twice fails the lane
+  loudly. The broker's stop is confirmed the same way (the old `stop` check had no retry).
 - A worker whose finish agent refused its commands no longer leaves the merger polling for good (#123). The
   finish agent now returns the JSON `lw finish-track` printed. When it does not, the engine runs the finish
   step once more with a fresh agent, then fails the worker with a clear error instead of counting it done.

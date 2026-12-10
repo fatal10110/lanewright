@@ -151,9 +151,17 @@ export function world(cap: number, scen: any) {
     if (kind === 'probe') return 'OK'
     if (kind === 'stop') {
       if (scen.$stopFails > 0) { scen.$stopFails--; throw new Error('stop crashed') }
+      // $stopRefuses (a count): an agent that refuses its command runs nothing and answers with empty lines.
+      if (scen.$stopRefuses > 0) { scen.$stopRefuses--; return { lines: [] } }
       scen.$runStopped = true; return { lines: [], stop: true }
     }
-    if (kind === 'release') { const wk = prompt.match(/--worker (\S+)/)![1]; (scen.$coord ||= []).push('release ' + wk); releaseWorker(wk); return { lines: [] } }
+    if (kind === 'release') {
+      ;(scen.$releasePrompts ||= []).push(prompt)
+      // $releaseRefuses (a count): an agent that refuses its command (#124) runs nothing and answers with empty lines.
+      if (scen.$releaseRefuses > 0) { scen.$releaseRefuses--; return { lines: [] } }
+      const wk = prompt.match(/--worker (\S+)/)![1]; (scen.$coord ||= []).push('release ' + wk); releaseWorker(wk)
+      return { lines: [], released: [] } // like a real agent: the list release-worker printed
+    }
     if (kind === 'finish') {
       // The worker's last agent: finals, then claim --record-only, release-worker, finish-track.
       ;(scen.$finishPrompts ||= []).push(prompt)
@@ -175,8 +183,11 @@ export function world(cap: number, scen: any) {
       // The short agent of a lane that ended during a long claim: its finals, then claim --record-only.
       ;(scen.$reportPrompts ||= []).push(prompt)
       if (scen.$reportFails > 0) { scen.$reportFails--; return null } // a report agent that fails runs nothing
+      // $reportRefuses (a count): an agent that refuses its commands (#124) runs none and answers with empty lines.
+      if (scen.$reportRefuses > 0) { scen.$reportRefuses--; return { lines: [] } }
       postFinals(prompt)
-      if (/--record-only/.test(prompt)) await fakeClaim(prompt)
+      // Like a real agent: the JSON claim --record-only printed.
+      if (/--record-only/.test(prompt)) return { lines: [], recorded: ((await fakeClaim(prompt)) as any).recorded }
       return { lines: [] }
     }
     if (kind === 'claim') {
@@ -189,11 +200,18 @@ export function world(cap: number, scen: any) {
     }
     if (kind === 'drain') {
       scen.$drainPrompts = (scen.$drainPrompts || []).concat(prompt)
+      // $drainRefuses (a count): an agent that refuses its commands (#124) runs none and answers with empty lines.
+      if (scen.$drainRefuses > 0) { scen.$drainRefuses--; return { lines: [] } }
       lane(slug).impl = lane(slug).impl.filter(m => m.kind !== 'final')
       lane(slug).review = lane(slug).review.filter(m => m.kind !== 'no_change' && m.kind !== 'blocked')
-      return { lines: [] }
+      return { lines: [], status: 'active' } // like a real agent: the lane state lw state printed
     }
-    if (kind === 'retire') { (scen.$retired ||= []).push(prompt); return { lines: [] } }
+    if (kind === 'retire') {
+      (scen.$retired ||= []).push(prompt)
+      // $retireRefuses (a count): an agent that refuses its command runs nothing.
+      if (scen.$retireRefuses > 0) { scen.$retireRefuses--; return { lines: [] } }
+      return { lines: [], retired: prompt.match(/--broker (\S+)/)![1] }
+    }
     if (kind === 'brief' && scen.$stopBrief) return 'STOP'
     // $worktreeRefuses: lanes lw worktree refuses (finished, not retried); brief and impl see "refused": true.
     if (kind === 'brief' && (scen.$worktreeRefuses || []).includes(slug)) return REFUSED
@@ -221,20 +239,29 @@ export function world(cap: number, scen: any) {
     if (kind === 'laneend') {
       assert.ok(prompt.includes(FINAL_ONCE), 'the lane-end coordinator sends the final once')
       ;(scen.$laneEnds ||= []).push(prompt)
+      // $laneEndRefuses (a count): an agent that refuses its commands runs none.
+      if (scen.$laneEndRefuses > 0) { scen.$laneEndRefuses--; return { lines: [] } }
       assert.equal(postFinals(prompt), 1, 'the lane-end coordinator\'s final carries its data')
-      return 'ok'
+      // Like a real agent: the JSON of its last command (lw worktree --remove for a merged lane, else lw send).
+      return / worktree .* --remove/.test(prompt) ? { lines: [], removed: `/wt/${slug}` } : { lines: [], seq: 1 }
     }
     if (kind === 'giveup') {
       assert.ok(prompt.includes(GIVE_UP_ONCE), 'the give-up notice is a blocked send to the review box, sent once')
+      ;(scen.$giveups ||= []).push(prompt)
+      // $giveupRefuses (a count): an agent that refuses its command runs nothing.
+      if (scen.$giveupRefuses > 0) { scen.$giveupRefuses--; return { lines: [] } }
       const m = prompt.match(GIVE_UP_DATA_RE)
       assert.ok(m, 'the give-up notice carries its reason')
       post(prompt.match(/ --lane (\S+)/)![1], 'review', 'blocked', JSON.parse(m[1]))
-      return 'ok'
+      return { lines: [], seq: 1 }
     }
     if (kind === 'final') {
       assert.ok(prompt.includes(FINAL_ONCE), 'the engine never sends a second final behind the reviewer')
+      ;(scen.$finalPrompts ||= []).push(prompt)
+      // $finalRefuses (a count): an agent that refuses its command (#124) runs nothing and answers with empty lines.
+      if (scen.$finalRefuses > 0) { scen.$finalRefuses--; return { lines: [] } }
       assert.equal(postFinals(prompt), 1, 'the engine\'s final carries its data')
-      return 'ok'
+      return { lines: [], seq: 1 } // like a real agent: the JSON lw send printed
     }
     if (kind === 'barrier') {
       // The outcomes the engine decided alone ride in the barrier prompt as lw state calls; lw state
@@ -243,7 +270,16 @@ export function world(cap: number, scen: any) {
         if (!['merged', 'no_change'].includes((state[m[1]] || {}).status)) set(m[1], { status: m[2], notes: m[3].replace(/'\\''/g, "'") })
       }
     }
-    if (kind === 'barrier') return { passed: !scen.$stop, stop: !!scen.$stop, lines: Object.entries(state).map(([k, v]) => `${k}|${v.status || 'active'}|${v.stage || ''}|${v.pr || ''}|${v.round || ''}`) }
+    if (kind === 'barrier') {
+      ;(scen.$barrierPrompts ||= []).push(prompt)
+      const lines = Object.entries(state).map(([k, v]) => `${k}|${v.status || 'active'}|${v.stage || ''}|${v.pr || ''}|${v.round || ''}`)
+      // $barrierRefuses (a count): an agent that passes the barrier but refuses finish-track (#124): it runs and echoes nothing of it.
+      if (scen.$barrierRefuses > 0 && / finish-track /.test(prompt) && !scen.$stop) { scen.$barrierRefuses--; return { passed: true, stop: false, lines } }
+      // Like a real agent: the JSON finish-track printed (recorded in $finished, not in $coord).
+      const m = prompt.match(/ finish-track .*--track (\S+)/)
+      if (m && !scen.$stop) (scen.$finished ||= []).push(m[1])
+      return { passed: !scen.$stop, stop: !!scen.$stop, lines, finished: m && !scen.$stop ? m[1] : undefined }
+    }
     if (kind === 'take') {
       takes.push(prompt)
       if (label === 'take' && scen.$takeFails > 0) { scen.$takeFails--; throw new Error('take crashed') }

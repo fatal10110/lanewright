@@ -23,8 +23,8 @@ test("33. A request whose answer cannot be written (both deliver attempts fail) 
   const lm = await run({ run: 'sim', role: 'merger', plan: one }, long)
   assert.ok(long.$runStopped, 'a long outage stops the run (resumable)')
   assert.equal(lm.res.handled.length, 0)
-  // The broker leaves only on a confirmed stop: a stop agent that fails in the same outage is retried.
-  const still: any = { $takeFails: 70, $stopFails: 1, $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
+  // The broker leaves only on a confirmed stop: a stop step whose agents fail in the same outage (the step runs twice) is tried again.
+  const still: any = { $takeFails: 70, $stopFails: 2, $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
   await run({ run: 'sim', role: 'merger', plan: one }, still)
   assert.ok(still.$runStopped, 'the second stop attempt, 30 failures later, stops the run')
   // A deliver agent that did not write the answer (turn cap, failed mv) counts as failed too.

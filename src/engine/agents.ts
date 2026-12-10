@@ -94,6 +94,45 @@ export const FINISH_SCHEMA = {
   properties: { lines: { type: 'array', items: { type: 'string' } }, finished: { type: 'string' } },
   required: ['lines'],
 }
+// The other coordinator steps echo one field of what their command printed, the same way; the engine checks it.
+// release: `released` is the list of lanes lw release-worker freed (an empty list is a normal answer).
+export const RELEASE_SCHEMA = {
+  type: 'object',
+  properties: { lines: { type: 'array', items: { type: 'string' } }, released: { type: 'array', items: { type: 'string' } } },
+  required: ['lines'],
+}
+// report: `recorded` is the value lw claim --record-only printed ({"recorded":true}).
+export const REPORT_SCHEMA = {
+  type: 'object',
+  properties: { lines: { type: 'array', items: { type: 'string' } }, recorded: { type: 'boolean' } },
+  required: ['lines'],
+}
+// The wave barrier: LINES_SCHEMA plus, on the last wave, `finished` from lw finish-track.
+export const BARRIER_SCHEMA = {
+  type: 'object',
+  properties: { passed: { type: 'boolean' }, stop: { type: 'boolean' }, lines: { type: 'array', items: { type: 'string' } }, finished: { type: 'string' } },
+  required: ['lines'],
+}
+// The steps that send a lane message echo what lw send printed: `seq` (the message's number) or `skipped`
+// (--once found the newest message of that kind already); a lane end that also removes the worktrees adds
+// `removed` from lw worktree --remove. Not required by the schema: the engine checks them.
+export const SEND_SCHEMA = {
+  type: 'object',
+  properties: { lines: { type: 'array', items: { type: 'string' } }, seq: { type: 'number' }, skipped: { type: 'boolean' }, removed: { type: 'string' } },
+  required: ['lines'],
+}
+// The retry drain's last command, lw state --set status=active, prints the lane's state: `status` is its status.
+export const STATE_SCHEMA = {
+  type: 'object',
+  properties: { lines: { type: 'array', items: { type: 'string' } }, status: { type: 'string' } },
+  required: ['lines'],
+}
+// retire: `retired` is the broker lw retire printed.
+export const RETIRE_SCHEMA = {
+  type: 'object',
+  properties: { lines: { type: 'array', items: { type: 'string' } }, retired: { type: 'string' } },
+  required: ['lines'],
+}
 export const CLAIM_SCHEMA = {
   type: 'object',
   properties: {
@@ -113,4 +152,32 @@ export const TAKE_SCHEMA = {
     helpers: { type: 'boolean' },
   },
   required: ['events', 'stop'],
+}
+
+// A coordinator agent's answer holds one field of the JSON its command printed: in that field, or (a
+// small model may echo the output into the list) as one of the `lines`. An agent that refused its
+// commands has neither, and its step must not count as done. `ok` tells the printed value from a
+// missing or wrong one (a list may be empty, so it is never a truthiness test). One check for every step.
+export function echoed(end: any, field: string, ok: (v: unknown) => boolean): boolean {
+  if (!end || end.error) return false
+  if (ok(end[field])) return true
+  return (Array.isArray(end.lines) ? end.lines : []).some((l: unknown) => {
+    try { return ok(JSON.parse(String(l))[field]) } catch { return false }
+  })
+}
+
+// A coordinator step whose commands are all safe to repeat: run it, and once more with a fresh agent
+// (label `<label>:retry`) when the answer lacks the echoed field. `who` starts the log line, `output`
+// names the command, `check` tells the answer carries what the command printed (built from `echoed`;
+// `field` only names it in the log). A model is passed only when the step names one: otherwise the
+// agent type's own applies. Returns the last answer and whether it was confirmed; an agent that threw
+// counts as a miss (its error is in `end.error`).
+export async function confirmedStep(ctx: RunContext, o: { label: string, phase: string, model?: string | null, who: string, output: string, field: string, prompt: string, schema: any, check: (end: any) => boolean }): Promise<{ end: any, confirmed: boolean }> {
+  let end: any = null
+  for (const label of [o.label, `${o.label}:retry`]) {
+    end = await agentAs(ctx, 'coord', o.prompt, { label, phase: o.phase, model: o.model, schema: o.schema }).catch(e => ({ error: e }))
+    if (o.check(end)) return { end, confirmed: true }
+    if (label === o.label) ctx.rt.log(`${o.who}: the ${o.label.split(':')[0]} agent did not return the ${o.output} output (${end && end.error ? String(end.error).slice(0, 200) : `no "${o.field}" answer`}); running the step again`)
+  }
+  return { end, confirmed: false }
 }
