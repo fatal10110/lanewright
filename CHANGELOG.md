@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- A worker whose finish agent refused its commands no longer leaves the merger polling for good (#123). The
+  finish agent now returns the JSON `lw finish-track` printed. When it does not, the engine runs the finish
+  step once more with a fresh agent, then fails the worker with a clear error instead of counting it done.
+  The `lw-coord` agent and the finish prompt now say the lw commands are the bookkeeping of the run the user
+  asked for.
+- The merger's `lw take` also stops when every planned lane is finished (the rule `lw watch` calls `ended`),
+  after a short grace for a merge or an owner approval in flight. A merger that ended on its own no longer
+  counts as alive, so `lw owner-approve` reports `merger_alive: false` and the run skill relaunches it.
+
 ## 0.6.3
 
 ### Added

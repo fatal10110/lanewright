@@ -509,6 +509,11 @@ ${NO_ADVISOR(ctx)}`;
     properties: { passed: { type: "boolean" }, stop: { type: "boolean" }, lines: { type: "array", items: { type: "string" } } },
     required: ["lines"]
   };
+  var FINISH_SCHEMA = {
+    type: "object",
+    properties: { lines: { type: "array", items: { type: "string" } }, finished: { type: "string" } },
+    required: ["lines"]
+  };
   var CLAIM_SCHEMA = {
     type: "object",
     properties: {
@@ -694,8 +699,9 @@ ${reportSteps(c, o).map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
       ...reportSteps(c, o),
       lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })
     ];
-    return `Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
-${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
+    return `These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly:
+${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}
+Return lines [] and finished set to the "finished" value of the JSON the last command printed. If you did not run the last command, leave finished out.`;
   }
   function stopPrompt(c, reportStop) {
     return `Run only this Bash command (timeout 600000), copied exactly, and return lines []${reportStop ? ' and stop true if it printed "stop": true' : ""}: ${lw.stop(c)}`;
@@ -1319,6 +1325,17 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
   }
 
   // src/engine/roles.ts
+  function finishConfirmed(ctx, end) {
+    if (!end || end.error) return false;
+    if (end.finished === ctx.TRACK) return true;
+    return (Array.isArray(end.lines) ? end.lines : []).some((l) => {
+      try {
+        return JSON.parse(String(l)).finished === ctx.TRACK;
+      } catch {
+        return false;
+      }
+    });
+  }
   async function trackMain(ctx) {
     const { LANES, M, PLAN, RETRY, TRACK, rt: { log, parallel, phase } } = ctx;
     phase("Coordinate");
@@ -1503,10 +1520,17 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       await Promise.race(active.values());
     }
     await Promise.all([...reports]);
-    const end = await agentAs(ctx, "coord", workerFinishPrompt(ctx, { finals, done }), { label: "finish", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA }).catch((e) => ({ error: e }));
-    if (!end || end.error) for (const f of finals) await deliverFinal(ctx, f.slug, f.data);
+    let end = null;
+    for (const label of ["finish", "finish:retry"]) {
+      end = await agentAs(ctx, "coord", workerFinishPrompt(ctx, { finals, done }), { label, phase: "Coordinate", model: M.coord, schema: FINISH_SCHEMA }).catch((e) => ({ error: e }));
+      if (finishConfirmed(ctx, end)) break;
+      if (label === "finish") ctx.rt.log(`worker ${ctx.TRACK}: the finish agent did not return the finish-track output (${end && end.error ? String(end.error).slice(0, 200) : 'no "finished" answer'}); running the step again`);
+    }
+    const confirmed = finishConfirmed(ctx, end);
+    if (!confirmed) for (const f of finals) await deliverFinal(ctx, f.slug, f.data);
     await Promise.all(exits);
     if (end && end.error) throw end.error;
+    if (!confirmed) throw new Error(`worker ${ctx.TRACK}: the finish agent twice returned without the output of finish-track, so the worker is not marked finished (epoch ${ctx.EPOCH}); relaunch the worker with the same epoch`);
     return results.map((r) => ({
       slug: r.slug,
       status: r.status,

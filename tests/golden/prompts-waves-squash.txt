@@ -452,20 +452,23 @@ Return the fields of the last output that are in your schema (lane, grant, prev_
 ======== workerStartPrompt ========
 Run only this Bash command (timeout 600000), copied exactly, and return its "lines" array verbatim (empty if absent): node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright release-worker --run r1 --worker t1 --epoch 2
 ======== workerFinishPrompt ========
-Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
+These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly:
 1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright release-worker --run r1 --worker t1 --epoch 2
 2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run r1 --epoch 2 --track t1
+Return lines [] and finished set to the "finished" value of the JSON the last command printed. If you did not run the last command, leave finished out.
 ======== workerFinishPrompt(record only) ========
-Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
+These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly:
 1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r1 --worker t1 --epoch 2 --done beta=merged --record-only --wait 0
 2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright release-worker --run r1 --worker t1 --epoch 2
 3. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run r1 --epoch 2 --track t1
+Return lines [] and finished set to the "finished" value of the JSON the last command printed. If you did not run the last command, leave finished out.
 ======== workerFinishPrompt(final, record) ========
-Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
+These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly:
 1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r1 --lane beta --box impl --kind final --once --data '{"reason":"failed"}' --set status=failed
 2. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r1 --worker t1 --epoch 2 --done beta=failed --record-only --wait 0
 3. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright release-worker --run r1 --worker t1 --epoch 2
 4. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright finish-track --run r1 --epoch 2 --track t1
+Return lines [] and finished set to the "finished" value of the JSON the last command printed. If you did not run the last command, leave finished out.
 ======== laneReportPrompt(final, record) ========
 Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
 1. node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright send --run r1 --lane beta --box impl --kind final --once --data '{"reason":"merged","merge_sha":"it\u0027s-abc123"}' --set status=merged

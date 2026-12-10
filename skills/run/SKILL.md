@@ -285,7 +285,10 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   again by itself once that dep is retried or lands (also a dep you merged by hand and recorded
   with `lw landed`), and is skipped again if the retried dep fails again. Retrying a lane whose own dep is
   still dead skips it again: retry the dead dep too. Pass the same `workers` list to
-  the merger: it ends when every listed worker has finished.
+  the merger: it ends when every listed worker has finished, or when every planned lane is finished
+  (merged, failed, awaiting the owner, ... the rule `lw watch` calls `ended`; a stopped lane is not), so a
+  worker that could not record its finish does not keep it polling. A merger that ended this way no longer
+  counts as alive: `lw owner-approve` then prints `"merger_alive": false` and the merger is relaunched.
 
 ## Owner approval
 
