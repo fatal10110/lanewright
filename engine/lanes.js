@@ -514,6 +514,21 @@ ${NO_ADVISOR(ctx)}`;
     properties: { lines: { type: "array", items: { type: "string" } }, finished: { type: "string" } },
     required: ["lines"]
   };
+  var RELEASE_SCHEMA = {
+    type: "object",
+    properties: { lines: { type: "array", items: { type: "string" } }, released: { type: "array", items: { type: "string" } } },
+    required: ["lines"]
+  };
+  var REPORT_SCHEMA = {
+    type: "object",
+    properties: { lines: { type: "array", items: { type: "string" } }, recorded: { type: "boolean" } },
+    required: ["lines"]
+  };
+  var BARRIER_SCHEMA = {
+    type: "object",
+    properties: { passed: { type: "boolean" }, stop: { type: "boolean" }, lines: { type: "array", items: { type: "string" } }, finished: { type: "string" } },
+    required: ["lines"]
+  };
   var CLAIM_SCHEMA = {
     type: "object",
     properties: {
@@ -656,6 +671,7 @@ ${send}`;
     return `Run only these commands, in one Bash call with timeout 600000, copied exactly, and return lines []:
 ${lw.drain(c, { lane: L.slug, box: "impl", kinds: ["final"], history: true })} ; ${lw.drain(c, { lane: L.slug, box: "review", kinds: ["no_change", "blocked"] })} ; ${lw.state(c, { lane: L.slug, set: ["status=active"] })}`;
   }
+  var BOOKKEEPING = "These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request.";
   function statusPrompt(c) {
     return `Run exactly this Bash command (timeout 600000) and return its "lines" array verbatim: ${lw.status(c)}`;
   }
@@ -665,12 +681,12 @@ ${lw.drain(c, { lane: L.slug, box: "impl", kinds: ["final"], history: true })} ;
       return lw.state(c, { lane: o.slug, set: [`status=${o.status}`, `'notes=${notes}'`] });
     }).join(" ; ");
     const n = record ? 1 : 0;
-    return `You are a wave barrier. Run only these commands, each in its own Bash call with timeout 600000, copied exactly:
+    return `You are a wave barrier. ${BOOKKEEPING} Run only these commands, each in its own Bash call with timeout 600000, copied exactly:
 ${record ? `1. It records lanes this run ended without an agent; run it once and ignore its output: ${record}
 ` : ""}${n + 1}. ${lw.barrier(c, { epoch: c.EPOCH, wave: wi, track: c.TRACK, tracks: c.TRACKS, wait: c.WAIT_SECS })}
    While it prints "passed": false without "stop", run it again: at most 30 runs.
 ${finish ? `${n + 2}. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}
-` : ""}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).`;
+` : ""}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).${finish ? ' If you ran finish-track, also return finished set to the "finished" value of the JSON it printed; if you did not run it, leave finished out.' : ""}`;
   }
   function claimPrompt(c, done, calls, holding, finals = []) {
     const retry = c.RETRY.length ? c.RETRY : void 0;
@@ -683,15 +699,18 @@ ${done.length ? 'Drop the " --done ..." part on every later run.\n' : ""}While i
 Return the fields of the last output that are in your schema (lane, grant, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly; leave out every field it does not print.`;
   }
   function workerStartPrompt(c) {
-    return `Run only this Bash command (timeout 600000), copied exactly, and return its "lines" array verbatim (empty if absent): ${lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })}`;
+    return `${BOOKKEEPING} Run only this Bash command (timeout 600000), copied exactly: ${lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })}
+Return lines [] and released set to the "released" list of the JSON it printed (an empty list stays empty). If you did not run it, leave released out.`;
   }
   var reportSteps = (c, o) => [
     ...(o.finals || []).map((f) => finalLine(c, f)),
     ...(o.done || []).length ? [lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry: c.RETRY.length ? c.RETRY : void 0, done: o.done, recordOnly: true, wait: 0 })] : []
   ];
   function laneReportPrompt(c, o) {
-    return `Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly, and return lines []:
-${reportSteps(c, o).map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
+    const steps = reportSteps(c, o);
+    return `${BOOKKEEPING} Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly:
+${steps.map((s, i) => `${i + 1}. ${s}`).join("\n")}
+${(o.done || []).length ? 'Return lines [] and recorded set to the "recorded" value of the JSON the last command printed. If you did not run the last command, leave recorded out.' : "Return lines []."}`;
   }
   function workerFinishPrompt(c, o = {}) {
     const finish = lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK });
@@ -699,7 +718,7 @@ ${reportSteps(c, o).map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
       ...reportSteps(c, o),
       lw.releaseWorker(c, { worker: c.TRACK, epoch: c.EPOCH })
     ];
-    return `These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly:
+    return `${BOOKKEEPING} Run only these Bash commands, in this order, each once in its own Bash call (timeout 600000), copied exactly:
 ${[...steps, finish].map((s, i) => `${i + 1}. ${s}`).join("\n")}
 Return lines [] and finished set to the "finished" value of the JSON the last command printed. If you did not run the last command, leave finished out.`;
   }
@@ -1325,16 +1344,26 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
   }
 
   // src/engine/roles.ts
-  function finishConfirmed(ctx, end) {
+  function echoed(end, field, ok) {
     if (!end || end.error) return false;
-    if (end.finished === ctx.TRACK) return true;
+    if (ok(end[field])) return true;
     return (Array.isArray(end.lines) ? end.lines : []).some((l) => {
       try {
-        return JSON.parse(String(l)).finished === ctx.TRACK;
+        return ok(JSON.parse(String(l))[field]);
       } catch {
         return false;
       }
     });
+  }
+  var isTrack = (ctx) => (v) => v === ctx.TRACK;
+  async function confirmedStep(ctx, name, output, prompt, schema, field, ok) {
+    let end = null;
+    for (const label of [name, `${name}:retry`]) {
+      end = await agentAs(ctx, "coord", prompt, { label, phase: "Coordinate", model: ctx.M.coord, schema }).catch((e) => ({ error: e }));
+      if (echoed(end, field, ok)) return { end, confirmed: true };
+      if (label === name) ctx.rt.log(`worker ${ctx.TRACK}: the ${name} agent did not return the ${output} output (${end && end.error ? String(end.error).slice(0, 200) : `no "${field}" answer`}); running the step again`);
+    }
+    return { end, confirmed: false };
   }
   async function trackMain(ctx) {
     const { LANES, M, PLAN, RETRY, TRACK, rt: { log, parallel, phase } } = ctx;
@@ -1389,11 +1418,20 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       results.push(...rs.filter(Boolean));
       const outcomes = rs.filter((r) => r && r.record).map((r) => ({ slug: r.slug, status: r.status, notes: r.notes }));
       log(`track ${TRACK}: wave ${wi + 1} done (${rs.filter((r) => r && r.status === "merged").length}/${mine.length} merged); waiting for the other tracks`);
+      const last = wi === waves.length - 1;
       let b = null;
-      for (let tries = 0; tries < 20; tries++) {
-        b = await agentAs(ctx, "coord", barrierPrompt(ctx, wi, wi === waves.length - 1, outcomes), { label: `barrier:w${wi + 1}`, phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA });
-        if (b && (b.passed || b.stop)) break;
+      let finishOk = true;
+      for (const label of last ? [`barrier:w${wi + 1}`, `barrier:w${wi + 1}:retry`] : [`barrier:w${wi + 1}`]) {
+        b = null;
+        for (let tries = 0; tries < 20; tries++) {
+          b = await agentAs(ctx, "coord", barrierPrompt(ctx, wi, last, outcomes), { label, phase: "Coordinate", model: M.coord, schema: BARRIER_SCHEMA });
+          if (b && (b.passed || b.stop)) break;
+        }
+        finishOk = !last || !b || b.stop || !b.passed || echoed(b, "finished", isTrack(ctx));
+        if (finishOk) break;
+        if (label === `barrier:w${wi + 1}`) log(`track ${TRACK}: the barrier agent of the last wave did not return the finish-track output (no "finished" answer); running the step again`);
       }
+      if (!finishOk) throw new Error(`track ${TRACK}: the barrier agent of the last wave twice returned without the output of finish-track, so the track is not marked finished (epoch ${ctx.EPOCH}); relaunch the track with the same epoch`);
       if (!b || b.stop || !b.passed) {
         log(`track ${TRACK}: stopping after wave ${wi + 1} (${b && b.stop ? "STOP" : "barrier did not pass"})`);
         break;
@@ -1419,7 +1457,8 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     const { EPOCH, LANES, LANE_BY, M, RUN, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx;
     const grantedLane = (c) => c && !c.done && !c.stop && typeof c.lane === "string" && LANE_BY[c.lane] && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null;
     phase("Coordinate");
-    await agentAs(ctx, "coord", workerStartPrompt(ctx), { label: "release", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA });
+    const rel = await confirmedStep(ctx, "release", "release-worker", workerStartPrompt(ctx), RELEASE_SCHEMA, "released", Array.isArray);
+    if (!rel.confirmed) log(`worker ${TRACK}: the release agent twice returned without the output of release-worker${rel.end && rel.end.error ? ` (${String(rel.end.error).slice(0, 200)})` : ""}; going on: the claim step offers this worker's own unstarted claims again`);
     const active = /* @__PURE__ */ new Map();
     const results = [];
     let done = [];
@@ -1454,11 +1493,12 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
               const sentFinals2 = finals;
               done = [];
               finals = [];
-              const rep = agentAs(ctx, "coord", laneReportPrompt(ctx, { finals: sentFinals2, done: sent2 }), { label: "report", phase: "Coordinate", model: M.coord, schema: LINES_SCHEMA }).catch(() => null).then((r) => {
+              const rep = agentAs(ctx, "coord", laneReportPrompt(ctx, { finals: sentFinals2, done: sent2 }), { label: "report", phase: "Coordinate", model: M.coord, schema: REPORT_SCHEMA }).catch(() => null).then((r) => {
                 reports.delete(rep);
-                if (r) reportFails = 0;
+                if (r && (!sent2.length || echoed(r, "recorded", (v) => v === true))) reportFails = 0;
                 else {
                   reportFails++;
+                  if (r) log(`worker ${TRACK}: the report agent did not return the --record-only output (no "recorded" answer); ${reportFails >= 2 ? "the finals go out directly and --done rides with the claim" : "reporting again"}`);
                   done = sent2.concat(done);
                   finals = sentFinals2.concat(finals);
                 }
@@ -1520,13 +1560,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       await Promise.race(active.values());
     }
     await Promise.all([...reports]);
-    let end = null;
-    for (const label of ["finish", "finish:retry"]) {
-      end = await agentAs(ctx, "coord", workerFinishPrompt(ctx, { finals, done }), { label, phase: "Coordinate", model: M.coord, schema: FINISH_SCHEMA }).catch((e) => ({ error: e }));
-      if (finishConfirmed(ctx, end)) break;
-      if (label === "finish") ctx.rt.log(`worker ${ctx.TRACK}: the finish agent did not return the finish-track output (${end && end.error ? String(end.error).slice(0, 200) : 'no "finished" answer'}); running the step again`);
-    }
-    const confirmed = finishConfirmed(ctx, end);
+    const { end, confirmed } = await confirmedStep(ctx, "finish", "finish-track", workerFinishPrompt(ctx, { finals, done }), FINISH_SCHEMA, "finished", isTrack(ctx));
     if (!confirmed) for (const f of finals) await deliverFinal(ctx, f.slug, f.data);
     await Promise.all(exits);
     if (end && end.error) throw end.error;

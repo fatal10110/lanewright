@@ -1,5 +1,5 @@
 // Roles: the track (waves) and the worker (dependency graph).
-import { CLAIM_SCHEMA, FINISH_SCHEMA, LINES_SCHEMA, agentAs } from './agents.ts'
+import { BARRIER_SCHEMA, CLAIM_SCHEMA, FINISH_SCHEMA, LINES_SCHEMA, RELEASE_SCHEMA, REPORT_SCHEMA, agentAs } from './agents.ts'
 import { claimGrant } from '../shared/names.ts'
 import { DONE_BEFORE, SATISFIED } from '../shared/status.ts'
 import type { RunContext } from './context.ts'
@@ -7,14 +7,29 @@ import { deliverFinal, lifecycle, parseLines } from './lifecycle.ts'
 import { type Final, barrierPrompt, claimPrompt, laneReportPrompt, statusPrompt, workerFinishPrompt, workerStartPrompt } from './prompts/coord.ts'
 import { sem, withHot } from './sync.ts'
 
-// The finish agent's answer holds what `lw finish-track` printed ({"finished":"<track>"}): in the
-// `finished` field, or (a small model may echo the output into the list) as one of the `lines`.
-function finishConfirmed(ctx: RunContext, end: any): boolean {
+// A coordinator agent's answer holds one field of the JSON its command printed: in that field, or (a
+// small model may echo the output into the list) as one of the `lines`. An agent that refused its
+// commands has neither, and its step must not count as done. `ok` tells the printed value from a
+// missing or wrong one (a list may be empty, so it is never a truthiness test). One check for every step.
+export function echoed(end: any, field: string, ok: (v: unknown) => boolean): boolean {
   if (!end || end.error) return false
-  if (end.finished === ctx.TRACK) return true
+  if (ok(end[field])) return true
   return (Array.isArray(end.lines) ? end.lines : []).some((l: unknown) => {
-    try { return JSON.parse(String(l)).finished === ctx.TRACK } catch { return false }
+    try { return ok(JSON.parse(String(l))[field]) } catch { return false }
   })
+}
+const isTrack = (ctx: RunContext) => (v: unknown) => v === ctx.TRACK
+
+// A step whose commands are all safe to repeat: run it, and once more with a fresh agent when the
+// answer lacks the echoed field. Returns the last answer and whether it was confirmed.
+async function confirmedStep(ctx: RunContext, name: string, output: string, prompt: string, schema: any, field: string, ok: (v: unknown) => boolean): Promise<{ end: any, confirmed: boolean }> {
+  let end: any = null
+  for (const label of [name, `${name}:retry`]) {
+    end = await agentAs(ctx, 'coord', prompt, { label, phase: 'Coordinate', model: ctx.M.coord, schema }).catch(e => ({ error: e }))
+    if (echoed(end, field, ok)) return { end, confirmed: true }
+    if (label === name) ctx.rt.log(`worker ${ctx.TRACK}: the ${name} agent did not return the ${output} output (${end && end.error ? String(end.error).slice(0, 200) : `no "${field}" answer`}); running the step again`)
+  }
+  return { end, confirmed: false }
 }
 
 export async function trackMain(ctx: RunContext) {
@@ -65,11 +80,24 @@ export async function trackMain(ctx: RunContext) {
     // next records them in the lane state, so lw status and lw watch show them. No agent per lane.
     const outcomes = rs.filter((r: any) => r && r.record).map((r: any) => ({ slug: r.slug, status: r.status, notes: r.notes }))
     log(`track ${TRACK}: wave ${wi + 1} done (${rs.filter(r => r && r.status === 'merged').length}/${mine.length} merged); waiting for the other tracks`)
+    // On the last wave the barrier agent also runs finish-track. It must echo the track it printed: an
+    // agent that refused that command passed the barrier without finishing the track. The step is
+    // safe to repeat (the barrier passes at once, finish-track is idempotent), so a fresh agent runs it
+    // once more, then the track fails loudly.
+    const last = wi === waves.length - 1
     let b: any = null
-    for (let tries = 0; tries < 20; tries++) {
-      b = await agentAs(ctx, 'coord', barrierPrompt(ctx, wi, wi === waves.length - 1, outcomes), { label: `barrier:w${wi + 1}`, phase: 'Coordinate', model: M.coord, schema: LINES_SCHEMA })
-      if (b && (b.passed || b.stop)) break
+    let finishOk = true
+    for (const label of last ? [`barrier:w${wi + 1}`, `barrier:w${wi + 1}:retry`] : [`barrier:w${wi + 1}`]) {
+      b = null
+      for (let tries = 0; tries < 20; tries++) {
+        b = await agentAs(ctx, 'coord', barrierPrompt(ctx, wi, last, outcomes), { label, phase: 'Coordinate', model: M.coord, schema: BARRIER_SCHEMA })
+        if (b && (b.passed || b.stop)) break
+      }
+      finishOk = !last || !b || b.stop || !b.passed || echoed(b, 'finished', isTrack(ctx))
+      if (finishOk) break
+      if (label === `barrier:w${wi + 1}`) log(`track ${TRACK}: the barrier agent of the last wave did not return the finish-track output (no "finished" answer); running the step again`)
     }
+    if (!finishOk) throw new Error(`track ${TRACK}: the barrier agent of the last wave twice returned without the output of finish-track, so the track is not marked finished (epoch ${ctx.EPOCH}); relaunch the track with the same epoch`)
     if (!b || b.stop || !b.passed) { log(`track ${TRACK}: stopping after wave ${wi + 1} (${b && b.stop ? 'STOP' : 'barrier did not pass'})`); break }
     STATE = Object.assign(STATE, parseLines(b.lines))
   }
@@ -95,7 +123,11 @@ export async function workerMain(ctx: RunContext) {
   const grantedLane = (c: any) => c && !c.done && !c.stop && typeof c.lane === 'string' && LANE_BY[c.lane]
     && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null
   phase('Coordinate')
-  await agentAs(ctx, 'coord', workerStartPrompt(ctx), { label: 'release', phase: 'Coordinate', model: M.coord, schema: LINES_SCHEMA })
+  // The release answer must carry the list lw release-worker printed ({"released":[...]}). A release that
+  // never ran is not fatal: lw claim offers this worker's own unstarted claim again before anything else,
+  // and the finish step releases what is left. So a second miss is logged, not thrown.
+  const rel = await confirmedStep(ctx, 'release', 'release-worker', workerStartPrompt(ctx), RELEASE_SCHEMA, 'released', Array.isArray)
+  if (!rel.confirmed) log(`worker ${TRACK}: the release agent twice returned without the output of release-worker${rel.end && rel.end.error ? ` (${String(rel.end.error).slice(0, 200)})` : ''}; going on: the claim step offers this worker's own unstarted claims again`)
   const active = new Map()
   const results: any = []
   let done: any = [] // slug=status of lanes finished since the last claim
@@ -136,12 +168,19 @@ export async function workerMain(ctx: RunContext) {
             done = []
             finals = []
             // A failed report wakes the loop (the race holds it) and is sent again, up to twice.
-            const rep: Promise<any> = agentAs(ctx, 'coord', laneReportPrompt(ctx, { finals: sentFinals, done: sent }), { label: 'report', phase: 'Coordinate', model: M.coord, schema: LINES_SCHEMA })
+            // The answer must echo {"recorded":true} from --record-only (present whenever lanes are reported);
+            // an agent that refused its commands counts as a failed one, like an agent that crashed.
+            const rep: Promise<any> = agentAs(ctx, 'coord', laneReportPrompt(ctx, { finals: sentFinals, done: sent }), { label: 'report', phase: 'Coordinate', model: M.coord, schema: REPORT_SCHEMA })
               .catch(() => null)
               .then(r => {
                 reports.delete(rep)
-                if (r) reportFails = 0
-                else { reportFails++; done = sent.concat(done); finals = sentFinals.concat(finals) }
+                if (r && (!sent.length || echoed(r, 'recorded', v => v === true))) reportFails = 0
+                else {
+                  reportFails++
+                  if (r) log(`worker ${TRACK}: the report agent did not return the --record-only output (no "recorded" answer); ${reportFails >= 2 ? 'the finals go out directly and --done rides with the claim' : 'reporting again'}`)
+                  done = sent.concat(done)
+                  finals = sentFinals.concat(finals)
+                }
               })
             reports.add(rep)
           }
@@ -208,14 +247,7 @@ export async function workerMain(ctx: RunContext) {
   // its commands answers with empty lines, and the run would wait on a worker that never finished. A
   // missing answer runs the step once more with a fresh agent (every command of it is safe to repeat);
   // a second miss fails the worker loudly. Without finish-track the merger never sees the track end.
-  let end: any = null
-  for (const label of ['finish', 'finish:retry']) {
-    end = await agentAs(ctx, 'coord', workerFinishPrompt(ctx, { finals, done }), { label, phase: 'Coordinate', model: M.coord, schema: FINISH_SCHEMA })
-      .catch(e => ({ error: e }))
-    if (finishConfirmed(ctx, end)) break
-    if (label === 'finish') ctx.rt.log(`worker ${ctx.TRACK}: the finish agent did not return the finish-track output (${end && end.error ? String(end.error).slice(0, 200) : 'no "finished" answer'}); running the step again`)
-  }
-  const confirmed = finishConfirmed(ctx, end)
+  const { end, confirmed } = await confirmedStep(ctx, 'finish', 'finish-track', workerFinishPrompt(ctx, { finals, done }), FINISH_SCHEMA, 'finished', isTrack(ctx))
   // Without a confirmed finish the finals may not have gone out: an implementation agent waits for its final.
   if (!confirmed) for (const f of finals) await deliverFinal(ctx, f.slug, f.data)
   await Promise.all(exits)
