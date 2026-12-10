@@ -18,6 +18,21 @@ export interface Helper {
   [key: string]: unknown
 }
 
+/** An external tool a lane's agents call through `lw exec` (the profile's `executors`). */
+export interface Executor {
+  describe?: string
+  /** The command template run in the lane's worktree; `{{name}}` placeholders as in the other profile texts. */
+  run: string
+  /** The task kinds `--mode` accepts (default write, read). */
+  modes?: string[]
+  /** Calls one lane may make (default: no limit). */
+  perLane?: number
+  /** Minutes before the call is killed (default and maximum 9). */
+  timeoutMin?: number
+  /** Names of the environment variables the child receives besides the base environment. */
+  env?: string[]
+}
+
 /** A `laneModels` rule: the first whose `when` matches a lane sets the fields the lane leaves unset. */
 export interface LaneModelRule {
   when?: { [field: string]: string }
@@ -25,6 +40,10 @@ export interface LaneModelRule {
   implEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   reviewModel?: string
   reviewEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  /** The profile's executor the lane's implementation agent delegates to (may stand alone, without implModel). */
+  implExecutor?: string
+  /** The profile's executor that gives the lane's review agent a read-only second opinion. */
+  reviewExecutor?: string
   /** A lane retried after a failed or stalled run runs its implementation agent on the session model. */
   escalate?: boolean
 }
@@ -44,6 +63,8 @@ export interface Profile {
   gates?: Gate[]
   /** Rules that pick a lane's implModel/implEffort/reviewModel/reviewEffort by `when` (docs/profile.md). */
   laneModels?: LaneModelRule[]
+  /** External tools lanes call through `lw exec`, by name (docs/profile.md). */
+  executors?: { [name: string]: Executor }
   paths: { [name: string]: string }
   skills: { dir?: string, [key: string]: Json | undefined }
   text: { [key: string]: Json }

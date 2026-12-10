@@ -16,6 +16,12 @@ export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 export const ROLE_EFFORTS = { coord: 'low', deliver: 'low', merge: 'low', brief: 'low', scout: 'low', runner: 'low' } as const
 /** The roles `efforts` accepts (the profile field, validated by `lw profile`). */
 export const EFFORT_ROLES = Object.keys(ROLE_EFFORTS) as (keyof typeof ROLE_EFFORTS)[]
+/** The executor fields a `laneModels` rule can set: names of the profile's `executors` (not models). */
+export const LANE_EXECUTOR_FIELDS = ['implExecutor', 'reviewExecutor'] as const
+/** The modes an executor accepts when its `modes` is omitted. */
+export const EXECUTOR_MODES = ['write', 'read'] as const
+/** Longest `timeoutMin` of an executor, and its default: a call ends before an agent's Bash call does (600 s). */
+export const EXECUTOR_MAX_MIN = 9
 export type LaneModelField = typeof LANE_MODEL_FIELDS[number]
 export type LaneModels = Record<LaneModelField, string | null>
 /**
@@ -73,4 +79,20 @@ export function resolveLaneModels(lane: any, rules: unknown, models: any, retrie
     reviewModel: pick('reviewModel', M.review),
     reviewEffort: pick('reviewEffort', null),
   }
+}
+
+/** The executors a lane's implementation and review agents delegate to; null: none. */
+export interface LaneExecutors {
+  implExecutor: string | null
+  reviewExecutor: string | null
+}
+
+/**
+ * A lane's executors: the FIRST `laneModels` rule whose `when` matches the lane, the same first-match
+ * rule as `resolveLaneModels`. A rule that sets neither field gives none.
+ */
+export function laneExecutors(lane: any, rules: unknown): LaneExecutors {
+  const rule: any = firstRule(lane, rules)
+  const name = (k: string) => (typeof rule[k] === 'string' && rule[k] ? rule[k] : null) as string | null
+  return { implExecutor: name('implExecutor'), reviewExecutor: name('reviewExecutor') }
 }

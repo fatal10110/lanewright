@@ -16,6 +16,7 @@ import { cmdAgents } from './agents.ts'
 import { cmdAnswer, cmdAnswerWait, cmdAsk, cmdRequest, cmdRetire, cmdTake } from './brokers.ts'
 import { cmdBarrier, cmdFinishTrack, cmdLock, cmdPause, cmdResume, cmdStop, cmdStopcheck } from './coord.ts'
 import { CliError, UsageError } from './errors.ts'
+import { cmdExec } from './exec.ts'
 import { cmdGate, cmdOwnerApprove } from './gates.ts'
 import { cmdEnsureBase, cmdHeadCheck, cmdLocalMerge, cmdTouched, cmdWorktree } from './git.ts'
 import { cmdCiWait, cmdPrState } from './github.ts'
@@ -62,6 +63,7 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   metrics: cmdMetrics,
   profile: cmdProfile,
   worktree: cmdWorktree,
+  exec: cmdExec,
   'pr-state': cmdPrState,
   'ci-wait': cmdCiWait,
   gate: cmdGate,
