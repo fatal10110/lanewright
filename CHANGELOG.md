@@ -1,7 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.6.2
 
+- Executors: a project can route a lane's implementation or review to an external tool (another
+  provider's coding CLI, an image generator) by task type. The profile's new `executors` field names
+  each tool (`run` command template, `modes`, `perLane` call limit, `timeoutMin` of at most 9, `env`
+  names the child may see), and `laneModels` rules take `implExecutor` and `reviewExecutor`. The new
+  `lw exec --lane L --executor E --mode M --task-file F` runs the command in the lane's worktree with
+  only the listed environment (plus the base and proxy variables), kills its whole process session on
+  timeout and after every exit, writes the full output to `<lane>/exec/<n>.log` and prints one JSON
+  object with a capped tail (40 lines, 4 KB, control characters removed), the number of changed files
+  and the call count. A call past `perLane`, an unknown executor or mode, a lane without a worktree and
+  a stopping run are refused without starting a process. The implementation prompt gets a delegation
+  step and the review prompt a read-only second opinion whose output is data: every finding is checked
+  against the code. With no `executors` no prompt changes. `docs/profile.md` (Executors) has the
+  fields and the credential rule (names only; a key never goes in the profile) (#112, #116).
+- A worker with a free slot keeps one long claim agent polling and races it against its running lanes
+  instead of starting a claim agent per wait. A lane that ends while the claim polls gets a short
+  report agent that delivers its final and records `--done`, so both still happen within one wait; a
+  failed report wakes the loop and is retried (#78).
 - `lw metrics` counts back-to-back read-only single-call turns: every `roles[]` and `lanes[]` row and
   `total` have `batchable` (`turns` and `weighted`), the turns that follow a one-call read-only turn
   and are themselves one-call read-only turns, and their weighted tokens, which batching might save.
