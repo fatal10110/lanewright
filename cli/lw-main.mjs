@@ -2835,25 +2835,55 @@ async function cmdLocalMerge(a, ctx) {
 // src/cli/exec.ts
 var TAIL_LINES = 40;
 var TAIL_BYTES = 4096;
-var BASE_ENV = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "TZ"];
+var BASE_ENV = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TERM",
+  "TMPDIR",
+  "TZ",
+  // How a tool reaches the network and trusts its certificates (no credentials of their own).
+  "HTTPS_PROXY",
+  "HTTP_PROXY",
+  "NO_PROXY",
+  "https_proxy",
+  "http_proxy",
+  "no_proxy",
+  "SSL_CERT_FILE",
+  "NODE_EXTRA_CA_CERTS",
+  "CURL_CA_BUNDLE",
+  "REQUESTS_CA_BUNDLE"
+];
 var refuse = (ctx, lane2, error, more = {}) => {
   out(ctx, { ok: false, refused: true, lane: lane2, error, ...more });
   return 1;
 };
+var ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+var CONTROL_RE = /[\x00-\x08\x0b-\x1f\x7f]/g;
 function logTail(file) {
   const fd = openSync2(file, "r");
   let text;
+  let cut;
   try {
     const size = fstatSync(fd).size;
     const len = Math.min(size, TAIL_BYTES);
     const buf = Buffer.alloc(len);
     readSync(fd, buf, 0, len, size - len);
-    text = buf.toString("utf8");
-    if (size > len && text.includes("\n")) text = text.slice(text.indexOf("\n") + 1);
+    cut = size > len;
+    let start = 0;
+    if (cut) while (start < len && (buf[start] & 192) === 128) start++;
+    text = buf.toString("utf8", start);
   } finally {
     closeSync2(fd);
   }
-  let tail = text.replace(/\n+$/, "").split("\n").slice(-TAIL_LINES).join("\n");
+  text = text.replace(ANSI_RE, "").replace(CONTROL_RE, "").replace(/\n+$/, "");
+  if (cut && text.includes("\n")) text = text.slice(text.indexOf("\n") + 1);
+  let tail = text.split("\n").slice(-TAIL_LINES).join("\n");
   while (Buffer.byteLength(tail) > TAIL_BYTES) tail = tail.slice(1);
   return tail;
 }
@@ -2942,10 +2972,8 @@ async function cmdExec(a, ctx) {
   const child = spawnDetached(script, { cwd: worktree, logFile: log, env });
   await awaitExit(child, minutes * 6e4);
   const timedOut = !child.done();
-  if (timedOut) {
-    await killSession(child.pid);
-    await Promise.race([child.exited, new Promise((r) => setTimeout(r, 5e3))]);
-  }
+  await killSession(child.pid);
+  if (timedOut) await awaitExit(child, 5e3);
   const secs2 = Math.round((performance.now() - t0) / 100) / 10;
   const exit = child.child.exitCode;
   const signal = child.child.signalCode;
@@ -4133,7 +4161,7 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
     for (const [name, e] of Object.entries(executors)) {
       if (!isObj4(e) || typeof e.run !== "string") continue;
       e.run = e.run.replace(/\{\{paths\.([^{}\s]+)\}\}/g, (m, k) => {
-        if (Object.hasOwn(paths, k) && typeof paths[k] === "string") return paths[k];
+        if (Object.hasOwn(paths, k) && typeof paths[k] === "string") return shellQuote(paths[k]);
         errs.push(`executor ${name}: run uses {{paths.${k}}}, but paths has no ${pyRepr(k)}`);
         return m;
       });
