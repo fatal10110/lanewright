@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.3
+
+### Added
+- `examples/executors/`: a ready-made executor for the Codex CLI. `codex-exec.sh` runs one task in the lane's
+  worktree (`write` mode may edit files, `read` mode is read-only), takes the prompt from the task file and
+  prints Codex's last message. `profile.json` shows the matching `executors` entry and two `laneModels` rules.
+  The script never turns off the sandbox and holds no key. It was written against Codex CLI 0.175.0; its tests
+  use a stand-in for `codex`, and a real call was not tried (#120).
+
+### Changed
+- The 0.6.x changelog entries are rewritten in plain language.
+
 ## 0.6.2
 
 ### Added
