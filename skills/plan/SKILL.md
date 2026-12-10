@@ -71,6 +71,9 @@ A lane is one PR, reviewed as one change.
 - `labels`: what the profile's `when` rules match (a gate such as owner approval, extra prompt
   text, the model a lane runs on through `laneModels`). Mark sensitive lanes the way the profile
   expects, and label each lane the way its `laneModels` rules expect.
+  When the profile has `executors`, a `laneModels` rule with `implExecutor` or `reviewExecutor` routes the
+  lanes its `when` matches to that tool: set the `labels` (or slug) such a rule matches on the lanes whose
+  work suits it (well-bounded edits for `implExecutor`), and on no others.
 - `note`: one or two lines the lane's agents read first: the intent, the trap, the boundary with
   the next lane.
 - Optional per lane: `implModel`, `reviewModel`, `implEffort`, `reviewEffort`, `gates`, `branch`.
