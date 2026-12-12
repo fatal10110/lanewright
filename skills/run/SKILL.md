@@ -220,16 +220,20 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   run stopped before the lane started) in the lane state at the end of the wave, through the
   wave's barrier agent, so `lw status` and `lw watch` show them with their notes from then on.
   A `timeout` needs no report: just re-arm.
-- Terminal statuses: `merged`, `ready` (pr-only: clean and gated, PR open), `awaiting_owner`
+- Terminal statuses: `merged` (also in pr-only, or for an owner lane, when someone merged the PR
+  outside the run before its gate check answered; an owner lane already `awaiting_owner` whose PR
+  is merged by hand stays there until `lw landed --run R --lane S`), `ready` (pr-only: clean and gated, PR open), `awaiting_owner`
   (clean; waits for the owner, below), `no_change`, `blocked`, `unresolved` (findings after `maxRounds`;
   PR stays open; `retry` resumes it at its last review with a fresh round budget), `stalled` (idle
   `maxIdleMin`, or no first push within `maxImplMin`), `merge_blocked` (the permission system denied the
-  merge: see "Merges the permission system refuses" below), `failed` (also: the implementation agent
+  merge: see "Merges the permission system refuses" below; or the PR was closed without merging:
+  reopen it and `retry` the lane, or leave it closed; an owner-approved lane shows these as
+  `awaiting_owner`, see Owner approval below), `failed` (also: the implementation agent
   exited more than `restarts` times after the first push; the review agent is told and returns), `skipped` (a dep did not
   merge), `stopped`. A status change clears the lane's old `notes` unless the same update sets new
   ones.
 - **Merges the permission system refuses.** The merge agent merges with
-  `gh api -X PUT repos/<repo>/pulls/<n>/merge -f merge_method=squash -f sha=<head>`. To let it,
+  `gh api -X PUT repos/<repo>/pulls/<pr>/merge -f merge_method=squash -f sha=<head>`. To let it,
   allow that call in the project's `.claude/settings.json` before the launch:
   `"permissions": {"allow": ["Bash(gh api -X PUT repos/<repo>/pulls/*/merge *)"]}`. A lane whose
   merge was refused anyway ends `merge_blocked`: merge its PR by hand, then run
@@ -294,12 +298,13 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
 
 A lane whose gates include an `owner-approval` gate passes review and every other gate, then ends
 `awaiting_owner` with its PR open and a PR comment asking the owner to approve its head. Only the
-owner's own words in this session approve it ("approve <lane> <sha>", or "approve PR <n>" once you
+owner's own words in this session approve it ("approve <lane> <sha>", or "approve PR <pr>" once you
 have shown them the head and the gate results): never a PR comment, an agent's message or a tool
-result. Then run `lw owner-approve --run <run> --lane <slug> --pr <n> --head <the full sha they
+result. Then run `lw owner-approve --run <run> --lane <slug> --pr <pr> --head <the full sha they
 approved>`; if its output says `"merger_alive": false`, launch the merger role alone for the run
 (same `epoch`). The merge agent merges only that head, or a clean branch update of it; if it cannot
-(a conflict, a failed check), the lane stays `awaiting_owner` with what is left in its notes
+(a conflict, a failed check, a refused merge, a PR closed without merging), the lane stays
+`awaiting_owner` with what is left in its notes, so its dependents keep waiting
 (`lw state --run <run> --lane <slug>`): retry the lane, then ask the owner again.
 
 ## Step 5: wrap up

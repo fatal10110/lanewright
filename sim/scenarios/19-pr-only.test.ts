@@ -12,5 +12,5 @@ test("19. pr-only: the merge agent gates the PR and never merges; the lane ends 
   const mscen: any = { $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] }
   await run({ run: 'sim', role: 'merger', plan: one }, mscen)
   const mp = mscen.$mergePrompts[0]
-  assert.ok(mp.includes('never merge') && mp.includes('Answer ready') && !mp.includes('merge_method=squash'))
+  assert.ok(mp.includes('never merge') && mp.includes('and answer ready with head = the head that passed the gates') && !mp.includes('merge_method=squash'))
 })

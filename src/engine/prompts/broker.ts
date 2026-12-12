@@ -1,5 +1,5 @@
 // Prompts: the brokers' take, helper, deliver and merge agents.
-import { BRANCH, LANE_DIR, fill, issuesText, laneGates, type RunConfig } from '../context.ts'
+import { BRANCH, LANE_DIR, fill, issuesText, laneGates, prNumberNote, type RunConfig } from '../context.ts'
 import { lw } from '../lw.ts'
 import { BOOKKEEPING } from './coord.ts'
 
@@ -47,7 +47,8 @@ ANSWER>>>`
 }
 
 // how: 'merge' (land the lane), 'gate' (an owner lane's reviewer asks: run every gate but the owner's,
-// never merge, answer ready), 'owner' (the owner approved: no lane agent waits on the answer).
+// never merge, answer ready; a PR that already landed is answered merged and recorded, a closed one
+// merge_blocked), 'owner' (the owner approved: no lane agent waits on the answer).
 export function mergePrompt(c: RunConfig, ev: any, L: any, how = 'merge') {
   const { BASE, GATES, GH_REPO, LOCAL, MB, MODE, ROOT, RUNDIR, T } = c
   const file = `${RUNDIR}/requests/taken/${ev.id}.json`
@@ -56,12 +57,12 @@ export function mergePrompt(c: RunConfig, ev: any, L: any, how = 'merge') {
   const D = LANE_DIR(c, slug)
   const gates = laneGates(c, L).filter((n: any) => how !== 'gate' || GATES.find((g: any) => g.name === n).kind !== 'owner-approval')
   const landing = how === 'gate' ? 'gate' : LOCAL ? 'local' : MODE === 'pr-only' ? 'pr-only' : 'squash'
-  const statuses = (landing === 'gate' || landing === 'pr-only' ? ['ready'] : ['merged']).concat(['conflict', 'ci_failed'], LOCAL ? [] : ['threads_open'], ['awaiting_owner', 'head_moved', 'merge_blocked', 'retry']).join('|')
+  const statuses = (landing === 'gate' || landing === 'pr-only' ? (LOCAL ? ['ready'] : ['ready', 'merged']) : ['merged']).concat(['conflict', 'ci_failed'], LOCAL ? [] : ['threads_open'], ['awaiting_owner', 'head_moved', 'merge_blocked', 'retry']).join('|')
   // An owner-approved lane lands by merging, or, in a pr-only run, by ending ready with its PR open.
   const landed = landing === 'pr-only' ? 'ready' : 'merged'
   const ownerNote = how === 'owner' ? `
-This request came from the owner's approval (${slug}/owner): no lane agent waits on your answer, so you record the outcome yourself. ${landed === 'ready' ? `If you answer ready, also run ${lw.state(c, { lane: slug, set: ['status=ready', 'head=<head>'] })} : the lane is finished, its PR stays open, gated and approved. ` : ''}If you answer anything but ${landed}, also run ${lw.state(c, { lane: slug, set: ['status=awaiting_owner', '"notes=<status>: <notes>"'] })} so the lane shows what is left (a fix, then a new approval).` : ''
-  const gateCmd = lw.gate(c, { lane: slug, pr: LOCAL ? undefined : '<n>', head: '<head>', gates, broker: 'merge', wait: c.WAIT_SECS })
+This request came from the owner's approval (${slug}/owner): no lane agent waits on your answer, so you record the outcome yourself. ${landed === 'ready' ? `If you answer ready, also run ${lw.state(c, { lane: slug, set: ['status=ready', 'head=<head>'] })} : the lane is finished, its PR stays open, gated and approved. ` : ''}If you answer anything but ${landed === 'ready' ? 'ready or merged' : landed}, also run ${lw.state(c, { lane: slug, set: ['status=awaiting_owner', '"notes=<status>: <notes>"'] })} so the lane shows what is left (a fix, then a new approval).` : ''
+  const gateCmd = lw.gate(c, { lane: slug, pr: LOCAL ? undefined : '<pr>', head: '<head>', gates, broker: 'merge', wait: c.WAIT_SECS })
   // About two hours of pending CI (12 runs of 570 s before waitSecs), capped below lw-merge's 150 turns.
   const gateRuns = Math.min(120, Math.ceil(6840 / c.WAIT_SECS))
   const gateStep = gates.length
@@ -71,7 +72,15 @@ This request came from the owner's approval (${slug}/owner): no lane agent waits
    - kind threads: answer threads_open with notes = each open thread's where and url.
    - kind ci: list the failing jobs and read their logs (gh run view <run-id> -R ${GH_REPO} --log-failed | tail -n 200). It is a flake only if the failing test has an open flaky-test issue (gh api -X GET search/issues -f q='repo:${GH_REPO} is:issue is:open flaky <TestName>') or it fails the same way on the latest ${BASE} CI run; then rerun the failed jobs once (gh run rerun <run-id> -R ${GH_REPO} --failed), comment the test name on that issue (or file one), and run the gates again. Otherwise write ${D}/ci/c<next number>.md (create the directory if needed) with the head sha, each failing check, the failing test names and about 40 log lines per failure, and answer ci_failed with file = that path and head = the sha. Checks that never start or fail for GitHub Actions infrastructure reasons (cancelled, queued > 30 min, runner errors) twice in a row: answer retry with notes "ci outage".${T.merge ? '\n   ' + fill(c, T.merge, L) : ''}`
     : 'Gates: this lane has none; go on.'
-  const head = `You are the ${LOCAL ? 'merge' : 'CI and merge'} agent for lane "${slug}" (branch ${branch}, ${issuesText(L)}) in ${GH_REPO}. Read the request file ${file} with the Read tool: its "question" field is a JSON object {"pr": <number>, "head": "<sha the reviewer or the owner approved>"}. ${how === 'gate' ? 'The lane passed review; it lands only on the owner\'s explicit approval, so you never merge it: run its gates and answer ready when they pass.' : how === 'owner' ? 'The owner explicitly approved this head; the user authorized merging owner-approved lanes by starting the run.' : `The lane passed review with no action required, and the user explicitly authorized ${MODE === 'pr-only' ? 'gating' : 'merging'} lanes that passed this review loop by starting the run.`} Be mechanical: you never edit code, never resolve conflicts and never run tests yourself (the gates run the checks).
+  const about = [`branch ${branch}`].concat(issuesText(L) ? [issuesText(L)] : []).join(', ')
+  const prField = LOCAL ? '' : ` In the steps below, ${prNumberNote(L)}: that "pr" field.`
+  // What a merged lane leaves behind: its branch, and issues that did not auto-close.
+  const closeIssues = `confirm every "Closes" issue is closed (gh api repos/${GH_REPO}/issues/<issue> --jq .state; close any that did not auto-close, commenting the merge SHA)`
+  const cleanup = `git -C ${ROOT} push origin --delete ${branch} (if the remote refuses, note it and go on); ${closeIssues}`
+  // The gates can wait about two hours: a PR merged by hand meanwhile is merged, not blocked.
+  const recheck = `Before you answer, run pr-state again: if the PR is now MERGED (someone merged it while the gates ran), do what step 1 says for a merged PR instead. `
+  const readyCmd = `gh pr ready <pr> -R ${GH_REPO}; where GraphQL is refused, gh api -X POST repos/${GH_REPO}/pulls/<pr>/ccr/ready_for_review`
+  const head = `You are the ${LOCAL ? 'merge' : 'CI and merge'} agent for lane "${slug}" (${about}) in ${GH_REPO}. Read the request file ${file} with the Read tool: its "question" field is a JSON object {"pr": <number>, "head": "<sha the reviewer or the owner approved>"}.${prField} ${how === 'gate' ? 'The lane passed review; it lands only on the owner\'s explicit approval, so you never merge it: run its gates and answer ready when they pass.' : how === 'owner' ? 'The owner explicitly approved this head; the user authorized merging owner-approved lanes by starting the run.' : `The lane passed review with no action required, and the user explicitly authorized ${MODE === 'pr-only' ? 'gating' : 'merging'} lanes that passed this review loop by starting the run.`} Be mechanical: you never edit code, never resolve conflicts and never run tests yourself (the gates run the checks).
 Every Bash call to ${MB} uses timeout 600000${LOCAL ? '' : '; every gh call uses timeout 300000 and up to two retries on HTTP 401 or a network error'}. You answer exactly once, at the end, with:
   ${lw.answer(c, { id: ev.id, text: "'<json object>'" })}
 where the object is {"status":"${statuses}","merge_sha":"","file":"","head":"","notes":""} (no single quotes inside).${ownerNote}`
@@ -83,16 +92,18 @@ This run is local: no remote, no PR. The lane branch ${branch} lives in ${ROOT};
 Return: status, answered (true once the answer command printed "written": true), merge_sha, notes.`
   return `${head}
 PR state comes from a compact command (use it instead of polling gh pr view):
-  ${lw.prState(c, { pr: '<n>' })}   -> {state, merged, merge_sha, draft, head, mergeable_state, behind_by}
-1. Head check (the requested head is always the one in the request file): ${lw.prState(c, { pr: '<n>' })}. If the PR is already MERGED (an earlier merge agent merged it, then stopped before answering), do step 5's checks and answer merged with its merge SHA. If the PR head is the requested head, continue. Otherwise run ${lw.headCheck(c, { lane: slug, approved: '<requested head>', head: '<PR head>' })} : "ok": true means the PR head is the requested head plus clean branch updates of the base (nothing anyone has to review), so continue with the PR head; "ok": false is a push the reviewer has not seen: answer head_moved with head = the PR head and notes = its reason.
-2. Update: only when pr-state shows behind_by > 0: gh api -X PUT repos/${GH_REPO}/pulls/<n>/update-branch -f expected_head_sha=<head>, then pr-state again until the head changes (at most 5 tries, ${lw.pause(c, { secs: 20 })} between them), then go back to step 1 for the new head, which must pass its check. A 422 whose message names a merge conflict: answer conflict with that message in notes. behind_by 0: continue.
+  ${lw.prState(c, { pr: '<pr>' })}   -> {state, merged, merge_sha, draft, head, mergeable_state, behind_by}
+1. Head check (the requested head is always the one in the request file): ${lw.prState(c, { pr: '<pr>' })}. If the PR is already MERGED, ${landing === 'squash'
+    ? "it landed without this request (an earlier merge agent merged it and stopped before answering, or someone merged it by hand): do step 5's checks and answer merged with its merge SHA."
+    : `it landed without this request: ${MODE === 'pr-only' ? closeIssues : cleanup}; run ${lw.state(c, { lane: slug, set: ['status=merged', 'merge_sha=<sha>'] })} and answer merged with its merge SHA.`} If the PR is closed and not merged, answer merge_blocked with notes "PR closed without merging". If the PR head is the requested head, continue. Otherwise run ${lw.headCheck(c, { lane: slug, approved: '<requested head>', head: '<PR head>' })} : "ok": true means the PR head is the requested head plus clean branch updates of the base (nothing anyone has to review), so continue with the PR head; "ok": false is a push the reviewer has not seen: answer head_moved with head = the PR head and notes = its reason.
+2. Update: only when pr-state shows behind_by > 0: gh api -X PUT repos/${GH_REPO}/pulls/<pr>/update-branch -f expected_head_sha=<head>, then pr-state again until the head changes (at most 5 tries, ${lw.pause(c, { secs: 20 })} between them), then go back to step 1 for the new head, which must pass its check. A 422 whose message names a merge conflict: answer conflict with that message in notes. behind_by 0: continue.
 3. ${gateStep}
 4. ${landing === 'gate'
-    ? 'Never merge: answer ready with head = the head that passed the gates and notes = the gate results (one line per gate).'
+    ? `Never merge. ${recheck}Otherwise answer ready with head = the head that passed the gates and notes = the gate results (one line per gate).`
     : landing === 'pr-only'
-    ? 'This run leaves PRs open (pr-only): never merge. If the PR is a draft, mark it ready (as below). Answer ready with head = the head that passed the gates.'
-    : `Merge: never edit the PR title or body (its Closes/Part of lines are the implementation agent's decision). If the PR is a draft, mark it ready (gh pr ready <n> -R ${GH_REPO}; where GraphQL is refused, gh api -X POST repos/${GH_REPO}/pulls/<n>/ccr/ready_for_review). gh api -X PUT repos/${GH_REPO}/pulls/<n>/merge -f merge_method=squash -f sha=<the head that passed the gates> . "Head branch was modified" or "not up to date": back to step 1, still with the requested head (at most 3 times). If the permission system denies the merge call itself (the tool call is refused, or the merge endpoint answers 403/405 for permissions or branch protection), do not try another route: answer merge_blocked.
-5. After the merge: the merge SHA from pr-state; git -C ${ROOT} push origin --delete ${branch} (if the remote refuses, note it and go on); confirm every "Closes" issue is closed (gh api repos/${GH_REPO}/issues/<i> --jq .state; close any that did not auto-close, commenting the merge SHA); ${lw.state(c, { lane: slug, set: ['status=merged', 'merge_sha=<sha>'] })} ; answer merged with merge_sha.`}
+    ? `This run leaves PRs open (pr-only): never merge. ${recheck}Otherwise, if the PR is a draft, mark it ready (${readyCmd}), and answer ready with head = the head that passed the gates.`
+    : `Merge: never edit the PR title or body (its Closes/Part of lines are the implementation agent's decision). If the PR is a draft, mark it ready (${readyCmd}). gh api -X PUT repos/${GH_REPO}/pulls/<pr>/merge -f merge_method=squash -f sha=<the head that passed the gates> . "Head branch was modified" or "not up to date": back to step 1, still with the requested head (at most 3 times). If the merge call fails for any reason, first run pr-state again: if the PR is now MERGED (someone merged it while the gates ran), go to step 5. If the permission system denies the merge call itself (the tool call is refused, or the merge endpoint answers 403/405 for permissions or branch protection), do not try another route: answer merge_blocked.
+5. After the merge: the merge SHA from pr-state; ${cleanup}; ${lw.state(c, { lane: slug, set: ['status=merged', 'merge_sha=<sha>'] })} ; answer merged with merge_sha.`}
 Return: status, answered (true once the answer command printed "written": true), merge_sha, notes.`
 }
 

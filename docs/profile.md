@@ -265,7 +265,7 @@ the lane ends `awaiting_owner`, PR open. The owner approves in the session that 
 which then runs:
 
 ```bash
-lw owner-approve --run <run> --lane <slug> --pr <n> --head <full sha>
+lw owner-approve --run <run> --lane <slug> --pr <pr> --head <full sha>
 ```
 
 That records the approval and queues a merge request from `<slug>/owner`; the merger serves it
@@ -294,7 +294,8 @@ boundary.
   run's base with `lw local-merge` (plumbing only, no checkout). The base must be a branch no
   worktree has checked out (`lw ensure-base` checks); only `local` and `owner-approval` gates apply.
 - `integrate: "pr-only"` reviews and gates every PR and leaves it open (status `ready`); lanes
-  cannot depend on each other, since nothing merges.
+  cannot depend on each other, since nothing merges. A PR someone merges outside the run before its
+  gate check answers ends its lane `merged` (the branch stays); after that, record it with `lw landed`.
 
 ## Helpers
 
