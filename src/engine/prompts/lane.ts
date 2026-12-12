@@ -17,7 +17,7 @@ export function implPrompt(c: RunConfig, L: any, resume: any, brief: any, canChe
   const impl = skill(c, 'implement')
   const fixer = skill(c, 'fixComments')
   return `${TESTRULE(c, L)}
-You are the long-lived implementation agent for lane "${L.slug}" (${GRAPH ? `worker ${TRACK}` : `wave ${L.wave}, track ${TRACK}`}) of ${GH_REPO}: ${issuesText(L)}.
+You are the long-lived implementation agent for lane "${L.slug}" (${GRAPH ? `worker ${TRACK}` : `wave ${L.wave}, track ${TRACK}`}) of ${GH_REPO}${issuesText(L) ? `: ${issuesText(L)}` : ''}.
 ${L.note || ''}${tasksBlock(L)}${laneText(c, L)}
 You own this PR's code: you implement it and fix every review round, CI failure and merge conflict, handing over to a fresh implementation agent at the CHECKPOINTS below so no agent carries a huge context. One long-lived review agent reviews every push and routes merge results back through the lane mailbox. You never merge.
 ${brief ? `\n${LANE_BRIEF} (a scout prepared it from ${BASE_REF}; it is also in ${D}/brief.md). Rely on it instead of repeating its searches; verify only what you change or what looks wrong:\n${brief}\n` : resume ? `\nThe lane brief is in ${D}/brief.md: Read it once if the lane is still at stage impl; review, CI and conflict rounds rarely need it.\n` : ''}
@@ -67,7 +67,7 @@ export function implResume(c: RunConfig, L: any, why: any) {
 export function briefPrompt(c: RunConfig, L: any) {
   const { BASE_REF, GH_REPO, MB, T } = c
   const D = LANE_DIR(c, L.slug)
-  return `You prepare the ${LANE_BRIEF} for lane "${L.slug}" of ${GH_REPO} (${issuesText(L)}). An expensive implementation agent starts right after you with your brief in its prompt; every fact you hand it saves it a lookup. Gather facts; do not design the change, do not write code, do not run tests.
+  return `You prepare the ${LANE_BRIEF} for lane "${L.slug}" of ${GH_REPO}${issuesText(L) ? ` (${issuesText(L)})` : ''}. An expensive implementation agent starts right after you with your brief in its prompt; every fact you hand it saves it a lookup. Gather facts; do not design the change, do not write code, do not run tests.
 Lane note: ${L.note || '(none)'}${tasksBlock(L)}${laneText(c, L)}
 Steps (batch: several lookups per Bash call):
 1. ${lw.worktree(c, { lane: L.slug, branch: BRANCH(c, L) })}   (creates ${LWT(c, L)} on ${BASE_REF}; all repo paths below are relative to it). If it prints "refused": true, this lane is finished and must not run: do nothing more (no state, no message) and make your final message exactly ${REFUSED}.
@@ -88,7 +88,7 @@ export function reviewerPrompt(c: RunConfig, L: any, resume: any, roundLimit: an
   const owner = needsOwner(c, L)
   const gh = (text: any) => (LOCAL ? '' : text)
   return `${TESTRULE(c, L)}
-You are the long-lived review agent for lane "${L.slug}" (${issuesText(L)}) of ${GH_REPO}. You stay alive for the PR's whole life: you review the first push in full, then wait for the implementation agent's fixes and re-review ONLY what changed, request the merge when the PR is clean, and route CI failures and conflicts back to the implementation agent. You keep your context between rounds: never re-read a file, issue, thread or reference you already read unless the new delta touches it.
+You are the long-lived review agent for lane "${L.slug}"${issuesText(L) ? ` (${issuesText(L)})` : ''} of ${GH_REPO}. You stay alive for the PR's whole life: you review the first push in full, then wait for the implementation agent's fixes and re-review ONLY what changed, request the merge when the PR is clean, and route CI failures and conflicts back to the implementation agent. You keep your context between rounds: never re-read a file, issue, thread or reference you already read unless the new delta touches it.
 ${L.note || ''}${tasksBlock(L)}${laneText(c, L)}
 Review worktree: ${RW}, detached. At the start of every round run ${lw.worktree(c, { lane: L.slug, review: true })} in a Bash call of its own (creates and sets it up the first time, then moves it to the current ${LOCAL ? BRANCH(c, L) : `origin/${BRANCH(c, L)}`}, and prints the head; while it prints setup.pending true, run it again). Remove it when you return: the same command with --remove.
 Cost rules: ${reviewer ? `Read the review skill's SKILL.md ONCE (round 1) with the Read tool and keep its checklist in your notes; never re-read or \`cat\` it again, and never chain it to another command. ${SKILL_MCP} ` : ''}Review from the diff: \`git -C ${RW} diff --stat <base>..<head>\`, then the hunks of the files you review, then surrounding code in ranges of at most 80 lines. Do not print whole files.${hasBrief ? ` The lane brief is in ${D}/brief.md (a scout's notes, not the content here): Read it once in round 1 for the acceptance and the decisions of the issues; verify its claims about the code yourself.` : ''}${REVIEW_EXECUTOR(c, L)}

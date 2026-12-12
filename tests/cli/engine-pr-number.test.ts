@@ -64,7 +64,7 @@ test('an already merged PR is answered merged in every landing; a closed one is 
     assert.ok(p.includes(closed), how)
   }
   // The owner's request records anything but its landing as awaiting_owner: a merged PR is not that.
-  assert.ok(mergePrompt(c, { ...ev(L), from: 'beta/owner' }, L, 'owner').includes('If you answer anything but ready or merged, also run'))
+  assert.ok(mergePrompt(c, { ...ev(L), from: 'beta/owner' }, L, 'owner').includes('If you answer anything else but ready or merged, also run'))
   // The owner lane's review agent acts on a merged answer.
   const all = new Map(prompts(c, L))
   assert.ok(all.get('reviewerPrompt(first agent)')!.includes('- merged (the PR landed without this request; the merge agent recorded it): send final'))
@@ -81,5 +81,31 @@ test("the review agent's merge request command line carries no prose", () => {
     const p = new Map(prompts(c, L)).get('reviewerPrompt(first agent)')!
     const line = p.split('\n').find((l) => l.includes(' ask ') && l.includes('--type merge'))!
     assert.match(line, /--wait \d+$/, name)
+  }
+})
+
+test('a local gate check never offers merged; the owner request records merge_blocked as merge_blocked', () => {
+  const local = shape('graph-local')
+  assert.ok(mergePrompt(local.c, ev(local.L), local.L, 'gate').includes('{"status":"ready|conflict|'))
+  const { c, L } = shape('pr-only-owner')
+  const owner = mergePrompt(c, { ...ev(L), from: 'beta/owner' }, L, 'owner')
+  assert.ok(owner.includes('If you answer merge_blocked, also run ') && owner.includes('--set status=merge_blocked'))
+  assert.ok(owner.includes('If you answer anything else but ready or merged, also run'))
+})
+
+test('a gate check of a squash run that finds the PR merged cleans up like step 5; pr-only leaves the branch', () => {
+  const squash = shape('waves-squash')
+  const g = mergePrompt(squash.c, ev(squash.L), squash.L, 'gate')
+  assert.ok(g.includes('it landed without this request: git -C /repo push origin --delete wf/alpha'))
+  const pr = shape('pr-only-owner')
+  assert.ok(!mergePrompt(pr.c, ev(pr.L), pr.L, 'gate').includes('push origin --delete'))
+})
+
+test('a lane with no issues and no tasks gets no empty parentheses or dangling colon', () => {
+  const { c } = shape('waves-squash')
+  const L = { slug: 'bare', track: 't1', wave: '1' }
+  for (const [title, text] of prompts(c, L)) {
+    assert.ok(!text.includes(' ()'), title)
+    assert.ok(!/of acme\/widgets: \./.test(text), title)
   }
 })
