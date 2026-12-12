@@ -116,3 +116,12 @@ test("the review agent keeps the merge agent's reason on a merge_blocked lane", 
   const rp = new Map(prompts(c, L)).get('reviewerPrompt(first agent)')!
   assert.ok(rp.includes("--set status=merge_blocked --set 'notes=<notes of the answer, without quotes, backticks or $>'"))
 })
+
+test('a PR merged by hand while the gates ran is merged, not blocked or ready', () => {
+  const recheck = 'Before you answer, run pr-state again: if the PR is now MERGED (someone merged it while the gates ran), do what step 1 says for a merged PR instead.'
+  const { c, L } = shape('pr-only-owner')
+  for (const how of ['merge', 'gate', 'owner']) assert.ok(mergePrompt(c, ev(L), L, how).includes(recheck), how)
+  const squash = shape('waves-squash')
+  assert.ok(mergePrompt(squash.c, ev(squash.L), squash.L, 'merge').includes('If the merge call fails for any reason, first run pr-state again: if the PR is now MERGED (someone merged it while the gates ran), go to step 5.'))
+  assert.ok(mergePrompt(squash.c, ev(squash.L), squash.L, 'gate').includes(recheck))
+})

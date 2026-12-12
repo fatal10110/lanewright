@@ -39,7 +39,7 @@ for (const shape of SHAPES) {
   })
 }
 
-// The fakes match RESUME, CHECKPOINTS, ROUND_LIMIT, FINAL_ONCE and GIVE_UP_ONCE; scenarios assert LANE_BRIEF and
+// The fakes match RESUME, CHECKPOINTS, ROUND_LIMIT, FINAL_ONCE, GIVE_UP_ONCE and MERGED_OUTSIDE; scenarios assert LANE_BRIEF and
 // AUTHORITATIVE in the prompts. Each must come from protocol.ts and be used, never spelled out.
 test('the simulation imports and uses every marker', () => {
   const imp = SIM.match(/^import \{([^}]*)\} from '\.\.\/src\/shared\/protocol\.ts'$/m)
