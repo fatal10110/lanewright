@@ -13,5 +13,5 @@ test("19b. pr-only with an owner-approval lane: the owner's approved head ends t
   assert.ok(gate.includes('--gates ci --broker') && !gate.includes('--set status=ready'))
   assert.ok(owner.includes('--gates ci,owner --broker') && !owner.includes('merge_method=squash'))
   assert.ok(/If you answer ready, also run [^:]*? state --run sim --lane dose --set status=ready/.test(owner), 'the approved lane is recorded as finished')
-  assert.ok(owner.includes('If you answer anything else but ready or merged, also run'), 'ready is not sent back to the owner')
+  assert.ok(owner.includes('If you answer anything but ready or merged, also run'), 'ready is not sent back to the owner')
 })

@@ -58,19 +58,19 @@ test('an already merged PR is answered merged in every landing; a closed one is 
   const { c, L } = shape('pr-only-owner')
   for (const how of ['merge', 'gate', 'owner']) {
     const p = mergePrompt(c, ev(L), L, how)
-    assert.ok(p.includes('If the PR is already MERGED, it landed without this request: run '), how)
+    assert.ok(p.includes('If the PR is already MERGED, it landed without this request: confirm every "Closes" issue is closed'), how)
     assert.ok(p.includes('state --run r3 --lane beta --set status=merged --set merge_sha=<sha> and answer merged with its merge SHA.'), how)
     assert.ok(p.includes('{"status":"ready|merged|'), how)
     assert.ok(p.includes(closed), how)
   }
   // The owner's request records anything but its landing as awaiting_owner: a merged PR is not that.
-  assert.ok(mergePrompt(c, { ...ev(L), from: 'beta/owner' }, L, 'owner').includes('If you answer anything else but ready or merged, also run'))
+  assert.ok(mergePrompt(c, { ...ev(L), from: 'beta/owner' }, L, 'owner').includes('If you answer anything but ready or merged, also run'))
   // The owner lane's review agent acts on a merged answer.
   const all = new Map(prompts(c, L))
   assert.ok(all.get('reviewerPrompt(first agent)')!.includes('- merged (the PR landed without this request; the merge agent recorded it): send final'))
   const squash = shape('waves-squash')
   const p = mergePrompt(squash.c, ev(squash.L), squash.L, 'merge')
-  assert.ok(p.includes("If the PR is already MERGED, an earlier merge agent merged it, then stopped before answering: do step 5's checks"))
+  assert.ok(p.includes("If the PR is already MERGED, it landed without this request (an earlier merge agent merged it and stopped before answering, or someone merged it by hand): do step 5's checks"))
   assert.ok(p.includes(closed))
   assert.ok(!p.includes('issues/<i> '))
 })
@@ -84,21 +84,22 @@ test("the review agent's merge request command line carries no prose", () => {
   }
 })
 
-test('a local gate check never offers merged; the owner request records merge_blocked as merge_blocked', () => {
+test('a local gate check never offers merged; the owner request keeps a lane that cannot land awaiting_owner', () => {
   const local = shape('graph-local')
   assert.ok(mergePrompt(local.c, ev(local.L), local.L, 'gate').includes('{"status":"ready|conflict|'))
   const { c, L } = shape('pr-only-owner')
   const owner = mergePrompt(c, { ...ev(L), from: 'beta/owner' }, L, 'owner')
-  assert.ok(owner.includes('If you answer merge_blocked, also run ') && owner.includes('--set status=merge_blocked'))
-  assert.ok(owner.includes('If you answer anything else but ready or merged, also run'))
+  assert.ok(!owner.includes('--set status=merge_blocked'), 'merge_blocked is dead: the dependents of an approved lane would be skipped')
+  assert.ok(owner.includes('If you answer anything but ready or merged, also run'))
 })
 
-test('a gate check of a squash run that finds the PR merged cleans up like step 5; pr-only leaves the branch', () => {
+test('a gate check of a squash run that finds the PR merged cleans up like step 5; pr-only leaves the branch but checks the issues', () => {
   const squash = shape('waves-squash')
   const g = mergePrompt(squash.c, ev(squash.L), squash.L, 'gate')
   assert.ok(g.includes('it landed without this request: git -C /repo push origin --delete wf/alpha'))
   const pr = shape('pr-only-owner')
-  assert.ok(!mergePrompt(pr.c, ev(pr.L), pr.L, 'gate').includes('push origin --delete'))
+  const pg = mergePrompt(pr.c, ev(pr.L), pr.L, 'gate')
+  assert.ok(!pg.includes('push origin --delete') && pg.includes('it landed without this request: confirm every "Closes" issue is closed'))
 })
 
 test('a lane with no issues and no tasks gets no empty parentheses or dangling colon', () => {

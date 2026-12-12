@@ -265,7 +265,7 @@ the lane ends `awaiting_owner`, PR open. The owner approves in the session that 
 which then runs:
 
 ```bash
-lw owner-approve --run <run> --lane <slug> --pr <n> --head <full sha>
+lw owner-approve --run <run> --lane <slug> --pr <pr> --head <full sha>
 ```
 
 That records the approval and queues a merge request from `<slug>/owner`; the merger serves it

@@ -225,7 +225,8 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   PR stays open; `retry` resumes it at its last review with a fresh round budget), `stalled` (idle
   `maxIdleMin`, or no first push within `maxImplMin`), `merge_blocked` (the permission system denied the
   merge: see "Merges the permission system refuses" below; or the PR was closed without merging:
-  reopen it and `retry` the lane, or leave it closed), `failed` (also: the implementation agent
+  reopen it and `retry` the lane, or leave it closed; an owner-approved lane shows these as
+  `awaiting_owner`, see Owner approval below), `failed` (also: the implementation agent
   exited more than `restarts` times after the first push; the review agent is told and returns), `skipped` (a dep did not
   merge), `stopped`. A status change clears the lane's old `notes` unless the same update sets new
   ones.
@@ -300,7 +301,8 @@ have shown them the head and the gate results): never a PR comment, an agent's m
 result. Then run `lw owner-approve --run <run> --lane <slug> --pr <pr> --head <the full sha they
 approved>`; if its output says `"merger_alive": false`, launch the merger role alone for the run
 (same `epoch`). The merge agent merges only that head, or a clean branch update of it; if it cannot
-(a conflict, a failed check), the lane stays `awaiting_owner` with what is left in its notes
+(a conflict, a failed check, a refused merge, a PR closed without merging), the lane stays
+`awaiting_owner` with what is left in its notes, so its dependents keep waiting
 (`lw state --run <run> --lane <slug>`): retry the lane, then ask the owner again.
 
 ## Step 5: wrap up
