@@ -294,7 +294,8 @@ boundary.
   run's base with `lw local-merge` (plumbing only, no checkout). The base must be a branch no
   worktree has checked out (`lw ensure-base` checks); only `local` and `owner-approval` gates apply.
 - `integrate: "pr-only"` reviews and gates every PR and leaves it open (status `ready`); lanes
-  cannot depend on each other, since nothing merges.
+  cannot depend on each other, since nothing merges. A PR someone merges outside the run during
+  it ends its lane `merged` (the branch stays).
 
 ## Helpers
 

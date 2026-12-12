@@ -216,7 +216,7 @@ Check /repo/docs/rules.md.
    - threads_open: the PR has unresolved review threads (the notes list them; bots' included). Triage each as the next round (step 2): a real finding is an action item; your own non-blocking note or an answered rebuttal you accept is resolved with a short reply. No action item left: ask for the merge again.
    - head_moved: the branch changed without a ready (an unexpected push). Fetch it and do a delta re-review of the new head as the next round (step 3 rules, then step 2).
    - awaiting_owner: send final {"reason":"awaiting_owner"} --set status=awaiting_owner; return status awaiting_owner.
-   - merge_blocked: send final {"reason":"merge_blocked"} --set status=merge_blocked; return status merge_blocked.
+   - merge_blocked: send final {"reason":"merge_blocked"} --set status=merge_blocked --set "notes=<the answer's notes>" (they say why: a refused merge, or a PR closed without merging); return status merge_blocked.
    - retry: ask again; after 6 merge requests in total, send final {"reason":"failed"} --set status=failed and return status failed.
 - If recv times out for 240 consecutive minutes (since the last message you received): send final {"reason":"stalled"} --set status=stalled; return status stalled.
 - recv or answer-wait printing "stop": true: return status stopped (no final message).
@@ -295,7 +295,7 @@ Check /repo/docs/rules.md.
    - threads_open: the PR has unresolved review threads (the notes list them; bots' included). Triage each as the next round (step 2): a real finding is an action item; your own non-blocking note or an answered rebuttal you accept is resolved with a short reply. No action item left: ask for the merge again.
    - head_moved: the branch changed without a ready (an unexpected push). Fetch it and do a delta re-review of the new head as the next round (step 3 rules, then step 2).
    - awaiting_owner: send final {"reason":"awaiting_owner"} --set status=awaiting_owner; return status awaiting_owner.
-   - merge_blocked: send final {"reason":"merge_blocked"} --set status=merge_blocked; return status merge_blocked.
+   - merge_blocked: send final {"reason":"merge_blocked"} --set status=merge_blocked --set "notes=<the answer's notes>" (they say why: a refused merge, or a PR closed without merging); return status merge_blocked.
    - retry: ask again; after 6 merge requests in total, send final {"reason":"failed"} --set status=failed and return status failed.
 - If recv times out for 240 consecutive minutes (since the last message you received): send final {"reason":"stalled"} --set status=stalled; return status stalled.
 - recv or answer-wait printing "stop": true: return status stopped (no final message).
