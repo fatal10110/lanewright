@@ -304,8 +304,9 @@ result. Then run `lw owner-approve --run <run> --lane <slug> --pr <pr> --head <t
 approved>`; if its output says `"merger_alive": false`, launch the merger role alone for the run
 (same `epoch`). The merge agent merges only that head, or a clean branch update of it; if it cannot
 (a conflict, a failed check, a refused merge, a PR closed without merging), the lane stays
-`awaiting_owner` with what is left in its notes, so its dependents keep waiting
-(`lw state --run <run> --lane <slug>`): retry the lane, then ask the owner again.
+`awaiting_owner` with what is left in its notes (`lw state --run <run> --lane <slug>`); its
+dependents stay pending in a dependency-graph run and are skipped in a waves or tracks run until a
+relaunch with a new epoch: retry the lane, then ask the owner again.
 
 ## Step 5: wrap up
 

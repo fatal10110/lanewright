@@ -35,7 +35,7 @@ The output is a **dependency-graph plan** that the `run` skill executes with wor
 ## 1. Gather the work
 
 Read everything the user pointed at: the spec or design doc, the epic and its sub-issues
-(`gh api repos/<repo>/issues/<n>` and `/comments`), a milestone's open issues, or their own
+(`gh api repos/<repo>/issues/<issue>` and `/comments`), a milestone's open issues, or their own
 description. Read the project's rules (its CLAUDE.md and the profile's `text.env`) so the plan
 respects its architecture. Ask only what you cannot settle from the sources; a decision that
 belongs to the owner stays out of the plan, as an exclusion.

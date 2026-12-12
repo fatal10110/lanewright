@@ -131,3 +131,25 @@ test('a PR merged or closed by hand while the gates ran is answered for what it 
   assert.ok(!mergePrompt(local.c, ev(local.L), local.L, 'merge').includes('run pr-state again'))
   assert.ok(mergePrompt(squash.c, ev(squash.L), squash.L, 'gate').includes(recheck))
 })
+
+test('a resumed review agent at stage merge reads the PR the way pr-state reports it', () => {
+  const { c, L } = shape('waves-squash')
+  const rp = new Map(prompts(c, L)).get('reviewerPrompt(resumed, retried lane)')!
+  assert.ok(rp.includes(`check the PR first (gh api repos/acme/widgets/pulls/<pr> --jq '{state,merged,merge_commit_sha}'). "merged": true: send final`))
+  assert.ok(rp.includes(`"state": "closed" with "merged": false and no merge request pending (below): send final {"reason":"merge_blocked"}`))
+  assert.ok(!rp.includes('MERGED:'))
+  const local = shape('graph-local')
+  assert.ok(new Map(prompts(local.c, local.L)).get('reviewerPrompt(resumed, retried lane)')!.includes('check the lane state first. status merged: send final'))
+})
+
+test('a squash merge call that fails with the PR still open is answered retry', () => {
+  const { c, L } = shape('waves-squash')
+  assert.ok(mergePrompt(c, ev(L), L, 'merge').includes('answer merge_blocked. Any other failure with the PR still open (not mergeable, a check pending again): answer retry with the error in notes.'))
+})
+
+test('no prompt carries an unrendered ${...} placeholder', () => {
+  for (const s of SHAPES) {
+    const { c, L } = shape(s.name)
+    for (const [title, text] of prompts(c, L)) assert.ok(!/\$\{[A-Za-z_]/.test(text), `${s.name}: ${title}`)
+  }
+})

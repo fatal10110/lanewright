@@ -272,7 +272,8 @@ That records the approval and queues a merge request from `<slug>/owner`; the me
 (relaunch the merger alone if it has ended) with all the lane's gates, the owner's included: it
 passes only for the approved head, or for a clean branch update of it (`lw head-check`: merges of
 the base whose tree is exactly the automatic merge; a hand-resolved conflict or extra edits need a
-new approval). If that merge does not happen (a conflict, a failed check), the merge agent records
+new approval). If that merge does not happen (a conflict, a failed check, a refused merge, a PR closed without
+merging), the merge agent records
 `awaiting_owner` with what is left in the lane's notes. Dependents of an `awaiting_owner` lane
 are skipped in a waves or tracks run (a lane whose dep is not merged is recorded `skipped`; a
 relaunch with a new epoch runs it once the dep has merged) and stay pending in a dependency-graph
@@ -295,7 +296,8 @@ boundary.
   worktree has checked out (`lw ensure-base` checks); only `local` and `owner-approval` gates apply.
 - `integrate: "pr-only"` reviews and gates every PR and leaves it open (status `ready`); lanes
   cannot depend on each other, since nothing merges. A PR someone merges outside the run before its
-  gate check answers ends its lane `merged` (the branch stays); after that, record it with `lw landed`.
+  gate check answers ends its lane `merged` (the branch stays). A PR merged by hand after its lane
+  ended `ready`: record it with `lw landed`.
 
 ## Helpers
 
