@@ -170,3 +170,11 @@ test('a local gate check names no merged outcome; pr-only names no refused merge
   const rp = new Map(prompts(c, L)).get('reviewerPrompt(first agent)')!
   assert.ok(rp.includes('- merge_blocked (a PR closed without merging): send final') && !rp.includes('a refused merge'))
 })
+
+test("an owner lane's review agent in a squash run names no refused merge (its requests never merge)", () => {
+  const { c } = shape('waves-squash')
+  const owner = { slug: 'dose', track: 't1', wave: '1', issues: [4] }
+  const c2 = { ...c, GATES: [...c.GATES, { name: 'owner', kind: 'owner-approval' }] }
+  const rp = new Map(prompts(c2 as any, { ...owner, gates: ['owner'] })).get('reviewerPrompt(first agent)')!
+  assert.ok(rp.includes('- merge_blocked (a PR closed without merging): send final'))
+})
