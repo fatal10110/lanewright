@@ -135,8 +135,8 @@ test('a PR merged or closed by hand while the gates ran is answered for what it 
 test('a resumed review agent at stage merge reads the PR the way pr-state reports it', () => {
   const { c, L } = shape('waves-squash')
   const rp = new Map(prompts(c, L)).get('reviewerPrompt(resumed, retried lane)')!
-  assert.ok(rp.includes(`check the PR first (gh api repos/acme/widgets/pulls/<pr> --jq '{state,merged,merge_commit_sha}'). "merged": true: send final`))
-  assert.ok(rp.includes(`"state": "closed" with "merged": false and no merge request pending (below): send final {"reason":"merge_blocked"}`))
+  // A merged or closed PR goes to the merge agent once: its step 1 records the merge and cleans up.
+  assert.ok(rp.includes(`check the PR first (gh api repos/acme/widgets/pulls/<pr> --jq '{state,merged,merge_commit_sha}'). "state": "closed" (merged or not) and no merge request pending (below): ask for the merge once with head = the PR head;`))
   assert.ok(!rp.includes('MERGED:'))
   const local = shape('graph-local')
   assert.ok(new Map(prompts(local.c, local.L)).get('reviewerPrompt(resumed, retried lane)')!.includes('check the lane state first. status merged: send final'))
@@ -144,7 +144,7 @@ test('a resumed review agent at stage merge reads the PR the way pr-state report
 
 test('a squash merge call that fails with the PR still open is answered retry', () => {
   const { c, L } = shape('waves-squash')
-  assert.ok(mergePrompt(c, ev(L), L, 'merge').includes('or it answers 405 with a message about a required review, a protected branch or a rule), do not try another route: answer merge_blocked. Any other failure with the PR still open (for example a check pending again): answer retry with the error in notes.'))
+  assert.ok(mergePrompt(c, ev(L), L, 'merge').includes('or it answers 405 with a message about a required review, a protected branch or a rule), do not try another route: answer merge_blocked. Any other failure with the PR still open (not the two above, not a permission refusal; for example a check pending again): answer retry with the error in notes.'))
 })
 
 test('no prompt carries an unrendered ${...} placeholder', () => {
@@ -152,4 +152,11 @@ test('no prompt carries an unrendered ${...} placeholder', () => {
     const { c, L } = shape(s.name)
     for (const [title, text] of prompts(c, L)) assert.ok(!/\$\{[A-Za-z_]/.test(text), `${s.name}: ${title}`)
   }
+})
+
+test("the owner request's notes are shell-safe; the gate header names the merged outcome", () => {
+  const { c, L } = shape('pr-only-owner')
+  const owner = mergePrompt(c, { ...ev(L), from: 'beta/owner' }, L, 'owner')
+  assert.ok(owner.includes("--set status=awaiting_owner --set 'notes=<status>: <notes, without quotes, backticks or $>'"))
+  assert.ok(mergePrompt(c, ev(L), L, 'gate').includes('run its gates and answer ready when they pass (or merged, if the PR already landed: step 1).'))
 })
