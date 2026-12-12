@@ -117,11 +117,17 @@ test("the review agent keeps the merge agent's reason on a merge_blocked lane", 
   assert.ok(rp.includes("--set status=merge_blocked --set 'notes=<notes of the answer, without quotes, backticks or $>'"))
 })
 
-test('a PR merged by hand while the gates ran is merged, not blocked or ready', () => {
-  const recheck = 'Before you answer, run pr-state again: if the PR is now MERGED (someone merged it while the gates ran), do what step 1 says for a merged PR instead.'
+test('a PR merged or closed by hand while the gates ran is answered for what it is now', () => {
+  const now = 'run pr-state again: if the PR is now MERGED (someone merged it while the gates ran), do what step 1 says for a merged PR; if it is now closed and not merged, answer merge_blocked with notes "PR closed without merging"'
+  const recheck = `Before you answer, ${now}.`
   const { c, L } = shape('pr-only-owner')
   for (const how of ['merge', 'gate', 'owner']) assert.ok(mergePrompt(c, ev(L), L, how).includes(recheck), how)
   const squash = shape('waves-squash')
-  assert.ok(mergePrompt(squash.c, ev(squash.L), squash.L, 'merge').includes('If the merge call fails for any reason, first run pr-state again: if the PR is now MERGED (someone merged it while the gates ran), go to step 5.'))
+  const sq = mergePrompt(squash.c, ev(squash.L), squash.L, 'merge')
+  assert.ok(sq.includes('If the merge call fails for any reason, first run pr-state again: if the PR is now MERGED (someone merged it while the gates ran), go to step 5; if it is now closed and not merged, answer merge_blocked with notes "PR closed without merging".'))
+  // A gate that fails or times out after a hand merge or close is answered for what the PR is now.
+  assert.ok(sq.includes(`On state pass go on. Before any other answer from this step (ci_failed, threads_open, awaiting_owner, retry), ${now}.`))
+  const local = shape('graph-local')
+  assert.ok(!mergePrompt(local.c, ev(local.L), local.L, 'merge').includes('run pr-state again'))
   assert.ok(mergePrompt(squash.c, ev(squash.L), squash.L, 'gate').includes(recheck))
 })
