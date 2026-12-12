@@ -221,7 +221,8 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   wave's barrier agent, so `lw status` and `lw watch` show them with their notes from then on.
   A `timeout` needs no report: just re-arm.
 - Terminal statuses: `merged` (also in pr-only, or for an owner lane, when someone merged the PR
-  outside the run), `ready` (pr-only: clean and gated, PR open), `awaiting_owner`
+  outside the run before its gate check answered; an owner lane already `awaiting_owner` whose PR
+  is merged by hand stays there until `lw landed --run R --lane S`), `ready` (pr-only: clean and gated, PR open), `awaiting_owner`
   (clean; waits for the owner, below), `no_change`, `blocked`, `unresolved` (findings after `maxRounds`;
   PR stays open; `retry` resumes it at its last review with a fresh round budget), `stalled` (idle
   `maxIdleMin`, or no first push within `maxImplMin`), `merge_blocked` (the permission system denied the

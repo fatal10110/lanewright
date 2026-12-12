@@ -47,7 +47,8 @@ ANSWER>>>`
 }
 
 // how: 'merge' (land the lane), 'gate' (an owner lane's reviewer asks: run every gate but the owner's,
-// never merge, answer ready), 'owner' (the owner approved: no lane agent waits on the answer).
+// never merge, answer ready; a PR that already landed is answered merged and recorded, a closed one
+// merge_blocked), 'owner' (the owner approved: no lane agent waits on the answer).
 export function mergePrompt(c: RunConfig, ev: any, L: any, how = 'merge') {
   const { BASE, GATES, GH_REPO, LOCAL, MB, MODE, ROOT, RUNDIR, T } = c
   const file = `${RUNDIR}/requests/taken/${ev.id}.json`

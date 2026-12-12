@@ -114,5 +114,5 @@ test('a lane with no issues and no tasks gets no empty parentheses or dangling c
 test("the review agent keeps the merge agent's reason on a merge_blocked lane", () => {
   const { c, L } = shape('waves-squash')
   const rp = new Map(prompts(c, L)).get('reviewerPrompt(first agent)')!
-  assert.ok(rp.includes('--set status=merge_blocked --set "notes=<the answer\'s notes>"'))
+  assert.ok(rp.includes("--set status=merge_blocked --set 'notes=<notes of the answer, without quotes, backticks or $>'"))
 })
