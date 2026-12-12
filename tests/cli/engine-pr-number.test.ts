@@ -49,9 +49,37 @@ test('a merge prompt that never merges names its own ready command and no step 5
     const p = mergePrompt(c, ev(L), L, how)
     assert.ok(!p.includes("step 5's"), how)
     assert.ok(!p.includes('(as below)'), how)
-    assert.ok(p.includes('If the PR is already MERGED or closed (this run never merges it), answer merge_blocked'), how)
   }
   assert.ok(mergePrompt(c, ev(L), L, 'merge').includes('mark it ready (gh pr ready <pr> -R acme/widgets; where GraphQL is refused, gh api -X POST repos/acme/widgets/pulls/<pr>/ccr/ready_for_review)'))
+})
+
+test('an already merged PR is answered merged in every landing; a closed one is merge_blocked', () => {
+  const closed = 'If the PR is closed and not merged, answer merge_blocked with notes "PR closed without merging".'
+  const { c, L } = shape('pr-only-owner')
+  for (const how of ['merge', 'gate', 'owner']) {
+    const p = mergePrompt(c, ev(L), L, how)
+    assert.ok(p.includes('If the PR is already MERGED, it landed without this request: run '), how)
+    assert.ok(p.includes('state --run r3 --lane beta --set status=merged --set merge_sha=<sha> and answer merged with its merge SHA.'), how)
+    assert.ok(p.includes('{"status":"ready|merged|'), how)
+    assert.ok(p.includes(closed), how)
+  }
+  // The owner's request records anything but its landing as awaiting_owner: a merged PR is not that.
+  assert.ok(mergePrompt(c, { ...ev(L), from: 'beta/owner' }, L, 'owner').includes('If you answer anything but ready or merged, also run'))
+  // The owner lane's review agent acts on a merged answer.
+  const all = new Map(prompts(c, L))
+  assert.ok(all.get('reviewerPrompt(first agent)')!.includes('- merged (the PR landed without this request; the merge agent recorded it): send final'))
   const squash = shape('waves-squash')
-  assert.ok(mergePrompt(squash.c, ev(squash.L), squash.L, 'merge').includes("do step 5's checks and answer merged"))
+  const p = mergePrompt(squash.c, ev(squash.L), squash.L, 'merge')
+  assert.ok(p.includes("If the PR is already MERGED, an earlier merge agent merged it, then stopped before answering: do step 5's checks"))
+  assert.ok(p.includes(closed))
+  assert.ok(!p.includes('issues/<i> '))
+})
+
+test("the review agent's merge request command line carries no prose", () => {
+  for (const name of ['waves-squash', 'pr-only-owner', 'graph-local']) {
+    const { c, L } = shape(name)
+    const p = new Map(prompts(c, L)).get('reviewerPrompt(first agent)')!
+    const line = p.split('\n').find((l) => l.includes(' ask ') && l.includes('--type merge'))!
+    assert.match(line, /--wait \d+$/, name)
+  }
 })

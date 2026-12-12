@@ -97,7 +97,8 @@ MAILBOX (each command in its own Bash call, timeout 600000):
 - Wait for the implementation agent: ${lw.recv(c, { lane: L.slug, box: 'review', wait: c.WAIT_SECS })} ; run it again while it prints "timeout": true. You get ready {"reason","pr","head","semantic"}, or rarely no_change/blocked (then return that status). A blocked whose reason says the implementation agent exited too often means no fix will come, and it can arrive in the same output as a ready: review that head, merge it if it is clean, otherwise return blocked instead of sending the implementation agent anything.
 - To the implementation agent: ${lw.send(c, { lane: L.slug, box: 'impl', kind: '<review|ci|conflict|final>', data: "'<json object>'" })} [--set key=value ...]
 - ${owner ? `This lane lands only on the owner's explicit approval, so your request never merges: the merge agent runs the lane's other gates on the head and answers ready when they pass (step 4 says what follows). ` : ''}Merge requests go to the merge agent (cheap model) through the merger broker:
-  ${lw.ask(c, { from: `${L.slug}/review`, type: 'merge', question: `'{"pr":${LOCAL ? 0 : '<pr>'},"head":"<sha>"}'`, wait: c.WAIT_SECS })}${LOCAL ? '' : ` (${prNumberNote(L)})`}
+  ${lw.ask(c, { from: `${L.slug}/review`, type: 'merge', question: `'{"pr":${LOCAL ? 0 : '<pr>'},"head":"<sha>"}'`, wait: c.WAIT_SECS })}${LOCAL ? '' : `
+  Here ${prNumberNote(L)}.`}
   It takes a while (the gates run): while it prints "pending": true, run ${lw.answerWait(c, { id: '<id>', wait: c.WAIT_SECS })} again, always with the same id (a pending request is still being served; never ask again while one is pending). The answer is a JSON object {"status":"${ANSWERS(c, L)}","merge_sha","file","head","notes"}. "stop": true: return status stopped. An "error" (the merge broker is not running): ${lw.pause(c, { secs: c.WAIT_SECS })}, then ask again; after 6 such errors, send final {"reason":"failed"} --set status=failed and return status failed.
 
 LOOP:
@@ -113,7 +114,8 @@ LOOP:
 ${owner ? `   - ready (every gate but the owner's passed on that head): ${LOCAL
     ? `write ${D}/owner-request.md`
     : `post one PR comment addressed to the owner by role (never an @-mention)`} asking for explicit approval of that full head sha, with the gate results from the answer's notes, and saying that the owner approves by telling the session that runs the lanes "approve ${L.slug} <sha>"; then ${lw.state(c, { lane: L.slug, set: ['stage=owner'] })} , send final {"reason":"awaiting_owner"} --set status=awaiting_owner and return status awaiting_owner. The PR and the worktree stay; the merge happens later, on the owner's approval, without you.
-` : `   - merged: send final {"reason":"merged","merge_sha":"<sha>"} --set status=merged; return status merged.
+${LOCAL ? '' : `   - merged (the PR landed without this request; the merge agent recorded it): send final {"reason":"merged","merge_sha":"<sha>"} --set status=merged; return status merged.
+`}` : `   - merged: send final {"reason":"merged","merge_sha":"<sha>"} --set status=merged; return status merged.
    - ready (this run leaves PRs open): send final {"reason":"ready"} --set status=ready; return status ready.
 `}
    - ci_failed (CI or a local check): send ci {"file":"<file>","head":"<head>"} --set stage=ci-fix; wait (step 3).

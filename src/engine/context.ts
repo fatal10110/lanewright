@@ -281,5 +281,5 @@ export const prNumberNote = (L: any) => {
 }
 export const tasksBlock = (L: any) => (L.tasks || []).length ? `\nTASKS (this lane's work items; each is part of the PR):\n${L.tasks.map((t: any, i: any) => `${i + 1}. ${t}`).join('\n')}\n` : ''
 // The merge answers a reviewer can get, by how the run lands lanes.
-export const ANSWERS = (c: RunConfig, L: any) => (needsOwner(c, L) ? ['ready'] : c.LOCAL ? ['merged'] : c.MODE === 'pr-only' ? ['ready'] : ['merged'])
+export const ANSWERS = (c: RunConfig, L: any) => (c.LOCAL ? (needsOwner(c, L) ? ['ready'] : ['merged']) : needsOwner(c, L) || c.MODE === 'pr-only' ? ['ready', 'merged'] : ['merged'])
   .concat(['conflict', 'ci_failed'], c.LOCAL ? [] : ['threads_open'], ['awaiting_owner', 'head_moved', 'merge_blocked', 'retry']).join('|')
