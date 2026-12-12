@@ -20,6 +20,8 @@ export const ROUND_LIMIT = (n: number | string) => `N >= ${n}: send final`
  * refuses a finished lane: the lane ends with its saved status, and nothing writes its state.
  */
 export const REFUSED = 'REFUSED'
+/** Starts an owner lane review agent's rule for a merged answer (its PR landed outside the run). */
+export const MERGED_OUTSIDE = '- merged (the PR landed without this request'
 /** The engine's own final message to the implementation agent, sent at most once. */
 export const FINAL_ONCE = '--kind final --once --data'
 /** The engine's message to the review agent that the implementation agent gave up, sent at most once. */

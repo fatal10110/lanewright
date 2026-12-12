@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { run, by } from '../harness.ts'
+import { MERGED_OUTSIDE } from '../../src/shared/protocol.ts'
 
 test('54. An owner-approval lane whose PR was merged outside the run (the merge agent answers merged to the gate check) ends merged, and its dependents run.', async () => {
   const profile = { gates: ['ci', { kind: 'owner-approval', name: 'owner', when: { labels: '^safety$' } }] }
@@ -16,5 +17,5 @@ test('54. An owner-approval lane whose PR was merged outside the run (the merge 
   assert.equal(r.dose.status, 'merged', 'a merged answer ends the owner lane merged, not awaiting_owner')
   assert.equal(r.after.status, 'merged', 'the dependent of a merged owner lane runs')
   const rp = w.rev.dose.prompts[0]
-  assert.ok(rp.includes('- merged (the PR landed without this request; the merge agent recorded it): send final {"reason":"merged"'), 'the owner lane review agent acts on merged')
+  assert.ok(rp.includes(`${MERGED_OUTSIDE}; the merge agent recorded it): send final {"reason":"merged"`), 'the owner lane review agent acts on merged')
 })

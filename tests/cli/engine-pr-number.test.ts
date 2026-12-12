@@ -24,7 +24,7 @@ test('no prompt uses the ambiguous <n> placeholder', () => {
 test('the merge, review and implementation prompts say <pr> is the PR number, not an issue number', () => {
   // waves-squash: lane alpha, issues 11 and 12; pr-only-owner: lane beta, issue 13.
   for (const [name, header, note] of [
-    ['waves-squash', '(branch wf/alpha, issues #11, #12, 2 task(s))', "<pr> is the PR number, never one of the lane's issue numbers"],
+    ['waves-squash', '(branch wf/alpha, issues #11, #12 plus 2 task(s))', "<pr> is the PR number, never one of the lane's issue numbers"],
     ['pr-only-owner', '(branch feature/beta, issue #13)', "<pr> is the PR number, never the lane's issue number"],
   ]) {
     const { c, L } = shape(name!)

@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // Prompts: the two long-lived agents of a lane
 // ---------------------------------------------------------------------------
-import { AUTHORITATIVE, CHECKPOINTS, LANE_BRIEF, REFUSED, RESUME, ROUND_LIMIT } from '../../shared/protocol.ts'
+import { AUTHORITATIVE, CHECKPOINTS, LANE_BRIEF, MERGED_OUTSIDE, REFUSED, RESUME, ROUND_LIMIT } from '../../shared/protocol.ts'
 import { ANSWERS, BRANCH, LANE_DIR, LWT, commitTrailer, fill, laneModels, issuesText, laneText, prNumberNote, needsOwner, SKILL_MCP, skill, skillRef, tasksBlock, type RunConfig } from '../context.ts'
 import { lw } from '../lw.ts'
 import { ENV, HELPERS, IMPL_ADVISOR, IMPL_ADVISOR_STEP, IMPL_EXECUTOR_STEP, IMPL_OVERRIDES, REVIEW_EXECUTOR, REVIEW_OVERRIDES, STOP_TOOLS, TESTRULE } from './common.ts'
@@ -114,7 +114,7 @@ LOOP:
 ${owner ? `   - ready (every gate but the owner's passed on that head): ${LOCAL
     ? `write ${D}/owner-request.md`
     : `post one PR comment addressed to the owner by role (never an @-mention)`} asking for explicit approval of that full head sha, with the gate results from the answer's notes, and saying that the owner approves by telling the session that runs the lanes "approve ${L.slug} <sha>"; then ${lw.state(c, { lane: L.slug, set: ['stage=owner'] })} , send final {"reason":"awaiting_owner"} --set status=awaiting_owner and return status awaiting_owner. The PR and the worktree stay; the merge happens later, on the owner's approval, without you.
-${LOCAL ? '' : `   - merged (the PR landed without this request; the merge agent recorded it): send final {"reason":"merged","merge_sha":"<sha>"} --set status=merged; return status merged.
+${LOCAL ? '' : `   ${MERGED_OUTSIDE}; the merge agent recorded it): send final {"reason":"merged","merge_sha":"<sha>"} --set status=merged; return status merged.
 `}` : `   - merged: send final {"reason":"merged","merge_sha":"<sha>"} --set status=merged; return status merged.
    - ready (this run leaves PRs open): send final {"reason":"ready"} --set status=ready; return status ready.
 `}
@@ -123,7 +123,7 @@ ${LOCAL ? '' : `   - merged (the PR landed without this request; the merge agent
    - threads_open: the PR has unresolved review threads (the notes list them; bots' included). Triage each as the next round (step 2): a real finding is an action item; your own non-blocking note or an answered rebuttal you accept is resolved with a short reply. No action item left: ask for the merge again.
    - head_moved: the branch changed without a ready (an unexpected push). Fetch it and do a delta re-review of the new head as the next round (step 3 rules, then step 2).
    - awaiting_owner: send final {"reason":"awaiting_owner"} --set status=awaiting_owner; return status awaiting_owner.
-   - merge_blocked: send final {"reason":"merge_blocked"} --set status=merge_blocked --set 'notes=<notes of the answer, without quotes, backticks or $>' (they say why: a refused merge, or a PR closed without merging); return status merge_blocked.
+   - merge_blocked: send final {"reason":"merge_blocked"} --set status=merge_blocked --set 'notes=<notes of the answer, without quotes, backticks or $>'${LOCAL ? '' : ' (they say why: a refused merge, or a PR closed without merging)'}; return status merge_blocked.
    - retry: ask again; after 6 merge requests in total, send final {"reason":"failed"} --set status=failed and return status failed.
 - If recv times out for ${MAX_IDLE_MIN} consecutive minutes (since the last message you received): send final {"reason":"stalled"} --set status=stalled; return status stalled.
 - recv or answer-wait printing "stop": true: return status stopped (no final message).

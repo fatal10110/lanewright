@@ -312,7 +312,7 @@ ${lane}`;
   var commitTrailer = (c, model, L) => fill(c, (c.P.commitTrailers || {})[model || ""] || c.P.commitTrailer || "", L);
   var issuesText = (L) => {
     const issues = (L.issues || []).map((i) => "#" + i);
-    return [].concat(issues.length ? [`issue${issues.length > 1 ? "s" : ""} ${issues.join(", ")}`] : [], (L.tasks || []).length ? [`${L.tasks.length} task(s)`] : []).join(", ");
+    return [].concat(issues.length ? [`issue${issues.length > 1 ? "s" : ""} ${issues.join(", ")}`] : [], (L.tasks || []).length ? [`${L.tasks.length} task(s)`] : []).join(" plus ");
   };
   var prNumberNote = (L) => {
     const n = (L.issues || []).length;
@@ -990,6 +990,7 @@ Return lines [] and retired set to the "retired" value of the JSON it printed. I
   var AUTHORITATIVE = "is authoritative";
   var ROUND_LIMIT = (n) => `N >= ${n}: send final`;
   var REFUSED = "REFUSED";
+  var MERGED_OUTSIDE = "- merged (the PR landed without this request";
 
   // src/engine/prompts/lane.ts
   function implPrompt(c, L, resume, brief, canCheckpoint) {
@@ -1095,7 +1096,7 @@ LOOP:
    - ${REVIEW_CI_FIXES ? "" : "ci-fix, or "}conflict with "semantic": false: a RESOLUTION re-review, because every change that reaches ${BASE} is reviewed, conflict resolutions included. \`git -C ${RW} show --remerge-diff <the merge commit>\` shows only what was resolved by hand: check that it keeps both sides' intent; run CHECKS for what it touched. ${gh("Post it on GitHub as a short review, then ")}step 2. If the resolution changed the PR's logic after all, treat it as a delta re-review.
 4. Merge: ${lw.state(c, { lane: L.slug, set: ["round=<N>", "stage=merge"] })} (one call; N is this round), then ask for the merge with head = the head of the latest ready you accepted (the head you reviewed, or for a ready you took to merge without review, the head it names), and act on the answer:
 ${owner ? `   - ready (every gate but the owner's passed on that head): ${LOCAL ? `write ${D}/owner-request.md` : `post one PR comment addressed to the owner by role (never an @-mention)`} asking for explicit approval of that full head sha, with the gate results from the answer's notes, and saying that the owner approves by telling the session that runs the lanes "approve ${L.slug} <sha>"; then ${lw.state(c, { lane: L.slug, set: ["stage=owner"] })} , send final {"reason":"awaiting_owner"} --set status=awaiting_owner and return status awaiting_owner. The PR and the worktree stay; the merge happens later, on the owner's approval, without you.
-${LOCAL ? "" : `   - merged (the PR landed without this request; the merge agent recorded it): send final {"reason":"merged","merge_sha":"<sha>"} --set status=merged; return status merged.
+${LOCAL ? "" : `   ${MERGED_OUTSIDE}; the merge agent recorded it): send final {"reason":"merged","merge_sha":"<sha>"} --set status=merged; return status merged.
 `}` : `   - merged: send final {"reason":"merged","merge_sha":"<sha>"} --set status=merged; return status merged.
    - ready (this run leaves PRs open): send final {"reason":"ready"} --set status=ready; return status ready.
 `}
@@ -1104,7 +1105,7 @@ ${LOCAL ? "" : `   - merged (the PR landed without this request; the merge agent
    - threads_open: the PR has unresolved review threads (the notes list them; bots' included). Triage each as the next round (step 2): a real finding is an action item; your own non-blocking note or an answered rebuttal you accept is resolved with a short reply. No action item left: ask for the merge again.
    - head_moved: the branch changed without a ready (an unexpected push). Fetch it and do a delta re-review of the new head as the next round (step 3 rules, then step 2).
    - awaiting_owner: send final {"reason":"awaiting_owner"} --set status=awaiting_owner; return status awaiting_owner.
-   - merge_blocked: send final {"reason":"merge_blocked"} --set status=merge_blocked --set 'notes=<notes of the answer, without quotes, backticks or $>' (they say why: a refused merge, or a PR closed without merging); return status merge_blocked.
+   - merge_blocked: send final {"reason":"merge_blocked"} --set status=merge_blocked --set 'notes=<notes of the answer, without quotes, backticks or $>'${LOCAL ? "" : " (they say why: a refused merge, or a PR closed without merging)"}; return status merge_blocked.
    - retry: ask again; after 6 merge requests in total, send final {"reason":"failed"} --set status=failed and return status failed.
 - If recv times out for ${MAX_IDLE_MIN} consecutive minutes (since the last message you received): send final {"reason":"stalled"} --set status=stalled; return status stalled.
 - recv or answer-wait printing "stop": true: return status stopped (no final message).

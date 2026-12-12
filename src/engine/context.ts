@@ -273,7 +273,8 @@ export const commitTrailer = (c: RunConfig, model: any, L: any) => fill(c, ((c.P
 // for the PR number (#133). prNumberNote says what the <pr> placeholder of a prompt is.
 export const issuesText = (L: any) => {
   const issues = (L.issues || []).map((i: any) => '#' + i)
-  return ([] as any[]).concat(issues.length ? [`issue${issues.length > 1 ? 's' : ''} ${issues.join(', ')}`] : [], (L.tasks || []).length ? [`${L.tasks.length} task(s)`] : []).join(', ')
+  // ' plus ' (not a comma) keeps the task count out of the issue list.
+  return ([] as any[]).concat(issues.length ? [`issue${issues.length > 1 ? 's' : ''} ${issues.join(', ')}`] : [], (L.tasks || []).length ? [`${L.tasks.length} task(s)`] : []).join(' plus ')
 }
 export const prNumberNote = (L: any) => {
   const n = (L.issues || []).length
