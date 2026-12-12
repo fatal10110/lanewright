@@ -1,0 +1,57 @@
+// The PR number and the lane's issue numbers stay apart in every prompt (#133): issues are labeled
+// ("issue #13"), the PR placeholder is <pr>, and the prompts that write or read the request's "pr"
+// field say it is the PR number. The merge prompt of a run that never merges refers to no step it
+// does not have.
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { buildConfig } from '../../src/engine/context.ts'
+import { mergePrompt } from '../../src/engine/prompts/broker.ts'
+import { prompts, SHAPES } from './golden-prompts.ts'
+
+const shape = (name: string) => {
+  const s = SHAPES.find((x) => x.name === name)!
+  return { c: buildConfig(s.args, () => {}), L: s.lane }
+}
+const ev = (L: any) => ({ id: `${L.slug}-review-1`, type: 'merge', from: `${L.slug}/review` })
+
+test('no prompt uses the ambiguous <n> placeholder', () => {
+  for (const s of SHAPES) {
+    const { c, L } = shape(s.name)
+    for (const [title, text] of prompts(c, L)) assert.ok(!text.includes('<n>'), `${s.name}: ${title}`)
+  }
+})
+
+test('the merge, review and implementation prompts say <pr> is the PR number, not an issue number', () => {
+  // waves-squash: lane alpha, issues 11 and 12; pr-only-owner: lane beta, issue 13.
+  for (const [name, header, note] of [
+    ['waves-squash', '(branch wf/alpha, issues #11, #12, 2 task(s))', "<pr> is the PR number, never one of the lane's issue numbers"],
+    ['pr-only-owner', '(branch feature/beta, issue #13)', "<pr> is the PR number, never the lane's issue number"],
+  ]) {
+    const { c, L } = shape(name!)
+    const all = new Map(prompts(c, L))
+    assert.ok(all.get('mergePrompt(merge)')!.includes(header!), name)
+    for (const title of ['mergePrompt(merge)', 'reviewerPrompt(first agent)', 'implPrompt(first agent, brief, checkpoints left)']) {
+      assert.ok(all.get(title)!.includes(note!), `${name}: ${title}`)
+    }
+  }
+})
+
+test('a local run has no PR: its prompts carry no <pr> note', () => {
+  const { c, L } = shape('graph-local')
+  const all = new Map(prompts(c, L))
+  assert.ok(all.get('mergePrompt(merge)')!.includes('(branch feature/beta, issue #13)'))
+  for (const [title, text] of all) assert.ok(!text.includes('<pr> is the PR number'), title)
+})
+
+test('a merge prompt that never merges names its own ready command and no step 5', () => {
+  const { c, L } = shape('pr-only-owner')
+  for (const how of ['merge', 'gate', 'owner']) {
+    const p = mergePrompt(c, ev(L), L, how)
+    assert.ok(!p.includes("step 5's"), how)
+    assert.ok(!p.includes('(as below)'), how)
+    assert.ok(p.includes('If the PR is already MERGED or closed (this run never merges it), answer merge_blocked'), how)
+  }
+  assert.ok(mergePrompt(c, ev(L), L, 'merge').includes('mark it ready (gh pr ready <pr> -R acme/widgets; where GraphQL is refused, gh api -X POST repos/acme/widgets/pulls/<pr>/ccr/ready_for_review)'))
+  const squash = shape('waves-squash')
+  assert.ok(mergePrompt(squash.c, ev(squash.L), squash.L, 'merge').includes("do step 5's checks and answer merged"))
+})
