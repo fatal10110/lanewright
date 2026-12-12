@@ -135,8 +135,9 @@ test('a PR merged or closed by hand while the gates ran is answered for what it 
 test('a resumed review agent at stage merge reads the PR the way pr-state reports it', () => {
   const { c, L } = shape('waves-squash')
   const rp = new Map(prompts(c, L)).get('reviewerPrompt(resumed, retried lane)')!
-  // A merged or closed PR goes to the merge agent once: its step 1 records the merge and cleans up.
-  assert.ok(rp.includes(`check the PR first (gh api repos/acme/widgets/pulls/<pr> --jq '{state,merged,merge_commit_sha}'). "state": "closed" (merged or not) and no merge request pending (below): ask for the merge once with head = the PR head;`))
+  // A merged PR ends the lane without the merge broker (it may be down after a relaunch), with its SHA.
+  assert.ok(rp.includes(`check the PR first (gh api repos/acme/widgets/pulls/<pr> --jq '{state,merged,merge_commit_sha}'). "merged": true: send final {"reason":"merged","merge_sha":"<merge_commit_sha>"} --set status=merged --set merge_sha=<merge_commit_sha> and return status merged`))
+  assert.ok(rp.includes(`"state": "closed" with "merged": false and no merge request pending (below): send final {"reason":"merge_blocked"} --set status=merge_blocked --set 'notes=PR closed without merging'`))
   assert.ok(!rp.includes('MERGED:'))
   const local = shape('graph-local')
   assert.ok(new Map(prompts(local.c, local.L)).get('reviewerPrompt(resumed, retried lane)')!.includes('check the lane state first. status merged: send final'))
@@ -144,7 +145,8 @@ test('a resumed review agent at stage merge reads the PR the way pr-state report
 
 test('a squash merge call that fails with the PR still open is answered retry', () => {
   const { c, L } = shape('waves-squash')
-  assert.ok(mergePrompt(c, ev(L), L, 'merge').includes('or it answers 405 with a message about a required review, a protected branch or a rule), do not try another route: answer merge_blocked. Any other failure with the PR still open (not the two above, not a permission refusal; for example a check pending again): answer retry with the error in notes.'))
+  assert.ok(mergePrompt(c, ev(L), L, 'merge').includes('or the merge endpoint answers 403/405 for permissions or branch protection: a required review or status check, a rule, a protected branch, a merge method not allowed), do not try another route: answer merge_blocked. Any other failure with the PR still open (none of the above): answer retry with the error in notes.'))
+  assert.ok(mergePrompt(c, ev(L), L, 'merge').includes('(at most 3 times; after that, answer retry with the error in notes)'))
 })
 
 test('no prompt carries an unrendered ${...} placeholder', () => {
