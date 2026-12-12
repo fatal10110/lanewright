@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { main } from '../src/engine/main.ts'
 import type { Agent, Runtime } from '../src/engine/runtime.ts'
-import { CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, REFUSED, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
+import { CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, OWNER_LANDS, REFUSED, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
 import { claimGrant } from '../src/shared/names.ts'
 
 export const tick = (ms = 2) => new Promise<void>(r => setTimeout(r, ms))
@@ -131,13 +131,13 @@ export function world(cap: number, scen: any) {
       const out = merge()
       // reviewNoFinal: the review agent merges but its final never reaches the impl box; the engine's does.
       // An owner lane's review agent knows merged only from its prompt's rule for it (a PR merged outside the run).
-      if (out === 'merged' && /lands only on the owner's explicit approval/.test(prompt) && !prompt.includes(MERGED_OUTSIDE)) {
+      if (out === 'merged' && prompt.includes(OWNER_LANDS) && !prompt.includes(MERGED_OUTSIDE)) {
         set(slug, { status: 'failed' }); return { status: 'failed', pr_number: sc.pr || 100, rounds: r.round, summary: 'no rule for a merged answer' }
       }
       if (out === 'merged') { if (!sc.reviewNoFinal) post(slug, 'impl', 'final', { reason: 'merged' }); set(slug, { status: 'merged' }); return { status: 'merged', pr_number: sc.pr || 100, rounds: r.round, merge_sha: 'sha-' + slug, summary: '' } }
       if (out === 'awaiting_owner' || out === 'ready' || out === 'merge_blocked') {
         // An owner lane's clean gate check (ready) becomes a request to the owner. The PR stays open.
-        const st = out === 'ready' && /lands only on the owner's explicit approval/.test(prompt) ? 'awaiting_owner' : out
+        const st = out === 'ready' && prompt.includes(OWNER_LANDS) ? 'awaiting_owner' : out
         post(slug, 'impl', 'final', { reason: st }); set(slug, { status: st, pr: sc.pr || 100 }); return { status: st, pr_number: sc.pr || 100, rounds: r.round, summary: '' }
       }
       if (out === 'ci_failed') post(slug, 'impl', 'ci', { file: 'c1' })

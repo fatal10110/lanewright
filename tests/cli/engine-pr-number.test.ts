@@ -54,11 +54,11 @@ test('a merge prompt that never merges names its own ready command and no step 5
 })
 
 test('an already merged PR is answered merged in every landing; a closed one is merge_blocked', () => {
-  const closed = 'If the PR is closed and not merged, answer merge_blocked with notes "PR closed without merging".'
+  const closed = 'If it prints "state": "closed" with "merged": false (closed without merging), answer merge_blocked with notes "PR closed without merging".'
   const { c, L } = shape('pr-only-owner')
   for (const how of ['merge', 'gate', 'owner']) {
     const p = mergePrompt(c, ev(L), L, how)
-    assert.ok(p.includes('If the PR is already MERGED, it landed without this request: confirm every "Closes" issue is closed'), how)
+    assert.ok(p.includes('If pr-state prints "merged": true (the PR is already merged), it landed without this request: confirm every "Closes" issue is closed'), how)
     assert.ok(p.includes('state --run r3 --lane beta --set status=merged --set merge_sha=<sha> and answer merged with its merge SHA.'), how)
     assert.ok(p.includes('{"status":"ready|merged|'), how)
     assert.ok(p.includes(closed), how)
@@ -70,7 +70,7 @@ test('an already merged PR is answered merged in every landing; a closed one is 
   assert.ok(all.get('reviewerPrompt(first agent)')!.includes('- merged (the PR landed without this request; the merge agent recorded it): send final'))
   const squash = shape('waves-squash')
   const p = mergePrompt(squash.c, ev(squash.L), squash.L, 'merge')
-  assert.ok(p.includes("If the PR is already MERGED, it landed without this request (an earlier merge agent merged it and stopped before answering, or someone merged it by hand): do step 5's checks"))
+  assert.ok(p.includes(`If pr-state prints "merged": true (the PR is already merged), it landed without this request (an earlier merge agent merged it and stopped before answering, or someone merged it by hand): do step 5's checks`))
   assert.ok(p.includes(closed))
   assert.ok(!p.includes('issues/<i> '))
 })
@@ -118,13 +118,13 @@ test("the review agent keeps the merge agent's reason on a merge_blocked lane", 
 })
 
 test('a PR merged or closed by hand while the gates ran is answered for what it is now', () => {
-  const now = 'run pr-state again: if the PR is now MERGED (someone merged it while the gates ran), do what step 1 says for a merged PR; if it is now closed and not merged, answer merge_blocked with notes "PR closed without merging"'
+  const now = 'run pr-state again: if it now prints "merged": true (someone merged the PR while the gates ran), do what step 1 says for a merged PR; if it prints "state": "closed" with "merged": false, answer merge_blocked with notes "PR closed without merging"'
   const recheck = `Before you answer, ${now}.`
   const { c, L } = shape('pr-only-owner')
   for (const how of ['merge', 'gate', 'owner']) assert.ok(mergePrompt(c, ev(L), L, how).includes(recheck), how)
   const squash = shape('waves-squash')
   const sq = mergePrompt(squash.c, ev(squash.L), squash.L, 'merge')
-  assert.ok(sq.includes('If the merge call fails for any reason, first run pr-state again: if the PR is now MERGED (someone merged it while the gates ran), go to step 5; if it is now closed and not merged, answer merge_blocked with notes "PR closed without merging".'))
+  assert.ok(sq.includes('If the merge call fails for any reason, first run pr-state again: if it now prints "merged": true (someone merged the PR while the gates ran), go to step 5; if it prints "state": "closed" with "merged": false, answer merge_blocked with notes "PR closed without merging".'))
   // A gate that fails or times out after a hand merge or close is answered for what the PR is now.
   assert.ok(sq.includes(`On state pass go on. Before any other answer from this step (ci_failed, threads_open, awaiting_owner, retry), ${now}.`))
   const local = shape('graph-local')
