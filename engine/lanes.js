@@ -756,7 +756,7 @@ This request came from the owner's approval (${slug}/owner): no lane agent waits
     const closeIssues = `confirm every "Closes" issue is closed (gh api repos/${GH_REPO}/issues/<issue> --jq .state; close any that did not auto-close, commenting the merge SHA)`;
     const cleanup = `git -C ${ROOT} push origin --delete ${branch} (if the remote refuses, note it and go on); ${closeIssues}`;
     const readyCmd = `gh pr ready <pr> -R ${GH_REPO}; where GraphQL is refused, gh api -X POST repos/${GH_REPO}/pulls/<pr>/ccr/ready_for_review`;
-    const head = `You are the ${LOCAL ? "merge" : "CI and merge"} agent for lane "${slug}" (${about}) in ${GH_REPO}. Read the request file ${file} with the Read tool: its "question" field is a JSON object {"pr": <number>, "head": "<sha the reviewer or the owner approved>"}.${prField} ${how === "gate" ? "The lane passed review; it lands only on the owner's explicit approval, so you never merge it: run its gates and answer ready when they pass (or merged, if the PR already landed: step 1)." : how === "owner" ? "The owner explicitly approved this head; the user authorized merging owner-approved lanes by starting the run." : `The lane passed review with no action required, and the user explicitly authorized ${MODE === "pr-only" ? "gating" : "merging"} lanes that passed this review loop by starting the run.`} Be mechanical: you never edit code, never resolve conflicts and never run tests yourself (the gates run the checks).
+    const head = `You are the ${LOCAL ? "merge" : "CI and merge"} agent for lane "${slug}" (${about}) in ${GH_REPO}. Read the request file ${file} with the Read tool: its "question" field is a JSON object {"pr": <number>, "head": "<sha the reviewer or the owner approved>"}.${prField} ${how === "gate" ? `The lane passed review; it lands only on the owner's explicit approval, so you never merge it: run its gates and answer ready when they pass${LOCAL ? "" : " (or merged, if the PR already landed: step 1)"}.` : how === "owner" ? "The owner explicitly approved this head; the user authorized merging owner-approved lanes by starting the run." : `The lane passed review with no action required, and the user explicitly authorized ${MODE === "pr-only" ? "gating" : "merging"} lanes that passed this review loop by starting the run.`} Be mechanical: you never edit code, never resolve conflicts and never run tests yourself (the gates run the checks).
 Every Bash call to ${MB} uses timeout 600000${LOCAL ? "" : "; every gh call uses timeout 300000 and up to two retries on HTTP 401 or a network error"}. You answer exactly once, at the end, with:
   ${lw.answer(c, { id: ev.id, text: "'<json object>'" })}
 where the object is {"status":"${statuses}","merge_sha":"","file":"","head":"","notes":""} (no single quotes inside).${ownerNote}`;
@@ -1068,7 +1068,7 @@ STOP: once the run is stopping (or draining), ${MB} calls print "stop": true.${S
 ${ENV(c, L)}`;
   }
   function reviewerPrompt(c, L, resume, roundLimit, hasBrief = false) {
-    const { BASE, GH_REPO, LOCAL, MAX_IDLE_MIN, REVIEW_CI_FIXES, T, WT } = c;
+    const { BASE, GH_REPO, LOCAL, MAX_IDLE_MIN, MODE, REVIEW_CI_FIXES, T, WT } = c;
     const D = LANE_DIR(c, L.slug);
     const RW = `${WT}/review-${L.slug}`;
     const reviewer = skill(c, "review");
@@ -1108,7 +1108,7 @@ ${LOCAL ? "" : `   ${MERGED_OUTSIDE}; the merge agent recorded it): send final {
    - threads_open: the PR has unresolved review threads (the notes list them; bots' included). Triage each as the next round (step 2): a real finding is an action item; your own non-blocking note or an answered rebuttal you accept is resolved with a short reply. No action item left: ask for the merge again.
    - head_moved: the branch changed without a ready (an unexpected push). Fetch it and do a delta re-review of the new head as the next round (step 3 rules, then step 2).
    - awaiting_owner: send final {"reason":"awaiting_owner"} --set status=awaiting_owner; return status awaiting_owner.
-   - merge_blocked${LOCAL ? "" : " (a refused merge, or a PR closed without merging: the notes say which)"}: send final {"reason":"merge_blocked"} --set status=merge_blocked --set 'notes=<notes of the answer, without quotes, backticks or $>'; return status merge_blocked.
+   - merge_blocked${LOCAL ? "" : MODE === "pr-only" ? " (a PR closed without merging)" : " (a refused merge, or a PR closed without merging: the notes say which)"}: send final {"reason":"merge_blocked"} --set status=merge_blocked --set 'notes=<notes of the answer, without quotes, backticks or $>'; return status merge_blocked.
    - retry: ask again; after 6 merge requests in total, send final {"reason":"failed"} --set status=failed and return status failed.
 - If recv times out for ${MAX_IDLE_MIN} consecutive minutes (since the last message you received): send final {"reason":"stalled"} --set status=stalled; return status stalled.
 - recv or answer-wait printing "stop": true: return status stopped (no final message).

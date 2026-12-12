@@ -14,6 +14,6 @@ test('55. pr-only: a lane whose PR someone merged during the run ends merged; on
   assert.equal(r.shut.status, 'merge_blocked')
   const rp = w.rev.shut.prompts[0]
   assert.ok(rp.includes('"status":"ready|merged|'), 'merged is an answer a pr-only review agent expects')
-  assert.ok(rp.includes("- merge_blocked (a refused merge, or a PR closed without merging: the notes say which): send final {\"reason\":\"merge_blocked\"} --set status=merge_blocked --set 'notes=<notes of the answer, without quotes, backticks or $>';"),
+  assert.ok(rp.includes("- merge_blocked (a PR closed without merging): send final {\"reason\":\"merge_blocked\"} --set status=merge_blocked --set 'notes=<notes of the answer, without quotes, backticks or $>';"),
     'the review prompt tells the agent to keep why the merge was blocked (the fake agent writes no notes)')
 })

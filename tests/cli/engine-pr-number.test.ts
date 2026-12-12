@@ -162,3 +162,11 @@ test("the owner request's notes are shell-safe; the gate header names the merged
   assert.ok(owner.includes("--set status=awaiting_owner --set 'notes=<status>: <notes, without quotes, backticks or $>'"))
   assert.ok(mergePrompt(c, ev(L), L, 'gate').includes('run its gates and answer ready when they pass (or merged, if the PR already landed: step 1).'))
 })
+
+test('a local gate check names no merged outcome; pr-only names no refused merge', () => {
+  const local = shape('graph-local')
+  assert.ok(!mergePrompt(local.c, ev(local.L), local.L, 'gate').includes('or merged, if the PR already landed'))
+  const { c, L } = shape('pr-only-owner')
+  const rp = new Map(prompts(c, L)).get('reviewerPrompt(first agent)')!
+  assert.ok(rp.includes('- merge_blocked (a PR closed without merging): send final') && !rp.includes('a refused merge'))
+})
