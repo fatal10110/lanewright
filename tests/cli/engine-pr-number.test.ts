@@ -126,7 +126,7 @@ test('a PR merged or closed by hand while the gates ran is answered for what it 
   const sq = mergePrompt(squash.c, ev(squash.L), squash.L, 'merge')
   assert.ok(sq.includes('If the merge call fails for any reason, first run pr-state again: if it now prints "merged": true (someone merged the PR while the gates ran), go to step 5; if it prints "state": "closed" with "merged": false, answer merge_blocked with notes "PR closed without merging".'))
   // A gate that fails or times out after a hand merge or close is answered for what the PR is now.
-  assert.ok(sq.includes(`On state pass go on. Before any other answer from this step (ci_failed, threads_open, awaiting_owner, retry), ${now}.`))
+  assert.ok(sq.includes(`On state pass go on. Before any other answer from this step, ${now}. Still pending after the last run: answer retry.`))
   const local = shape('graph-local')
   assert.ok(!mergePrompt(local.c, ev(local.L), local.L, 'merge').includes('run pr-state again'))
   assert.ok(mergePrompt(squash.c, ev(squash.L), squash.L, 'gate').includes(recheck))
@@ -144,7 +144,7 @@ test('a resumed review agent at stage merge reads the PR the way pr-state report
 
 test('a squash merge call that fails with the PR still open is answered retry', () => {
   const { c, L } = shape('waves-squash')
-  assert.ok(mergePrompt(c, ev(L), L, 'merge').includes('answer merge_blocked. Any other failure with the PR still open (not mergeable, a check pending again): answer retry with the error in notes.'))
+  assert.ok(mergePrompt(c, ev(L), L, 'merge').includes('or it answers 405 with a message about a required review, a protected branch or a rule), do not try another route: answer merge_blocked. Any other failure with the PR still open (for example a check pending again): answer retry with the error in notes.'))
 })
 
 test('no prompt carries an unrendered ${...} placeholder', () => {

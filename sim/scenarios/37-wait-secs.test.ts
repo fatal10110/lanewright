@@ -32,7 +32,7 @@ const EVERY = ['answer-wait', 'ask', 'barrier', 'claim', 'gate', 'recv', 'take']
 test('37. One setting (waitSecs: arg, else profile, else 270) reaches every wait the prompts ask for; the polling counts scale with it.', async () => {
   const dfltAll = await prompts({})
   const dflt = waits(dfltAll)
-  assert.ok(dfltAll.some(p => p.includes('run it again (at most 26 runs, about 117 min;')), 'the default gate covers about two hours')
+  assert.ok(dfltAll.some(p => p.includes('run it again (at most 26 runs, about 117 min)')), 'the default gate covers about two hours')
   for (const k of EVERY) assert.ok(dflt.has(k), `the prompts ask for a ${k} wait`)
   for (const [k, v] of dflt) assert.ok([...v].every(n => n <= 270), `with defaults no ${k} waits over 270 s: ${[...v]}`)
   assert.ok(dflt.get('recv')!.has(270))
@@ -48,8 +48,8 @@ test('37. One setting (waitSecs: arg, else profile, else 270) reaches every wait
   assert.ok(arg.some(p => p.includes('at most 27 recv runs')))
   assert.ok(arg.some(p => /at most 27 runs in total/.test(p)), 'take')
   // The gate keeps about two hours of pending CI: ceil(6840 / 123) = 56 runs.
-  assert.ok(arg.some(p => p.includes('run it again (at most 56 runs, about 115 min;')), 'gate')
-  assert.ok((await prompts({ waitSecs: 10 })).some(p => p.includes('at most 120 runs, about 20 min;')), 'the gate stays under lw-merge\'s turn cap')
+  assert.ok(arg.some(p => p.includes('run it again (at most 56 runs, about 115 min)')), 'gate')
+  assert.ok((await prompts({ waitSecs: 10 })).some(p => p.includes('at most 120 runs, about 20 min)')), 'the gate stays under lw-merge\'s turn cap')
 
   const prof = waits(await prompts({ profile: { waitSecs: 200 } }))
   assert.ok(prof.get('recv')!.has(200) && !prof.get('recv')!.has(270), 'the profile sets it')
@@ -60,6 +60,6 @@ test('37. One setting (waitSecs: arg, else profile, else 270) reaches every wait
 
   const old = await prompts({ waitSecs: 570 })
   assert.ok(old.some(p => p.includes('at most 6 recv runs')), '570 s keeps the old six polls')
-  assert.ok(old.some(p => p.includes('run it again (at most 12 runs, about 114 min;')), '570 s keeps the old twelve gate runs')
+  assert.ok(old.some(p => p.includes('run it again (at most 12 runs, about 114 min)')), '570 s keeps the old twelve gate runs')
   assert.ok(old.some(p => p.includes('at most 12 recv runs')) === false)
 })
