@@ -151,13 +151,18 @@ The Workflow tool caps concurrent agents per workflow at `min(16, CPUs - 2)`; a 
 time. Parallel PRs come from several worker (or track) workflows. Launch them and one merger, all
 in the same turn, with the same `run`, `epoch`, `plan` and `profile`.
 
-Launch (and relaunch) only in a turn whose user message asks for it: the run request itself, or
-"resume the run", "relaunch the merger" and the like. The Workflow tool relays the user message of
-the launching turn to every agent of the run as the user's request, ahead of its task, and lets it
-win where the two conflict. A message about something else in that turn becomes every agent's
-request: a merge agent once read a relaunch turn's "status" as an order to only report status, and
-did not merge. If the user's latest message asks something else, answer it, then ask them to say
-when to launch.
+Launch (and relaunch) only in one of these turns:
+- the user's message asks to start, resume or relaunch the run (the run request itself, "resume
+  the run", "relaunch the merger");
+- the user's message is an owner approval ("approve <lane> <sha>", see Owner approval), for the
+  merger it may need;
+- the turn has no user message (a watcher's or another background notification), for the
+  relaunches Step 4 asks for (a retired broker, a dead merger, a crashed worker).
+The Workflow tool relays the user message of the launching turn to every agent of the run as the
+user's request, ahead of its task, and lets it win where the two conflict, so a message about
+anything else becomes every agent's request: a merge agent once read a relaunch turn's "status" as
+an order to only report status, and did not merge. In any other turn, a status question included,
+answer the message and launch in the next turn of the kinds above, or ask the user to say when.
 
 A dependency graph: pick the number of workers from the widest level of `lw graph` and the
 machine, name them, and pass the same `workers` list to every Workflow:
