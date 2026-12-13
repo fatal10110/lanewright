@@ -3545,9 +3545,11 @@ function promptText(rec) {
   return c.map((b) => isObj3(b) && b.type === "text" && typeof b.text === "string" ? b.text : "").join("\n");
 }
 var runOf = (text) => /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null;
+var NOT_LANE_LABELS = /* @__PURE__ */ new Set(["probe", "take", "deliver"]);
 function laneOf(label, prompt) {
   const l = /^([a-z][a-z-]*):([a-z0-9][a-z0-9-]*)(#\d+)?$/.exec(label);
-  if (l && l[1] !== "probe" && fullmatch(SLUG_RE, l[2])) return l[2];
+  if (l && !NOT_LANE_LABELS.has(l[1]) && fullmatch(SLUG_RE, l[2])) return l[2];
+  if (l && NOT_LANE_LABELS.has(l[1])) return null;
   const p = /--lane[ =]["']?([a-z0-9][a-z0-9-]*)/.exec(prompt) ?? /lanes\/([a-z0-9][a-z0-9-]*)/.exec(prompt);
   return p ? p[1] : null;
 }
@@ -3951,7 +3953,7 @@ function report(run, agents, o) {
   const sorted = (m, key) => [...m.entries()].sort((x, y) => y[1].weighted - x[1].weighted || (x[0] < y[0] ? -1 : 1)).map(([k, t]) => ({ [key]: k, ...row(t) }));
   const laneRows = [...lanes.entries()].sort((x, y) => y[1].weighted - x[1].weighted || (x[0] < y[0] ? -1 : 1)).map(([lane2, t]) => {
     const r = { lane: lane2, ...row(t) };
-    if (o.events?.lanes.has(lane2)) {
+    if (o.events) {
       r.by_stage = Object.fromEntries([...t.stage.entries()].map(([k, v]) => [k, round(v, 2)]));
       r.by_round = Object.fromEntries([...t.round.entries()].map(([k, v]) => [k, round(v, 2)]));
     }

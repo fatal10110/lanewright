@@ -217,3 +217,21 @@ test('lw profile checks the pricing field and keeps it in the resolved profile',
     assert.deepEqual(errors(bad)[1], [want])
   }
 })
+
+test('take:confirm-stop and deliver:<id> agents are no lanes; with an event log every lane has by_stage and by_round', (t) => {
+  const { c, session } = setup(t)
+  const wf = join(session, 'subagents', 'workflows', 'wf_1')
+  agent(wf, 'k1', meta('lanewright:lw-coord', 'take:confirm-stop'), 'lw --run r1 take --broker merge', [{ id: 'k1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'd1', meta('lanewright:lw-deliver', 'deliver:alpha-review-1'), 'lw --run r1 answers/alpha-review-1.md', [{ id: 'd1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'g1', meta('lanewright:lw-impl', 'impl:gamma'), 'lw --run r1 --lane gamma', [{ id: 'g1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  const state = join(c.tmp, 'state')
+  writeJson(join(state, 'profile.json'), { root: '/nonexistent', repo: 'acme/widgets' })
+  mkdirSync(join(state, 'r1'), { recursive: true })
+  writeFileSync(join(state, 'r1', 'metrics.jsonl'), `${JSON.stringify({ ts: BASE / 1000 - 5, ev: 'state', lane: 'alpha', status: 'active', stage: 'impl' })}\n`)
+  const r = c.cli(['--state', state, 'metrics', '--run', 'r1', '--transcripts', session])
+  const names = r.lanes.map((l: Json) => l.lane)
+  assert.ok(!names.includes('confirm-stop') && !names.includes('alpha-review-1'), JSON.stringify(names))
+  const gamma = r.lanes.find((l: Json) => l.lane === 'gamma')
+  assert.deepEqual([gamma.by_stage, gamma.by_round], [{}, {}], 'a lane with no event data still has both keys')
+  assert.ok(r.lanes.every((l: Json) => 'by_stage' in l && 'by_round' in l))
+})

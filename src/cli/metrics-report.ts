@@ -114,10 +114,14 @@ function promptText(rec: Obj): string {
 /** The run id a prompt names (`--run <id>`), or null. */
 const runOf = (text: string): string | null => /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null
 
+/** Labels of the form `<prefix>:<name>` whose name is not a lane: a probe's role, `take:confirm-stop`, a request id. */
+const NOT_LANE_LABELS = new Set(['probe', 'take', 'deliver'])
+
 /** The lane of an agent: its label (`impl:<lane>#2`), else `--lane <slug>` or `lanes/<slug>` in its prompt. */
 function laneOf(label: string, prompt: string): string | null {
   const l = /^([a-z][a-z-]*):([a-z0-9][a-z0-9-]*)(#\d+)?$/.exec(label)
-  if (l && l[1] !== 'probe' && fullmatch(SLUG_RE, l[2]!)) return l[2]!
+  if (l && !NOT_LANE_LABELS.has(l[1]!) && fullmatch(SLUG_RE, l[2]!)) return l[2]!
+  if (l && NOT_LANE_LABELS.has(l[1]!)) return null
   const p = /--lane[ =]["']?([a-z0-9][a-z0-9-]*)/.exec(prompt) ?? /lanes\/([a-z0-9][a-z0-9-]*)/.exec(prompt)
   return p ? p[1]! : null
 }
@@ -587,7 +591,8 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     [...m.entries()].sort((x, y) => y[1].weighted - x[1].weighted || (x[0] < y[0] ? -1 : 1)).map(([k, t]) => ({ [key]: k, ...row(t) }))
   const laneRows = [...lanes.entries()].sort((x, y) => y[1].weighted - x[1].weighted || (x[0] < y[0] ? -1 : 1)).map(([lane, t]) => {
     const r: Obj = { lane, ...row(t) }
-    if (o.events?.lanes.has(lane)) {
+    // With an event log every lane carries both keys, empty when no agent of it ran under a recorded stage.
+    if (o.events) {
       r.by_stage = Object.fromEntries([...t.stage.entries()].map(([k, v]) => [k, round(v, 2)]))
       r.by_round = Object.fromEntries([...t.round.entries()].map(([k, v]) => [k, round(v, 2)]))
     }
