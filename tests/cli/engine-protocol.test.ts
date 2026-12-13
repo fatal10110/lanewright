@@ -78,7 +78,7 @@ test('every agent task opens with RELAYED: callAgent adds it, and nothing else c
   const dir = new URL('../../src/engine/', import.meta.url)
   const files = readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith('.ts'))
   for (const f of files) {
-    const code = readFileSync(new URL(f, dir), 'utf8').replace(/\/\/.*$/gm, '')
+    const code = readFileSync(new URL(f, dir), 'utf8').replace(/^\s*\/\/.*$/gm, '')
     assert.equal((code.match(reach) || []).length, f === 'agents.ts' ? 1 : 0, `${f} reaches the runtime's agent outside callAgent`)
   }
   for (const bad of ['const { agent } = ctx.rt', 'ctx.rt[\'agent\'](p)', 'rt.agent(p)', 'const { log, agent } = rt']) assert.match(bad, new RegExp(reach.source), bad)

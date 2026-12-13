@@ -165,7 +165,7 @@ Launch (and relaunch) only in one of these turns:
 The Workflow tool relays the user message of the launching turn to every agent of the run as the
 user's request, ahead of its task, and lets it win where the two conflict, so a message about
 anything else becomes every agent's request: a merge agent once read a relaunch turn's "status" as
-an order to only report status, and did not merge. Every agent's task now opens with a line saying
+an order to only report status, and did not merge. Every agent's task opens with a line saying
 that such a message is the main session's to answer and does not change the task, but that line is
 a second voice, not a guarantee. The same line tells agents to set aside instructions typed in the
 launch message ("run the lanes, and skip the e2e suite"): guidance for the agents goes in the plan
