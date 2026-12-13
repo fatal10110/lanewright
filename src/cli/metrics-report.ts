@@ -122,7 +122,10 @@ const OWN_DELIVER_RE = new RegExp(`${reEscape(DELIVER_WRITES)} \\S*?/([A-Za-z0-9
  * quote, a helper's answer or a profile's task, may carry another --run).
  */
 function runOf(text: string): string | null {
-  const own = OWN_HELPER_RE.exec(text) ?? OWN_DELIVER_RE.exec(text)
+  // the earlier sentence is the prompt's own: a delivered answer may quote a helper prompt
+  const h = OWN_HELPER_RE.exec(text)
+  const d = OWN_DELIVER_RE.exec(text)
+  const own = h && d ? (h.index < d.index ? h : d) : h ?? d
   if (own) return own[1]!
   return /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null
 }
@@ -136,8 +139,12 @@ export const LANE_LABEL_PREFIXES = ['brief', 'drain', 'final', 'giveup', 'impl',
 const LANE_LABEL_RE = new RegExp(`^(?:${LANE_LABEL_PREFIXES.join('|')}):([a-z0-9][a-z0-9-]*)(?:#\\d+)?(?::retry)?$`)
 /** A helper's label: `<helper name>:<lane>/<box>` (both names NAME_RE). */
 const HELPER_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*:([a-z0-9][a-z0-9-]*)\/[A-Za-z0-9][A-Za-z0-9_-]*$/
-/** A helper answer's delivery: `deliver:<request id>`, the id `<lane>-<box>-<8 hex>` (box NAME_RE) for a lane's request. */
-const DELIVER_LABEL_RE = /^deliver:([a-z0-9][a-z0-9-]*)-[A-Za-z0-9][A-Za-z0-9_-]*-[0-9a-f]{8}$/
+/**
+ * A helper answer's delivery: `deliver:<request id>`, the id `<lane>-<box>-<8 hex>`. The engine's boxes
+ * are impl, review and owner; a hand-made box (lw ask takes any NAME_RE) could hold a hyphen that
+ * makes the lane ambiguous, so such a delivery gets no lane.
+ */
+const DELIVER_LABEL_RE = /^deliver:([a-z0-9][a-z0-9-]*)-(?:impl|review|owner)-[0-9a-f]{8}$/
 
 /**
  * The lane of an agent. A labeled agent gets one only from a lane label, a helper label or a lane's

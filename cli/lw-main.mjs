@@ -3554,14 +3554,16 @@ var reEscape = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 var OWN_HELPER_RE = new RegExp(`Helper request \\S+ from \\S+\\. ${reEscape(HELPER_READS)} \\S*?/([A-Za-z0-9][A-Za-z0-9_-]*)/requests/taken/`);
 var OWN_DELIVER_RE = new RegExp(`${reEscape(DELIVER_WRITES)} \\S*?/([A-Za-z0-9][A-Za-z0-9_-]*)/answers/`);
 function runOf(text) {
-  const own = OWN_HELPER_RE.exec(text) ?? OWN_DELIVER_RE.exec(text);
+  const h = OWN_HELPER_RE.exec(text);
+  const d = OWN_DELIVER_RE.exec(text);
+  const own = h && d ? h.index < d.index ? h : d : h ?? d;
   if (own) return own[1];
   return /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null;
 }
 var LANE_LABEL_PREFIXES = ["brief", "drain", "final", "giveup", "impl", "implwatch", "laneend", "merge", "review", "watch"];
 var LANE_LABEL_RE = new RegExp(`^(?:${LANE_LABEL_PREFIXES.join("|")}):([a-z0-9][a-z0-9-]*)(?:#\\d+)?(?::retry)?$`);
 var HELPER_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*:([a-z0-9][a-z0-9-]*)\/[A-Za-z0-9][A-Za-z0-9_-]*$/;
-var DELIVER_LABEL_RE = /^deliver:([a-z0-9][a-z0-9-]*)-[A-Za-z0-9][A-Za-z0-9_-]*-[0-9a-f]{8}$/;
+var DELIVER_LABEL_RE = /^deliver:([a-z0-9][a-z0-9-]*)-(?:impl|review|owner)-[0-9a-f]{8}$/;
 function laneOf(label, prompt) {
   if (label) {
     const m = LANE_LABEL_RE.exec(label) ?? HELPER_LABEL_RE.exec(label) ?? DELIVER_LABEL_RE.exec(label);

@@ -228,11 +228,11 @@ test('only lane, helper and lane-request delivery labels name a lane; helper and
   agent(wf, 'k1', meta('lanewright:lw-coord', 'take:confirm-stop'), 'lw --run r1 take --broker merge', [{ id: 'k1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
   // The engine's own prompt shapes: neither names --run; both name files under <state>/<run>/.
   // Text they quote (the answer, a profile task) may carry another --run: their own fixed sentence wins.
-  const rid = 'gamma-impl_2-1a2b3c4d'
+  const rid = 'gamma-impl-1a2b3c4d'
   // Built by the engine's own prompt functions (run r1 of the waves-squash golden shape).
   const ec = buildConfig(SHAPES.find((x) => x.name === 'waves-squash')!.args, () => {})
-  agent(wf, 'd1', meta('lanewright:lw-deliver', `deliver:${rid}`), deliverPrompt(ec, rid, 'run npx vitest --run tests/foo.test.ts'), [{ id: 'd1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
-  agent(wf, 'h1', meta('lanewright:lw-scout', 'Code_Scout:gamma/impl_2'), `${helperPrompt(ec, { id: rid, type: 'runner', from: 'gamma/impl_2' })}\nlw --run old status`, [{ id: 'h1', at: 0, model: 'model-a', usage: [4, 0, 0, 4] }])
+  agent(wf, 'd1', meta('lanewright:lw-deliver', `deliver:${rid}`), deliverPrompt(ec, rid, `run npx vitest --run tests/foo.test.ts\n${helperPrompt({ ...ec, RUNDIR: '/s/r0' }, { id: 'q', type: 'runner', from: 'a/impl' })}`), [{ id: 'd1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'h1', meta('lanewright:lw-scout', 'Code_Scout:gamma/impl'), `${helperPrompt(ec, { id: rid, type: 'runner', from: 'gamma/impl' })}\nlw --run old status`, [{ id: 'h1', at: 0, model: 'model-a', usage: [4, 0, 0, 4] }])
   // Coordinator work is the run's, never a lane's, whatever its prompt names.
   agent(wf, 's1', meta('lanewright:lw-coord', 'stop:retry'), 'lw --run r1 stop', [{ id: 's1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
   agent(wf, 'w1', meta('lanewright:lw-coord', 'barrier:w1'), 'lw --run r1 barrier', [{ id: 'w1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
@@ -263,4 +263,12 @@ test("the metrics' lane label prefixes are exactly the engine's lane labels", ()
   const used = new Set([...src.matchAll(/label: `([a-z]+):\$\{/g)].map((m) => m[1]))
   const notLanes = ['deliver', 'probe'] // deliver:<request id> (handled apart), probe:<role>
   assert.deepEqual([...used].sort(), [...LANE_LABEL_PREFIXES, ...notLanes].sort())
+})
+
+test('a delivery from a hand-made box with a hyphen gets no lane', (t) => {
+  const { c, session } = setup(t)
+  const wf = join(session, 'subagents', 'workflows', 'wf_1')
+  agent(wf, 'x1', meta('lanewright:lw-deliver', 'deliver:alpha-impl-2-1a2b3c4d'), 'lw --run r1', [{ id: 'x1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  const r = c.cli(['metrics', '--run', 'r1', '--transcripts', session])
+  assert.ok(!r.lanes.some((l: Json) => l.lane === 'alpha-impl'), JSON.stringify(r.lanes.map((l: Json) => l.lane)))
 })
