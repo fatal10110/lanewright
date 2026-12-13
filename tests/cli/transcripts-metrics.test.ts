@@ -224,17 +224,16 @@ test('only lane, helper and lane-request delivery labels name a lane; helper and
   const wf = join(session, 'subagents', 'workflows', 'wf_1')
   agent(wf, 'k1', meta('lanewright:lw-coord', 'take:confirm-stop'), 'lw --run r1 take --broker merge', [{ id: 'k1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
   // The engine's own prompt shapes: neither names --run; both name files under <state>/<run>/.
-  // The engine's own prompt shapes: neither names --run; both name files under <state>/<run>/. Quoted
-  // text after that (the answer, a profile task) may carry another --run: the earlier path wins.
-  const rid = 'gamma-impl-1a2b3c4d'
+  // Text they quote (the answer, a profile task) may carry another --run: their own fixed sentence wins.
+  const rid = 'gamma-impl_2-1a2b3c4d'
   agent(wf, 'd1', meta('lanewright:lw-deliver', `deliver:${rid}`), `Deliver a helper answer. Use the Write tool to create /st/.lanewright/r1/answers/${rid}.md.tmp with exactly the text\n<<<ANSWER\nrun npx vitest --run tests/foo.test.ts\nANSWER>>>`, [{ id: 'd1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
   agent(wf, 'h1', meta('lanewright:lw-scout', 'Code_Scout:gamma/impl_2'), `Helper request ${rid} from gamma/impl_2. Read the request file /st/.lanewright/r1/requests/taken/${rid}.json with the Read tool. Run lw --run old status`, [{ id: 'h1', at: 0, model: 'model-a', usage: [4, 0, 0, 4] }])
   // Coordinator work is the run's, never a lane's, whatever its prompt names.
   agent(wf, 's1', meta('lanewright:lw-coord', 'stop:retry'), 'lw --run r1 stop', [{ id: 's1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
   agent(wf, 'w1', meta('lanewright:lw-coord', 'barrier:w1'), 'lw --run r1 barrier', [{ id: 'w1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
-  agent(wf, 'c1', meta('lanewright:lw-coord', 'claim'), 'lw --run r1 send --lane alpha --kind final', [{ id: 'c1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'cl1', meta('lanewright:lw-coord', 'claim'), 'lw --run r1 send --lane alpha --kind final', [{ id: 'cl1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
   agent(wf, 'f1', meta('lanewright:lw-coord', 'final:gamma:retry'), 'lw --run r1 send --lane gamma', [{ id: 'f1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
-  agent(wf, 'g1', meta('lanewright:lw-impl', 'impl:gamma'), 'lw --run r1 --lane gamma', [{ id: 'g1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'g1', meta('lanewright:lw-impl', 'impl:gamma'), 'Edit packages/api/answers/index.ts.\nlw --run r1 --lane gamma', [{ id: 'g1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
   const state = join(c.tmp, 'state')
   writeJson(join(state, 'profile.json'), { root: '/nonexistent', repo: 'acme/widgets' })
   mkdirSync(join(state, 'r1'), { recursive: true })
@@ -255,6 +254,8 @@ test('only lane, helper and lane-request delivery labels name a lane; helper and
 test("the metrics' lane label prefixes are exactly the engine's lane labels", () => {
   const src = readdirSync(new URL('../../src/engine/', import.meta.url), { recursive: true })
     .filter((f) => String(f).endsWith('.ts')).map((f) => readFileSync(new URL(`../../src/engine/${String(f)}`, import.meta.url), 'utf8')).join('\n')
-  const used = new Set([...src.matchAll(/label: `([a-z]+):\$\{slug\}/g)].map((m) => m[1]))
-  assert.deepEqual([...used].sort(), [...LANE_LABEL_PREFIXES].sort())
+  // Every `<prefix>:${...}` label the engine writes is either a lane label or one of the known others.
+  const used = new Set([...src.matchAll(/label: `([a-z]+):\$\{/g)].map((m) => m[1]))
+  const notLanes = ['deliver', 'probe'] // deliver:<request id> (handled apart), probe:<role>
+  assert.deepEqual([...used].sort(), [...LANE_LABEL_PREFIXES, ...notLanes].sort())
 })

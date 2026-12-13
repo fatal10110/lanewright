@@ -3545,15 +3545,14 @@ function promptText(rec) {
   return c.map((b) => isObj3(b) && b.type === "text" && typeof b.text === "string" ? b.text : "").join("\n");
 }
 function runOf(text) {
-  const flag = /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text);
-  const dir = /\/([A-Za-z0-9][A-Za-z0-9_-]*)\/(?:requests\/(?:new|taken)|answers)\//.exec(text);
-  const first = flag && dir ? flag.index <= dir.index ? flag : dir : flag ?? dir;
-  return first ? first[1] : null;
+  const own = /Helper request \S+ from \S+\. Read the request file \S*?\/([A-Za-z0-9][A-Za-z0-9_-]*)\/requests\/taken\//.exec(text) ?? /Deliver a helper answer\. Use the Write tool to create \S*?\/([A-Za-z0-9][A-Za-z0-9_-]*)\/answers\//.exec(text);
+  if (own) return own[1];
+  return /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null;
 }
 var LANE_LABEL_PREFIXES = ["brief", "drain", "final", "giveup", "impl", "implwatch", "laneend", "merge", "review", "watch"];
 var LANE_LABEL_RE = new RegExp(`^(?:${LANE_LABEL_PREFIXES.join("|")}):([a-z0-9][a-z0-9-]*)(?:#\\d+)?(?::retry)?$`);
 var HELPER_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*:([a-z0-9][a-z0-9-]*)\/[A-Za-z0-9][A-Za-z0-9_-]*$/;
-var DELIVER_LABEL_RE = /^deliver:([a-z0-9][a-z0-9-]*)-(?:impl|review|owner)-[0-9a-f]{8}$/;
+var DELIVER_LABEL_RE = /^deliver:([a-z0-9][a-z0-9-]*)-[A-Za-z0-9][A-Za-z0-9_-]*-[0-9a-f]{8}$/;
 function laneOf(label, prompt) {
   if (label) {
     const m = LANE_LABEL_RE.exec(label) ?? HELPER_LABEL_RE.exec(label) ?? DELIVER_LABEL_RE.exec(label);

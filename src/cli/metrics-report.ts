@@ -112,15 +112,15 @@ function promptText(rec: Obj): string {
 }
 
 /**
- * The run id a prompt names: `--run <id>` in an lw command, or a file under `<state>/<id>/requests|answers/`
- * (helper and deliver prompts name no --run). The earliest match wins: the engine's own text comes
- * first, and quoted text after it (a helper's answer, a profile's task) may name another run.
+ * The run id a prompt names: the first `--run <id>`, except in the engine's helper and deliver prompts,
+ * which name no --run of their own but a file under `<state>/<id>/` in a fixed sentence (text they
+ * quote, a helper's answer or a profile's task, may carry another --run).
  */
 function runOf(text: string): string | null {
-  const flag = /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)
-  const dir = /\/([A-Za-z0-9][A-Za-z0-9_-]*)\/(?:requests\/(?:new|taken)|answers)\//.exec(text)
-  const first = flag && dir ? (flag.index <= dir.index ? flag : dir) : flag ?? dir
-  return first ? first[1]! : null
+  const own = /Helper request \S+ from \S+\. Read the request file \S*?\/([A-Za-z0-9][A-Za-z0-9_-]*)\/requests\/taken\//.exec(text) ??
+    /Deliver a helper answer\. Use the Write tool to create \S*?\/([A-Za-z0-9][A-Za-z0-9_-]*)\/answers\//.exec(text)
+  if (own) return own[1]!
+  return /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null
 }
 
 /**
@@ -132,8 +132,8 @@ export const LANE_LABEL_PREFIXES = ['brief', 'drain', 'final', 'giveup', 'impl',
 const LANE_LABEL_RE = new RegExp(`^(?:${LANE_LABEL_PREFIXES.join('|')}):([a-z0-9][a-z0-9-]*)(?:#\\d+)?(?::retry)?$`)
 /** A helper's label: `<helper name>:<lane>/<box>` (both names NAME_RE). */
 const HELPER_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*:([a-z0-9][a-z0-9-]*)\/[A-Za-z0-9][A-Za-z0-9_-]*$/
-/** A helper answer's delivery: `deliver:<request id>`, the id `<lane>-<box>-<8 hex>` for a lane's request. */
-const DELIVER_LABEL_RE = /^deliver:([a-z0-9][a-z0-9-]*)-(?:impl|review|owner)-[0-9a-f]{8}$/
+/** A helper answer's delivery: `deliver:<request id>`, the id `<lane>-<box>-<8 hex>` (box NAME_RE) for a lane's request. */
+const DELIVER_LABEL_RE = /^deliver:([a-z0-9][a-z0-9-]*)-[A-Za-z0-9][A-Za-z0-9_-]*-[0-9a-f]{8}$/
 
 /**
  * The lane of an agent. A labeled agent gets one only from a lane label, a helper label or a lane's
