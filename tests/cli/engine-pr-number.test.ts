@@ -145,7 +145,7 @@ test('a resumed review agent at stage merge reads the PR the way pr-state report
 
 test('a squash merge call that fails with the PR still open is answered retry', () => {
   const { c, L } = shape('waves-squash')
-  assert.ok(mergePrompt(c, ev(L), L, 'merge').includes('or the merge endpoint answers 403/405 for permissions or branch protection: a required review or status check, a rule, a protected branch, a merge method not allowed), do not try another route: answer merge_blocked. Any other failure with the PR still open (none of the above): answer retry with the error in notes.'))
+  assert.ok(mergePrompt(c, ev(L), L, 'merge').includes('or the merge endpoint answers 403/405 for permissions or branch protection: a required review or status check, a rule, a protected branch, a merge method not allowed), do not try another route: answer merge_blocked with notes \"merge refused: <the error, without quotes, backticks or $>\". Any other failure with the PR still open (none of the above): answer retry with the error in notes.'))
   assert.ok(mergePrompt(c, ev(L), L, 'merge').includes('(at most 3 times; after that, answer retry with the error in notes)'))
 })
 
@@ -177,4 +177,10 @@ test("an owner lane's review agent in a squash run names no refused merge (its r
   const c2 = { ...c, GATES: [...c.GATES, { name: 'owner', kind: 'owner-approval' }] }
   const rp = new Map(prompts(c2 as any, { ...owner, gates: ['owner'] })).get('reviewerPrompt(first agent)')!
   assert.ok(rp.includes('- merge_blocked (a PR closed without merging): send final'))
+})
+
+test("a resumed review agent at stage merge counts a pending owner request: an approved owner lane is not ended merge_blocked", () => {
+  const { c, L } = shape('pr-only-owner')
+  const rp = new Map(prompts(c, L)).get('reviewerPrompt(resumed, retried lane)')!
+  assert.ok(rp.includes(`rg '^${L.slug}-(review|owner)-' , newest first`))
 })
