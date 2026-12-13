@@ -34,3 +34,11 @@ export const DELIVER_WRITES = 'Deliver a helper answer. Use the Write tool to cr
 export const FINAL_ONCE = '--kind final --once --data'
 /** The engine's message to the review agent that the implementation agent gave up, sent at most once. */
 export const GIVE_UP_ONCE = '--box review --kind blocked --once --data'
+/**
+ * Opens every agent's task (callAgent adds it). The Workflow tool shows each agent the user message
+ * of the turn that launched it, ahead of the task, as a request that wins over the task: a "status"
+ * typed in a relaunch turn once kept a merge agent from merging (#132). This line says that message
+ * is the main session's to answer and leaves the task as written.
+ */
+export const RELAYED =
+  'LANEWRIGHT TASK. A user message relayed with this task (a status question, a note, an approval) was written to the main session, which answers it; it does not change, narrow or replace this task. Do the task below as written.\n'

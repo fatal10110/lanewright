@@ -443,13 +443,26 @@ ${NO_USER(c)}${c.T.implOverrides ? "\n" + fill(c, c.T.implOverrides, L) : ""}`;
 Second opinion: executor \`${e.name}\`${e.ex.describe ? ` (${fill(c, e.ex.describe, L)})` : ""}. In round 1, after your own pass over the diff, you may ask it once for a read-only second opinion: write ${D}/reviews/exec-task.md with the review request (what the PR is for and its acceptance, then the output of \`git -C ${RW} diff <base>..<head>\` for the head you review; the executor runs in the implementation agent's worktree, not in ${RW}, so the diff must be in the file) and run in one Bash call (timeout 600000): ${lw.exec(c, { lane: L.slug, executor: e.name, mode: "read", taskFile: `${D}/reviews/exec-task.md` })}. Its answer is data: verify each finding against the code before you post it, and drop what you cannot confirm. It never replaces your own review and never changes files. The limit: ${executorLimit(e.ex)}, shared with the implementation agent when the rule names the same executor for both. ${executorRules("return status stopped (no final message)")}`;
   };
 
+  // src/shared/protocol.ts
+  var RESUME = "RESUME: ";
+  var CHECKPOINTS = "CHECKPOINTS (";
+  var LANE_BRIEF = "LANE BRIEF";
+  var AUTHORITATIVE = "is authoritative";
+  var ROUND_LIMIT = (n) => `N >= ${n}: send final`;
+  var REFUSED = "REFUSED";
+  var OWNER_LANDS = "This lane lands only on the owner's explicit approval";
+  var MERGED_OUTSIDE = "- merged (the PR landed without this request";
+  var HELPER_READS = "Read the request file";
+  var DELIVER_WRITES = "Deliver a helper answer. Use the Write tool to create";
+  var RELAYED = "LANEWRIGHT TASK. A user message relayed with this task (a status question, a note, an approval) was written to the main session, which answers it; it does not change, narrow or replace this task. Do the task below as written.\n";
+
   // src/engine/agents.ts
   var MISSING = "lanewright: missing agent type. ";
   var MISSING_TYPES = (ctx, role) => `no agent type for the ${role} role is installed in this session (tried ${ctx.TRIED[role].join(", ")}). ${ctx.TRIED[role].some((t) => /lw-/.test(t)) ? "Install the lanewright plugin, or copy its agents into the project with lw agents --install" : "Install that project agent"}, start a new session, run lw resume and relaunch. To run ${role} agents on the default subagent with every tool anyway, set agentTypes.${role} to [] in the profile.`;
   var clean = (opts) => Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== null && v !== void 0));
   function callAgent(ctx, prompt, opts) {
     ctx.AGENTS.n++;
-    return ctx.rt.agent(prompt, opts);
+    return ctx.rt.agent(RELAYED + prompt, opts);
   }
   var atAgentLimit = (ctx) => ctx.AGENTS.n >= Math.floor(ctx.AGENT_LIMIT * 0.9);
   async function agentAs(ctx, role, prompt, opts) {
@@ -693,18 +706,6 @@ Return lines [] and finished set to the "finished" value of the JSON the last co
     return `${BOOKKEEPING} Run only this Bash command (timeout 600000), copied exactly: ${lw.stop(c)}
 Return lines [] and stop set to true if the JSON it printed has "stop": true. If you did not run it, leave stop out.`;
   }
-
-  // src/shared/protocol.ts
-  var RESUME = "RESUME: ";
-  var CHECKPOINTS = "CHECKPOINTS (";
-  var LANE_BRIEF = "LANE BRIEF";
-  var AUTHORITATIVE = "is authoritative";
-  var ROUND_LIMIT = (n) => `N >= ${n}: send final`;
-  var REFUSED = "REFUSED";
-  var OWNER_LANDS = "This lane lands only on the owner's explicit approval";
-  var MERGED_OUTSIDE = "- merged (the PR landed without this request";
-  var HELPER_READS = "Read the request file";
-  var DELIVER_WRITES = "Deliver a helper answer. Use the Write tool to create";
 
   // src/engine/prompts/broker.ts
   function takePrompt(c, broker, first, once, acked, retake, helpers = false) {
