@@ -111,28 +111,41 @@ function promptText(rec: Obj): string {
   return c.map((b) => (isObj(b) && b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('\n')
 }
 
-/** The run id a prompt names (`--run <id>`), or null. */
-// Helper and deliver prompts name no --run, only files under the run's directory: <state>/<run>/requests|answers/.
-const runOf = (text: string): string | null =>
-  /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? /\/([A-Za-z0-9][A-Za-z0-9_-]*)\/(?:requests\/(?:new|taken)|answers)\//.exec(text)?.[1] ?? null
-
 /**
- * Labels of the form `<prefix>:<name>` whose name is not a lane and that never get one: a probe's
- * role, `take:confirm-stop`, a helper answer's request id (`deliver:<id>`; the requester is not in it).
+ * The run id a prompt names: `--run <id>` in an lw command, or a file under `<state>/<id>/requests|answers/`
+ * (helper and deliver prompts name no --run). The earliest match wins: the engine's own text comes
+ * first, and quoted text after it (a helper's answer, a profile's task) may name another run.
  */
-const NOT_LANE_LABELS = new Set(['probe', 'take', 'deliver'])
+function runOf(text: string): string | null {
+  const flag = /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)
+  const dir = /\/([A-Za-z0-9][A-Za-z0-9_-]*)\/(?:requests\/(?:new|taken)|answers)\//.exec(text)
+  const first = flag && dir ? (flag.index <= dir.index ? flag : dir) : flag ?? dir
+  return first ? first[1]! : null
+}
 
 /**
- * The lane of an agent: its label (`impl:<lane>#2`; a helper's `<type>:<lane>/<box>`), else
- * `--lane <slug>` or `lanes/<slug>` in its prompt.
+ * The engine's labels that name a lane: `<prefix>:<lane>`, with `#<n>` for a later agent of the lane
+ * and `:retry` for a confirmed step's second try. tests/cli/transcripts-metrics.test.ts checks this
+ * list against the labels in src/engine.
+ */
+export const LANE_LABEL_PREFIXES = ['brief', 'drain', 'final', 'giveup', 'impl', 'implwatch', 'laneend', 'merge', 'review', 'watch']
+const LANE_LABEL_RE = new RegExp(`^(?:${LANE_LABEL_PREFIXES.join('|')}):([a-z0-9][a-z0-9-]*)(?:#\\d+)?(?::retry)?$`)
+/** A helper's label: `<helper name>:<lane>/<box>` (both names NAME_RE). */
+const HELPER_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*:([a-z0-9][a-z0-9-]*)\/[A-Za-z0-9][A-Za-z0-9_-]*$/
+/** A helper answer's delivery: `deliver:<request id>`, the id `<lane>-<box>-<8 hex>` for a lane's request. */
+const DELIVER_LABEL_RE = /^deliver:([a-z0-9][a-z0-9-]*)-(?:impl|review|owner)-[0-9a-f]{8}$/
+
+/**
+ * The lane of an agent. A labeled agent gets one only from a lane label, a helper label or a lane's
+ * delivery: every other label (claim, status, take, stop, a barrier, a probe, ...) is the run's own
+ * work, never a lane's, even when its prompt names one. An agent with no label (no meta file) falls
+ * back to `--lane <slug>` or `lanes/<slug>` in its prompt.
  */
 function laneOf(label: string, prompt: string): string | null {
-  // the helper type is a profile helper name (NAME_RE), the box impl or review
-  const h = /^[A-Za-z0-9][A-Za-z0-9_-]*:([a-z0-9][a-z0-9-]*)\/[a-z]+$/.exec(label)
-  if (h && fullmatch(SLUG_RE, h[1]!)) return h[1]!
-  const l = /^([a-z][a-z-]*):([a-z0-9][a-z0-9-]*)(#\d+)?$/.exec(label)
-  if (l && !NOT_LANE_LABELS.has(l[1]!) && fullmatch(SLUG_RE, l[2]!)) return l[2]!
-  if (l && NOT_LANE_LABELS.has(l[1]!)) return null
+  if (label) {
+    const m = LANE_LABEL_RE.exec(label) ?? HELPER_LABEL_RE.exec(label) ?? DELIVER_LABEL_RE.exec(label)
+    return m && fullmatch(SLUG_RE, m[1]!) ? m[1]! : null
+  }
   const p = /--lane[ =]["']?([a-z0-9][a-z0-9-]*)/.exec(prompt) ?? /lanes\/([a-z0-9][a-z0-9-]*)/.exec(prompt)
   return p ? p[1]! : null
 }

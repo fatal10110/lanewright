@@ -3544,14 +3544,21 @@ function promptText(rec) {
   if (!Array.isArray(c)) return "";
   return c.map((b) => isObj3(b) && b.type === "text" && typeof b.text === "string" ? b.text : "").join("\n");
 }
-var runOf = (text) => /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? /\/([A-Za-z0-9][A-Za-z0-9_-]*)\/(?:requests\/(?:new|taken)|answers)\//.exec(text)?.[1] ?? null;
-var NOT_LANE_LABELS = /* @__PURE__ */ new Set(["probe", "take", "deliver"]);
+function runOf(text) {
+  const flag = /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text);
+  const dir = /\/([A-Za-z0-9][A-Za-z0-9_-]*)\/(?:requests\/(?:new|taken)|answers)\//.exec(text);
+  const first = flag && dir ? flag.index <= dir.index ? flag : dir : flag ?? dir;
+  return first ? first[1] : null;
+}
+var LANE_LABEL_PREFIXES = ["brief", "drain", "final", "giveup", "impl", "implwatch", "laneend", "merge", "review", "watch"];
+var LANE_LABEL_RE = new RegExp(`^(?:${LANE_LABEL_PREFIXES.join("|")}):([a-z0-9][a-z0-9-]*)(?:#\\d+)?(?::retry)?$`);
+var HELPER_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*:([a-z0-9][a-z0-9-]*)\/[A-Za-z0-9][A-Za-z0-9_-]*$/;
+var DELIVER_LABEL_RE = /^deliver:([a-z0-9][a-z0-9-]*)-(?:impl|review|owner)-[0-9a-f]{8}$/;
 function laneOf(label, prompt) {
-  const h = /^[A-Za-z0-9][A-Za-z0-9_-]*:([a-z0-9][a-z0-9-]*)\/[a-z]+$/.exec(label);
-  if (h && fullmatch(SLUG_RE, h[1])) return h[1];
-  const l = /^([a-z][a-z-]*):([a-z0-9][a-z0-9-]*)(#\d+)?$/.exec(label);
-  if (l && !NOT_LANE_LABELS.has(l[1]) && fullmatch(SLUG_RE, l[2])) return l[2];
-  if (l && NOT_LANE_LABELS.has(l[1])) return null;
+  if (label) {
+    const m = LANE_LABEL_RE.exec(label) ?? HELPER_LABEL_RE.exec(label) ?? DELIVER_LABEL_RE.exec(label);
+    return m && fullmatch(SLUG_RE, m[1]) ? m[1] : null;
+  }
   const p = /--lane[ =]["']?([a-z0-9][a-z0-9-]*)/.exec(prompt) ?? /lanes\/([a-z0-9][a-z0-9-]*)/.exec(prompt);
   return p ? p[1] : null;
 }
