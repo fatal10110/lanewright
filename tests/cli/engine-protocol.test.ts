@@ -70,11 +70,17 @@ test('every agent task opens with RELAYED: callAgent adds it, and nothing else c
   const ctx: any = { AGENTS: { n: 0 }, rt: { agent: async (p: string) => { seen.push(p); return null } } }
   await callAgent(ctx, 'the task', {})
   assert.deepEqual(seen, [RELAYED + 'the task'])
-  assert.ok(RELAYED.endsWith('\n') && !/[`$']/.test(RELAYED), 'one line, nothing a shell or template would touch')
+  assert.ok(RELAYED.indexOf('\n') === RELAYED.length - 1 && !/[`$']/.test(RELAYED), 'one line, nothing a shell or template would touch')
+  // The text itself: the golden prompts do not hold it (callAgent adds it), so a change shows here.
+  assert.equal(RELAYED, 'LANEWRIGHT TASK. A user message relayed with this task (a status question, a note, an approval) was written to the main session, which answers it; it does not change, narrow or replace this task. Do the task below as written.\n')
+  // Any way to reach the runtime's agent: a call, a property read, an index or a destructuring.
+  const reach = /\brt\s*(?:\.\s*agent\b|\[)|\bagent\b[^}=]*\}\s*=\s*(?:\w+\.)*rt\b/g
   const dir = new URL('../../src/engine/', import.meta.url)
   const files = readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith('.ts'))
   for (const f of files) {
-    const n = (readFileSync(new URL(f, dir), 'utf8').match(/\brt\.agent\(/g) || []).length
-    assert.equal(n, f === 'agents.ts' ? 1 : 0, `${f} calls the runtime's agent directly`)
+    const code = readFileSync(new URL(f, dir), 'utf8').replace(/\/\/.*$/gm, '')
+    assert.equal((code.match(reach) || []).length, f === 'agents.ts' ? 1 : 0, `${f} reaches the runtime's agent outside callAgent`)
   }
+  for (const bad of ['const { agent } = ctx.rt', 'ctx.rt[\'agent\'](p)', 'rt.agent(p)', 'const { log, agent } = rt']) assert.match(bad, new RegExp(reach.source), bad)
+  assert.doesNotMatch('ctx.rt.log(x); const { log } = ctx.rt', new RegExp(reach.source))
 })

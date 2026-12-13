@@ -167,8 +167,11 @@ user's request, ahead of its task, and lets it win where the two conflict, so a 
 anything else becomes every agent's request: a merge agent once read a relaunch turn's "status" as
 an order to only report status, and did not merge. Every agent's task now opens with a line saying
 that such a message is the main session's to answer and does not change the task, but that line is
-a second voice, not a guarantee. In any other turn, a status question included, answer the message
-and launch in the next turn of the kinds above, or ask the user to say when.
+a second voice, not a guarantee. The same line tells agents to set aside instructions typed in the
+launch message ("run the lanes, and skip the e2e suite"): guidance for the agents goes in the plan
+(a lane's tasks) or the profile, so put it there before launching, and tell the user so. In any
+other turn, a status question included, answer the message and launch in the next turn of the
+kinds above, or ask the user to say when.
 
 A dependency graph: pick the number of workers from the widest level of `lw graph` and the
 machine, name them, and pass the same `workers` list to every Workflow:
