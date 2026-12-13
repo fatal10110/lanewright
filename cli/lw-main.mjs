@@ -3544,9 +3544,11 @@ function promptText(rec) {
   if (!Array.isArray(c)) return "";
   return c.map((b) => isObj3(b) && b.type === "text" && typeof b.text === "string" ? b.text : "").join("\n");
 }
-var runOf = (text) => /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null;
+var runOf = (text) => /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? /\/([A-Za-z0-9][A-Za-z0-9_-]*)\/(?:requests\/(?:new|taken)|answers)\//.exec(text)?.[1] ?? null;
 var NOT_LANE_LABELS = /* @__PURE__ */ new Set(["probe", "take", "deliver"]);
 function laneOf(label, prompt) {
+  const h = /^[A-Za-z0-9][A-Za-z0-9_-]*:([a-z0-9][a-z0-9-]*)\/[a-z]+$/.exec(label);
+  if (h && fullmatch(SLUG_RE, h[1])) return h[1];
   const l = /^([a-z][a-z-]*):([a-z0-9][a-z0-9-]*)(#\d+)?$/.exec(label);
   if (l && !NOT_LANE_LABELS.has(l[1]) && fullmatch(SLUG_RE, l[2])) return l[2];
   if (l && NOT_LANE_LABELS.has(l[1])) return null;

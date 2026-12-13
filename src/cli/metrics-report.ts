@@ -112,13 +112,24 @@ function promptText(rec: Obj): string {
 }
 
 /** The run id a prompt names (`--run <id>`), or null. */
-const runOf = (text: string): string | null => /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null
+// Helper and deliver prompts name no --run, only files under the run's directory: <state>/<run>/requests|answers/.
+const runOf = (text: string): string | null =>
+  /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? /\/([A-Za-z0-9][A-Za-z0-9_-]*)\/(?:requests\/(?:new|taken)|answers)\//.exec(text)?.[1] ?? null
 
-/** Labels of the form `<prefix>:<name>` whose name is not a lane: a probe's role, `take:confirm-stop`, a request id. */
+/**
+ * Labels of the form `<prefix>:<name>` whose name is not a lane and that never get one: a probe's
+ * role, `take:confirm-stop`, a helper answer's request id (`deliver:<id>`; the requester is not in it).
+ */
 const NOT_LANE_LABELS = new Set(['probe', 'take', 'deliver'])
 
-/** The lane of an agent: its label (`impl:<lane>#2`), else `--lane <slug>` or `lanes/<slug>` in its prompt. */
+/**
+ * The lane of an agent: its label (`impl:<lane>#2`; a helper's `<type>:<lane>/<box>`), else
+ * `--lane <slug>` or `lanes/<slug>` in its prompt.
+ */
 function laneOf(label: string, prompt: string): string | null {
+  // the helper type is a profile helper name (NAME_RE), the box impl or review
+  const h = /^[A-Za-z0-9][A-Za-z0-9_-]*:([a-z0-9][a-z0-9-]*)\/[a-z]+$/.exec(label)
+  if (h && fullmatch(SLUG_RE, h[1]!)) return h[1]!
   const l = /^([a-z][a-z-]*):([a-z0-9][a-z0-9-]*)(#\d+)?$/.exec(label)
   if (l && !NOT_LANE_LABELS.has(l[1]!) && fullmatch(SLUG_RE, l[2]!)) return l[2]!
   if (l && NOT_LANE_LABELS.has(l[1]!)) return null

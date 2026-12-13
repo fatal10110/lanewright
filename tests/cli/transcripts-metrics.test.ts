@@ -218,11 +218,13 @@ test('lw profile checks the pricing field and keeps it in the resolved profile',
   }
 })
 
-test('take:confirm-stop and deliver:<id> agents are no lanes; with an event log every lane has by_stage and by_round', (t) => {
+test('take:confirm-stop and deliver:<id> agents are no lanes, a helper counts for its requester, helper and deliver agents for their run; with an event log every lane has by_stage and by_round', (t) => {
   const { c, session } = setup(t)
   const wf = join(session, 'subagents', 'workflows', 'wf_1')
   agent(wf, 'k1', meta('lanewright:lw-coord', 'take:confirm-stop'), 'lw --run r1 take --broker merge', [{ id: 'k1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
-  agent(wf, 'd1', meta('lanewright:lw-deliver', 'deliver:alpha-review-1'), 'lw --run r1 answers/alpha-review-1.md', [{ id: 'd1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  // The engine's own prompt shapes: neither names --run; both name files under <state>/<run>/.
+  agent(wf, 'd1', meta('lanewright:lw-deliver', 'deliver:h1'), 'Deliver a helper answer. Use the Write tool to create /st/.lanewright/r1/answers/h1.md.tmp with exactly the text', [{ id: 'd1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'h1', meta('lanewright:lw-scout', 'Code_Scout:gamma/impl'), 'Helper request h1 from gamma/impl. Read the request file /st/.lanewright/r1/requests/taken/h1.json with the Read tool', [{ id: 'h1', at: 0, model: 'model-a', usage: [4, 0, 0, 4] }])
   agent(wf, 'g1', meta('lanewright:lw-impl', 'impl:gamma'), 'lw --run r1 --lane gamma', [{ id: 'g1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
   const state = join(c.tmp, 'state')
   writeJson(join(state, 'profile.json'), { root: '/nonexistent', repo: 'acme/widgets' })
@@ -230,8 +232,12 @@ test('take:confirm-stop and deliver:<id> agents are no lanes; with an event log 
   writeFileSync(join(state, 'r1', 'metrics.jsonl'), `${JSON.stringify({ ts: BASE / 1000 - 5, ev: 'state', lane: 'alpha', status: 'active', stage: 'impl' })}\n`)
   const r = c.cli(['--state', state, 'metrics', '--run', 'r1', '--transcripts', session])
   const names = r.lanes.map((l: Json) => l.lane)
-  assert.ok(!names.includes('confirm-stop') && !names.includes('alpha-review-1'), JSON.stringify(names))
+  assert.ok(!names.includes('confirm-stop') && !names.includes('h1'), JSON.stringify(names))
+  // The helper and deliver agents count for run r1; the helper's tokens go to the lane that asked.
+  assert.equal(role(r, 'deliver').agents, 1)
+  assert.equal(role(r, 'scout').agents, 1)
   const gamma = r.lanes.find((l: Json) => l.lane === 'gamma')
   assert.deepEqual([gamma.by_stage, gamma.by_round], [{}, {}], 'a lane with no event data still has both keys')
+  assert.equal(gamma.agents, 2, "the scout's answer to gamma/impl counts for lane gamma")
   assert.ok(r.lanes.every((l: Json) => 'by_stage' in l && 'by_round' in l))
 })
