@@ -157,7 +157,8 @@ Launch (and relaunch) only in one of these turns:
 - the user's message is an owner approval ("approve <lane> <sha>", see Owner approval), for the
   merger only, when `lw owner-approve` prints `"merger_alive": false`;
 - the user's message asks to record a hand merge (`lw landed`), for the relaunch with a new epoch
-  that lets the lane's dependents run (Step 4);
+  that lets the lane's dependents run, if the run has ended (Step 4; while it runs, the next claim
+  starts them);
 - the turn has no user message (a watcher's or another background notification), for the
   relaunches Step 4 asks for: a retired broker, a dead merger, a crashed worker, and the relaunch
   with a new epoch once an owner-approved lane has merged after the run ended, for its dependents.
