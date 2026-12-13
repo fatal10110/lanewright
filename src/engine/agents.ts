@@ -2,16 +2,19 @@
 // the result schemas of the agents.
 import type { RunContext } from './context.ts'
 import { NO_ADVISOR } from './prompts/common.ts'
+import { RELAYED } from '../shared/protocol.ts'
 
 export const MISSING = 'lanewright: missing agent type. '
 export const MISSING_TYPES = (ctx: Pick<RunContext, 'TRIED'>, role: any) => `no agent type for the ${role} role is installed in this session (tried ${ctx.TRIED[role]!.join(', ')}). ${ctx.TRIED[role]!.some((t: any) => /lw-/.test(t)) ? 'Install the lanewright plugin, or copy its agents into the project with lw agents --install' : 'Install that project agent'}, start a new session, run lw resume and relaunch. To run ${role} agents on the default subagent with every tool anyway, set agentTypes.${role} to [] in the profile.`
 // A null model or effort means "not set": the agent type's own default applies.
 export const clean = (opts: any) => Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== null && v !== undefined))
 // Every agent call of the run goes through here: the Workflow tool allows 1000 agents per run, and
-// the merge loop and the helper broker (one Workflow) share one count (ctx.AGENTS).
+// the merge loop and the helper broker (one Workflow) share one count (ctx.AGENTS). Every task
+// opens with RELAYED: the launch turn's user message, which the Workflow tool shows every agent as
+// the request that wins, is the main session's to answer (#132).
 export function callAgent(ctx: RunContext, prompt: any, opts: any) {
   ctx.AGENTS.n++
-  return ctx.rt.agent(prompt, opts)
+  return ctx.rt.agent(RELAYED + prompt, opts)
 }
 // Past 90% of the limit a broker takes no new request: the merge, deliver, stop and marker agents
 // of what it already holds need the rest.

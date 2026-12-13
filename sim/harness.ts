@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { main } from '../src/engine/main.ts'
 import type { Agent, Runtime } from '../src/engine/runtime.ts'
-import { CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, OWNER_LANDS, REFUSED, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
+import { CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, OWNER_LANDS, REFUSED, RELAYED, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
 import { claimGrant } from '../src/shared/names.ts'
 
 export const tick = (ms = 2) => new Promise<void>(r => setTimeout(r, ms))
@@ -28,6 +28,7 @@ export function world(cap: number, scen: any) {
   const state: Record<string, any> = {}
   const labels: string[] = []
   const types: Array<[string, string | null]> = [] // [label, agentType] per call
+  const unframed: string[] = [] // labels of agents whose task does not open with RELAYED
   const refused: string[] = [] // the calls refused for a missing type
   const rev: Record<string, any> = {} // per-lane review memory that survives a reviewer restart (the review files)
   let active = 0
@@ -377,6 +378,7 @@ export function world(cap: number, scen: any) {
     return { wait: true, skipped }
   }
   const agent: Agent = async (prompt, opts: any = {}) => {
+    if (!prompt.startsWith(RELAYED)) unframed.push(opts.label || '')
     models.push([opts.label || '', opts.model || null, opts.effort || null])
     if (Object.entries(opts).some(([, v]) => v === null || v === undefined)) nullOpts.push(opts.label || '')
     if ((scen.$throwOnce || []).includes(opts.label)) {
@@ -397,7 +399,7 @@ export function world(cap: number, scen: any) {
     }
   }
   const parallel: Runtime['parallel'] = thunks => Promise.all(thunks.map(t => t().catch(() => null)))
-  return { agent, parallel, labels, types, refused, state, rev, models, nullOpts, takes, peak: () => peak, preload: (slug: string, b: Box, kind: string) => post(slug, b, kind, {}) }
+  return { agent, parallel, labels, types, unframed, refused, state, rev, models, nullOpts, takes, peak: () => peak, preload: (slug: string, b: Box, kind: string) => post(slug, b, kind, {}) }
 }
 
 // The engine as the Workflow tool calls it: (args, agent, parallel, log, phase). By default the
@@ -440,6 +442,8 @@ export async function run(args: any, scen: any, cap = 2, opts: { built?: boolean
     fn(Object.assign({}, args, { profile: Object.assign({}, PROFILE, args.profile || {}) }), w.agent, w.parallel, () => {}, () => {}),
     () => 'deadlock or hang: ' + w.labels.slice(-6).join(' > '),
   )
+  // Every agent's task opens with RELAYED, whatever the scenario (#132).
+  assert.deepEqual(w.unframed, [], 'agents whose task does not open with RELAYED')
   return { res, w }
 }
 

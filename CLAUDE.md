@@ -19,7 +19,7 @@ lanewright is a Claude Code plugin: a Workflow script (`engine/lanes.js`), its f
   goes through `cli/lw.mjs` (`node <cli> --state <state> ...`), whose every output is one JSON object.
 - The simulation (`sim/harness.ts`, scenarios in `sim/scenarios/*.test.ts`) matches some prompt
   phrases (`RESUME:`, `CHECKPOINTS (`, `LANE BRIEF`, `N >= <n>: send final`, `is authoritative`, `- merged (the PR landed without this request`, `This lane lands only on the owner's explicit approval`,
-  `--kind final --once --data '...'`). They live in `src/shared/protocol.ts`: the prompts and the
+  `--kind final --once --data '...'`, and `LANEWRIGHT TASK.`, which every agent's task opens with). They live in `src/shared/protocol.ts`: the prompts and the
   simulation both import them, and `tests/cli/engine-protocol.test.ts` checks that the prompts carry
   them and that the simulation uses each one. The golden prompts (`tests/golden/`) guard the text
   around them, so the shared constants do not make the simulation's check circular; a marker change
