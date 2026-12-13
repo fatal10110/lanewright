@@ -154,11 +154,13 @@ in the same turn, with the same `run`, `epoch`, `plan` and `profile`.
 Launch (and relaunch) only in one of these turns:
 - the user's message asks to start, resume or relaunch the run (the run request itself, "resume
   the run", "relaunch the merger");
-- the user's message is an owner approval ("approve <lane> <sha>", see Owner approval) or asks to
-  record a hand merge (`lw landed`), for the merger it may need and for the relaunch with a new
-  epoch that lets the lane's dependents run (Step 4);
+- the user's message is an owner approval ("approve <lane> <sha>", see Owner approval), for the
+  merger only, when `lw owner-approve` prints `"merger_alive": false`;
+- the user's message asks to record a hand merge (`lw landed`), for the relaunch with a new epoch
+  that lets the lane's dependents run (Step 4);
 - the turn has no user message (a watcher's or another background notification), for the
-  relaunches Step 4 asks for (a retired broker, a dead merger, a crashed worker).
+  relaunches Step 4 asks for: a retired broker, a dead merger, a crashed worker, and the relaunch
+  with a new epoch once an owner-approved lane has merged after the run ended, for its dependents.
 The Workflow tool relays the user message of the launching turn to every agent of the run as the
 user's request, ahead of its task, and lets it win where the two conflict, so a message about
 anything else becomes every agent's request: a merge agent once read a relaunch turn's "status" as
