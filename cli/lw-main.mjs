@@ -3497,6 +3497,12 @@ async function cmdLanded(a, ctx) {
 // src/cli/metrics-report.ts
 import { readdirSync as readdirSync4, readFileSync as readFileSync9 } from "node:fs";
 import { join as join17 } from "node:path";
+
+// src/shared/protocol.ts
+var HELPER_READS = "Read the request file";
+var DELIVER_WRITES = "Deliver a helper answer. Use the Write tool to create";
+
+// src/cli/metrics-report.ts
 var isObj3 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 var num = (v) => typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
 function ratesOf(pricing) {
@@ -3544,10 +3550,25 @@ function promptText(rec) {
   if (!Array.isArray(c)) return "";
   return c.map((b) => isObj3(b) && b.type === "text" && typeof b.text === "string" ? b.text : "").join("\n");
 }
-var runOf = (text) => /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null;
+var reEscape = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var OWN_HELPER_RE = new RegExp(`Helper request \\S+ from \\S+\\. ${reEscape(HELPER_READS)} \\S*?/([A-Za-z0-9][A-Za-z0-9_-]*)/requests/taken/`);
+var OWN_DELIVER_RE = new RegExp(`${reEscape(DELIVER_WRITES)} \\S*?/([A-Za-z0-9][A-Za-z0-9_-]*)/answers/`);
+function runOf(text) {
+  const h = OWN_HELPER_RE.exec(text);
+  const d = OWN_DELIVER_RE.exec(text);
+  const own = h && d ? h.index < d.index ? h : d : h ?? d;
+  if (own) return own[1];
+  return /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null;
+}
+var LANE_LABEL_PREFIXES = ["brief", "drain", "final", "giveup", "impl", "implwatch", "laneend", "merge", "review", "watch"];
+var LANE_LABEL_RE = new RegExp(`^(?:${LANE_LABEL_PREFIXES.join("|")}):([a-z0-9][a-z0-9-]*)(?:#\\d+)?(?::retry)?$`);
+var HELPER_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*:([a-z0-9][a-z0-9-]*)\/[A-Za-z0-9][A-Za-z0-9_-]*$/;
+var DELIVER_LABEL_RE = /^deliver:([a-z0-9][a-z0-9-]*)-(?:impl|review|owner)-[0-9a-f]{8}$/;
 function laneOf(label, prompt) {
-  const l = /^([a-z][a-z-]*):([a-z0-9][a-z0-9-]*)(#\d+)?$/.exec(label);
-  if (l && l[1] !== "probe" && fullmatch(SLUG_RE, l[2])) return l[2];
+  if (label) {
+    const m = LANE_LABEL_RE.exec(label) ?? HELPER_LABEL_RE.exec(label) ?? DELIVER_LABEL_RE.exec(label);
+    return m && fullmatch(SLUG_RE, m[1]) ? m[1] : null;
+  }
   const p = /--lane[ =]["']?([a-z0-9][a-z0-9-]*)/.exec(prompt) ?? /lanes\/([a-z0-9][a-z0-9-]*)/.exec(prompt);
   return p ? p[1] : null;
 }
@@ -3951,7 +3972,7 @@ function report(run, agents, o) {
   const sorted = (m, key) => [...m.entries()].sort((x, y) => y[1].weighted - x[1].weighted || (x[0] < y[0] ? -1 : 1)).map(([k, t]) => ({ [key]: k, ...row(t) }));
   const laneRows = [...lanes.entries()].sort((x, y) => y[1].weighted - x[1].weighted || (x[0] < y[0] ? -1 : 1)).map(([lane2, t]) => {
     const r = { lane: lane2, ...row(t) };
-    if (o.events?.lanes.has(lane2)) {
+    if (o.events) {
       r.by_stage = Object.fromEntries([...t.stage.entries()].map(([k, v]) => [k, round(v, 2)]));
       r.by_round = Object.fromEntries([...t.round.entries()].map(([k, v]) => [k, round(v, 2)]));
     }

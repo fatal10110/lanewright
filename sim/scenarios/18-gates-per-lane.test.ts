@@ -22,7 +22,7 @@ test("18. Gates per lane: a gate applies when it has no `when`, its `when` match
   const rp = w.rev.dose.prompts[0]
   assert.ok(rp.includes('your request never merges') && rp.includes('--type merge'), 'the owner lane asks for a gate check, not a merge')
   assert.ok(rp.includes('ready (every gate but the owner') && rp.includes('send final {"reason":"awaiting_owner"}'))
-  assert.ok(rp.includes('"status":"ready|conflict|ci_failed|threads_open|awaiting_owner|head_moved|merge_blocked|retry"'), 'answers listed for the lane')
+  assert.ok(rp.includes('"status":"ready|merged|conflict|ci_failed|threads_open|awaiting_owner|head_moved|merge_blocked|retry"'), 'answers listed for the lane')
   assert.ok(w.rev.plain.prompts[0].includes('--type merge'))
   assert.ok(sc.dose.prompts[0].includes('"Needs owner approval"'))
 

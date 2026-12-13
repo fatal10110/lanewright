@@ -18,6 +18,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NAME_RE, SLUG_RE, fullmatch } from '../shared/names.ts'
+import { DELIVER_WRITES, HELPER_READS } from '../shared/protocol.ts'
 import type { Args } from './args.ts'
 import { CliError } from './errors.ts'
 import { exists, readJson, resolvePath } from './fsx.ts'
@@ -111,13 +112,51 @@ function promptText(rec: Obj): string {
   return c.map((b) => (isObj(b) && b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('\n')
 }
 
-/** The run id a prompt names (`--run <id>`), or null. */
-const runOf = (text: string): string | null => /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null
+const reEscape = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const OWN_HELPER_RE = new RegExp(`Helper request \\S+ from \\S+\\. ${reEscape(HELPER_READS)} \\S*?/([A-Za-z0-9][A-Za-z0-9_-]*)/requests/taken/`)
+const OWN_DELIVER_RE = new RegExp(`${reEscape(DELIVER_WRITES)} \\S*?/([A-Za-z0-9][A-Za-z0-9_-]*)/answers/`)
 
-/** The lane of an agent: its label (`impl:<lane>#2`), else `--lane <slug>` or `lanes/<slug>` in its prompt. */
+/**
+ * The run id a prompt names: the first `--run <id>`, except in the engine's helper and deliver prompts,
+ * which name no --run of their own but a file under `<state>/<id>/` in a fixed sentence (text they
+ * quote, a helper's answer or a profile's task, may carry another --run).
+ */
+function runOf(text: string): string | null {
+  // the earlier sentence is the prompt's own: a delivered answer may quote a helper prompt
+  const h = OWN_HELPER_RE.exec(text)
+  const d = OWN_DELIVER_RE.exec(text)
+  const own = h && d ? (h.index < d.index ? h : d) : h ?? d
+  if (own) return own[1]!
+  return /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null
+}
+
+/**
+ * The engine's labels that name a lane: `<prefix>:<lane>`, with `#<n>` for a later agent of the lane
+ * and `:retry` for a confirmed step's second try. tests/cli/transcripts-metrics.test.ts checks this
+ * list against the labels in src/engine.
+ */
+export const LANE_LABEL_PREFIXES = ['brief', 'drain', 'final', 'giveup', 'impl', 'implwatch', 'laneend', 'merge', 'review', 'watch']
+const LANE_LABEL_RE = new RegExp(`^(?:${LANE_LABEL_PREFIXES.join('|')}):([a-z0-9][a-z0-9-]*)(?:#\\d+)?(?::retry)?$`)
+/** A helper's label: `<helper name>:<lane>/<box>` (both names NAME_RE). */
+const HELPER_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*:([a-z0-9][a-z0-9-]*)\/[A-Za-z0-9][A-Za-z0-9_-]*$/
+/**
+ * A helper answer's delivery: `deliver:<request id>`, the id `<lane>-<box>-<8 hex>`. The engine's boxes
+ * are impl, review and owner; a hand-made box (lw ask takes any NAME_RE) could hold a hyphen that
+ * makes the lane ambiguous, so such a delivery gets no lane.
+ */
+const DELIVER_LABEL_RE = /^deliver:([a-z0-9][a-z0-9-]*)-(?:impl|review|owner)-[0-9a-f]{8}$/
+
+/**
+ * The lane of an agent. A labeled agent gets one only from a lane label, a helper label or a lane's
+ * delivery: every other label (claim, status, take, stop, a barrier, a probe, ...) is the run's own
+ * work, never a lane's, even when its prompt names one. An agent with no label (no meta file) falls
+ * back to `--lane <slug>` or `lanes/<slug>` in its prompt.
+ */
 function laneOf(label: string, prompt: string): string | null {
-  const l = /^([a-z][a-z-]*):([a-z0-9][a-z0-9-]*)(#\d+)?$/.exec(label)
-  if (l && l[1] !== 'probe' && fullmatch(SLUG_RE, l[2]!)) return l[2]!
+  if (label) {
+    const m = LANE_LABEL_RE.exec(label) ?? HELPER_LABEL_RE.exec(label) ?? DELIVER_LABEL_RE.exec(label)
+    return m && fullmatch(SLUG_RE, m[1]!) ? m[1]! : null
+  }
   const p = /--lane[ =]["']?([a-z0-9][a-z0-9-]*)/.exec(prompt) ?? /lanes\/([a-z0-9][a-z0-9-]*)/.exec(prompt)
   return p ? p[1]! : null
 }
@@ -587,7 +626,8 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     [...m.entries()].sort((x, y) => y[1].weighted - x[1].weighted || (x[0] < y[0] ? -1 : 1)).map(([k, t]) => ({ [key]: k, ...row(t) }))
   const laneRows = [...lanes.entries()].sort((x, y) => y[1].weighted - x[1].weighted || (x[0] < y[0] ? -1 : 1)).map(([lane, t]) => {
     const r: Obj = { lane, ...row(t) }
-    if (o.events?.lanes.has(lane)) {
+    // With an event log every lane carries both keys, empty when no agent of it ran under a recorded stage.
+    if (o.events) {
       r.by_stage = Object.fromEntries([...t.stage.entries()].map(([k, v]) => [k, round(v, 2)]))
       r.by_round = Object.fromEntries([...t.round.entries()].map(([k, v]) => [k, round(v, 2)]))
     }

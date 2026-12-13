@@ -269,8 +269,18 @@ export const skillRef = (c: RunConfig, name: any, overrides: any) => `the projec
 // MCP tools no lane agent has (agents/ lists only the tools each step uses).
 export const SKILL_MCP = `Project skills may name MCP tools, and you have none: do a step that names one (\`mcp__<server>__<tool>\`) with the matching CLI instead, \`gh api\` (REST) for GitHub.`
 export const commitTrailer = (c: RunConfig, model: any, L: any) => fill(c, ((c.P.commitTrailers || {})[model || ''] || c.P.commitTrailer || ''), L)
-export const issuesText = (L: any) => ([] as any[]).concat((L.issues || []).map((i: any) => '#' + i), (L.tasks || []).length ? [`${L.tasks.length} task(s)`] : []).join(', ')
+// A lane's work items, its issue numbers labeled as issues: a merge agent once took the bare "#<issue>"
+// for the PR number (#133). prNumberNote says what the <pr> placeholder of a prompt is.
+export const issuesText = (L: any) => {
+  const issues = (L.issues || []).map((i: any) => '#' + i)
+  // ' plus ' (not a comma) keeps the task count out of the issue list.
+  return ([] as any[]).concat(issues.length ? [`issue${issues.length > 1 ? 's' : ''} ${issues.join(', ')}`] : [], (L.tasks || []).length ? [`${L.tasks.length} task(s)`] : []).join(' plus ')
+}
+export const prNumberNote = (L: any) => {
+  const n = (L.issues || []).length
+  return `<pr> is the PR number${n ? `, never ${n > 1 ? "one of the lane's issue numbers" : "the lane's issue number"}` : ''}`
+}
 export const tasksBlock = (L: any) => (L.tasks || []).length ? `\nTASKS (this lane's work items; each is part of the PR):\n${L.tasks.map((t: any, i: any) => `${i + 1}. ${t}`).join('\n')}\n` : ''
 // The merge answers a reviewer can get, by how the run lands lanes.
-export const ANSWERS = (c: RunConfig, L: any) => (needsOwner(c, L) ? ['ready'] : c.LOCAL ? ['merged'] : c.MODE === 'pr-only' ? ['ready'] : ['merged'])
+export const ANSWERS = (c: RunConfig, L: any) => (c.LOCAL ? (needsOwner(c, L) ? ['ready'] : ['merged']) : needsOwner(c, L) || c.MODE === 'pr-only' ? ['ready', 'merged'] : ['merged'])
   .concat(['conflict', 'ci_failed'], c.LOCAL ? [] : ['threads_open'], ['awaiting_owner', 'head_moved', 'merge_blocked', 'retry']).join('|')

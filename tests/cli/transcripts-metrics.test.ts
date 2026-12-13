@@ -18,11 +18,15 @@
 //   Left out of r1: an agent of run r10 and one of r2, one without a run id (a probe).
 //   Run r2 has one agent: 10 in, 10 out = 60.
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { resolveProfile } from '../../src/cli/profile.ts'
+import { LANE_LABEL_PREFIXES } from '../../src/cli/metrics-report.ts'
+import { buildConfig } from '../../src/engine/context.ts'
+import { deliverPrompt, helperPrompt } from '../../src/engine/prompts/broker.ts'
+import { SHAPES } from './golden-prompts.ts'
 import { Case, writeJson } from './ported/helpers.ts'
 import type { Json } from './ported/helpers.ts'
 
@@ -216,4 +220,55 @@ test('lw profile checks the pricing field and keeps it in the resolved profile',
   for (const bad of [[], { 'model-a': 3 }, { 'model-a': { input: 3 } }, { 'model-a': { input: -1, output: 1 } }, { 'model-a': { input: '3', output: 1 } }, { 'model-a': { input: 3, output: 1, extra: 1 } }]) {
     assert.deepEqual(errors(bad)[1], [want])
   }
+})
+
+test('only lane, helper and lane-request delivery labels name a lane; helper and deliver agents count for their run; with an event log every lane has by_stage and by_round', (t) => {
+  const { c, session } = setup(t)
+  const wf = join(session, 'subagents', 'workflows', 'wf_1')
+  agent(wf, 'k1', meta('lanewright:lw-coord', 'take:confirm-stop'), 'lw --run r1 take --broker merge', [{ id: 'k1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  // The engine's own prompt shapes: neither names --run; both name files under <state>/<run>/.
+  // Text they quote (the answer, a profile task) may carry another --run: their own fixed sentence wins.
+  const rid = 'gamma-impl-1a2b3c4d'
+  // Built by the engine's own prompt functions (run r1 of the waves-squash golden shape).
+  const ec = buildConfig(SHAPES.find((x) => x.name === 'waves-squash')!.args, () => {})
+  agent(wf, 'd1', meta('lanewright:lw-deliver', `deliver:${rid}`), deliverPrompt(ec, rid, `run npx vitest --run tests/foo.test.ts\n${helperPrompt({ ...ec, RUNDIR: '/s/r0' }, { id: 'q', type: 'runner', from: 'a/impl' })}`), [{ id: 'd1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'h1', meta('lanewright:lw-scout', 'Code_Scout:gamma/impl'), `${helperPrompt(ec, { id: rid, type: 'runner', from: 'gamma/impl' })}\nlw --run old status`, [{ id: 'h1', at: 0, model: 'model-a', usage: [4, 0, 0, 4] }])
+  // Coordinator work is the run's, never a lane's, whatever its prompt names.
+  agent(wf, 's1', meta('lanewright:lw-coord', 'stop:retry'), 'lw --run r1 stop', [{ id: 's1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'w1', meta('lanewright:lw-coord', 'barrier:w1'), 'lw --run r1 barrier', [{ id: 'w1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'cl1', meta('lanewright:lw-coord', 'claim'), 'lw --run r1 send --lane alpha --kind final', [{ id: 'cl1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'f1', meta('lanewright:lw-coord', 'final:gamma:retry'), 'lw --run r1 send --lane gamma', [{ id: 'f1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'g1', meta('lanewright:lw-impl', 'impl:gamma'), 'Edit packages/api/answers/index.ts.\nlw --run r1 --lane gamma', [{ id: 'g1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  const state = join(c.tmp, 'state')
+  writeJson(join(state, 'profile.json'), { root: '/nonexistent', repo: 'acme/widgets' })
+  mkdirSync(join(state, 'r1'), { recursive: true })
+  writeFileSync(join(state, 'r1', 'metrics.jsonl'), `${JSON.stringify({ ts: BASE / 1000 - 5, ev: 'state', lane: 'alpha', status: 'active', stage: 'impl' })}\n`)
+  const r = c.cli(['--state', state, 'metrics', '--run', 'r1', '--transcripts', session])
+  const names = r.lanes.map((l: Json) => l.lane)
+  assert.deepEqual(names.sort(), ['alpha', 'gamma'], 'no lane from take, stop, barrier or claim labels')
+  // The helper and deliver agents count for run r1, not for a run quoted after the run directory.
+  assert.equal(role(r, 'deliver').agents, 1)
+  assert.equal(role(r, 'scout').agents, 1)
+  assert.equal(r.lanes.find((l: Json) => l.lane === 'alpha').agents, 2, 'the claim agent is not charged to alpha')
+  const gamma = r.lanes.find((l: Json) => l.lane === 'gamma')
+  assert.deepEqual([gamma.by_stage, gamma.by_round], [{}, {}], 'a lane with no event data still has both keys')
+  assert.equal(gamma.agents, 4, "gamma's impl, the scout and the delivery of its answer, and gamma's final retry")
+  assert.ok(r.lanes.every((l: Json) => 'by_stage' in l && 'by_round' in l))
+})
+
+test("the metrics' lane label prefixes are exactly the engine's lane labels", () => {
+  const src = readdirSync(new URL('../../src/engine/', import.meta.url), { recursive: true })
+    .filter((f) => String(f).endsWith('.ts')).map((f) => readFileSync(new URL(`../../src/engine/${String(f)}`, import.meta.url), 'utf8')).join('\n')
+  // Every `<prefix>:${...}` label the engine writes is either a lane label or one of the known others.
+  const used = new Set([...src.matchAll(/label: `([a-z]+):\$\{/g)].map((m) => m[1]))
+  const notLanes = ['deliver', 'probe'] // deliver:<request id> (handled apart), probe:<role>
+  assert.deepEqual([...used].sort(), [...LANE_LABEL_PREFIXES, ...notLanes].sort())
+})
+
+test('a delivery from a hand-made box with a hyphen gets no lane', (t) => {
+  const { c, session } = setup(t)
+  const wf = join(session, 'subagents', 'workflows', 'wf_1')
+  agent(wf, 'x1', meta('lanewright:lw-deliver', 'deliver:alpha-impl-2-1a2b3c4d'), 'lw --run r1', [{ id: 'x1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  const r = c.cli(['metrics', '--run', 'r1', '--transcripts', session])
+  assert.ok(!r.lanes.some((l: Json) => l.lane === 'alpha-impl'), JSON.stringify(r.lanes.map((l: Json) => l.lane)))
 })

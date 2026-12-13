@@ -231,7 +231,7 @@ export const graphqlRefused = (e: unknown): boolean => e instanceof GhError && e
 
 /**
  * Unresolved review threads of a PR: GraphQL, or where GraphQL is refused, the REST route that
- * environment offers (repos/<repo>/pulls/<n>/ccr/review_threads).
+ * environment offers (repos/<repo>/pulls/<pr>/ccr/review_threads).
  */
 export function unresolvedThreads(ctx: Ctx, pr: number): Obj[] {
   const repo = ghRepo(ctx)

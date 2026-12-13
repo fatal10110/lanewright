@@ -20,6 +20,16 @@ export const ROUND_LIMIT = (n: number | string) => `N >= ${n}: send final`
  * refuses a finished lane: the lane ends with its saved status, and nothing writes its state.
  */
 export const REFUSED = 'REFUSED'
+/** Tells an owner-approval lane's agents that only the owner's approval lands it. */
+export const OWNER_LANDS = "This lane lands only on the owner's explicit approval"
+/** Starts an owner lane review agent's rule for a merged answer (its PR landed outside the run). */
+export const MERGED_OUTSIDE = '- merged (the PR landed without this request'
+/**
+ * The fixed sentences the helper and deliver prompts open with; `lw metrics` reads the run from the
+ * request or answer path that follows them (these prompts carry no --run of their own).
+ */
+export const HELPER_READS = 'Read the request file'
+export const DELIVER_WRITES = 'Deliver a helper answer. Use the Write tool to create'
 /** The engine's own final message to the implementation agent, sent at most once. */
 export const FINAL_ONCE = '--kind final --once --data'
 /** The engine's message to the review agent that the implementation agent gave up, sent at most once. */
