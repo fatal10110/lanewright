@@ -2,6 +2,7 @@
 import { BRANCH, LANE_DIR, fill, issuesText, laneGates, prNumberNote, type RunConfig } from '../context.ts'
 import { lw } from '../lw.ts'
 import { BOOKKEEPING } from './coord.ts'
+import { DELIVER_WRITES, HELPER_READS } from '../../shared/protocol.ts'
 
 // One take agent polls up to TAKE_CALLS times (WAIT_SECS each) before it returns, so an idle broker
 // pays one agent's context per TAKE_CALLS x WAIT_SECS instead of one per poll. --ack names the ids the
@@ -33,14 +34,14 @@ export function helperPrompt(c: RunConfig, ev: any) {
   const { RUNDIR, HELPERS_DEF } = c
   const file = `${RUNDIR}/requests/taken/${ev.id}.json`
   const h = HELPERS_DEF[ev.type] || {}
-  return `Helper request ${ev.id} from ${ev.from}. Read the request file ${file} with the Read tool; its "question" field is your task and its "worktree" field is the requester's worktree. ${fill(c, h.task) || `You are the ${ev.type} helper: ${fill(c, h.describe)} Work read-only: never edit, commit or push.`}
+  return `Helper request ${ev.id} from ${ev.from}. ${HELPER_READS} ${file} with the Read tool; its "question" field is your task and its "worktree" field is the requester's worktree. ${fill(c, h.task) || `You are the ${ev.type} helper: ${fill(c, h.describe)} Work read-only: never edit, commit or push.`}
 Your final message is delivered verbatim to the requester: lead with the answer, cite file:line evidence, say what is confirmed versus inferred.`
 }
 
 export function deliverPrompt(c: RunConfig, id: any, text: any) {
   const { RUNDIR } = c
   const path = `${RUNDIR}/answers/${id}.md`
-  return `Deliver a helper answer. Use the Write tool to create ${path}.tmp with exactly the text between the markers (not the markers), then run (Bash) mv ${path}.tmp ${path} . Do nothing else. Return written: true only if the mv succeeded.
+  return `${DELIVER_WRITES} ${path}.tmp with exactly the text between the markers (not the markers), then run (Bash) mv ${path}.tmp ${path} . Do nothing else. Return written: true only if the mv succeeded.
 <<<ANSWER
 ${text}
 ANSWER>>>`

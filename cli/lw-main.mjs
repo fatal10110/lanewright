@@ -3497,6 +3497,12 @@ async function cmdLanded(a, ctx) {
 // src/cli/metrics-report.ts
 import { readdirSync as readdirSync4, readFileSync as readFileSync9 } from "node:fs";
 import { join as join17 } from "node:path";
+
+// src/shared/protocol.ts
+var HELPER_READS = "Read the request file";
+var DELIVER_WRITES = "Deliver a helper answer. Use the Write tool to create";
+
+// src/cli/metrics-report.ts
 var isObj3 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 var num = (v) => typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
 function ratesOf(pricing) {
@@ -3544,8 +3550,11 @@ function promptText(rec) {
   if (!Array.isArray(c)) return "";
   return c.map((b) => isObj3(b) && b.type === "text" && typeof b.text === "string" ? b.text : "").join("\n");
 }
+var reEscape = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var OWN_HELPER_RE = new RegExp(`Helper request \\S+ from \\S+\\. ${reEscape(HELPER_READS)} \\S*?/([A-Za-z0-9][A-Za-z0-9_-]*)/requests/taken/`);
+var OWN_DELIVER_RE = new RegExp(`${reEscape(DELIVER_WRITES)} \\S*?/([A-Za-z0-9][A-Za-z0-9_-]*)/answers/`);
 function runOf(text) {
-  const own = /Helper request \S+ from \S+\. Read the request file \S*?\/([A-Za-z0-9][A-Za-z0-9_-]*)\/requests\/taken\//.exec(text) ?? /Deliver a helper answer\. Use the Write tool to create \S*?\/([A-Za-z0-9][A-Za-z0-9_-]*)\/answers\//.exec(text);
+  const own = OWN_HELPER_RE.exec(text) ?? OWN_DELIVER_RE.exec(text);
   if (own) return own[1];
   return /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null;
 }

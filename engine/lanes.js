@@ -694,6 +694,18 @@ Return lines [] and finished set to the "finished" value of the JSON the last co
 Return lines [] and stop set to true if the JSON it printed has "stop": true. If you did not run it, leave stop out.`;
   }
 
+  // src/shared/protocol.ts
+  var RESUME = "RESUME: ";
+  var CHECKPOINTS = "CHECKPOINTS (";
+  var LANE_BRIEF = "LANE BRIEF";
+  var AUTHORITATIVE = "is authoritative";
+  var ROUND_LIMIT = (n) => `N >= ${n}: send final`;
+  var REFUSED = "REFUSED";
+  var OWNER_LANDS = "This lane lands only on the owner's explicit approval";
+  var MERGED_OUTSIDE = "- merged (the PR landed without this request";
+  var HELPER_READS = "Read the request file";
+  var DELIVER_WRITES = "Deliver a helper answer. Use the Write tool to create";
+
   // src/engine/prompts/broker.ts
   function takePrompt(c, broker, first, once, acked, retake, helpers = false) {
     const { TAKE_CALLS } = c;
@@ -719,13 +731,13 @@ Return the events (id, type, from only), timeout${helpers ? ", stop and helpers"
     const { RUNDIR, HELPERS_DEF } = c;
     const file = `${RUNDIR}/requests/taken/${ev.id}.json`;
     const h = HELPERS_DEF[ev.type] || {};
-    return `Helper request ${ev.id} from ${ev.from}. Read the request file ${file} with the Read tool; its "question" field is your task and its "worktree" field is the requester's worktree. ${fill(c, h.task) || `You are the ${ev.type} helper: ${fill(c, h.describe)} Work read-only: never edit, commit or push.`}
+    return `Helper request ${ev.id} from ${ev.from}. ${HELPER_READS} ${file} with the Read tool; its "question" field is your task and its "worktree" field is the requester's worktree. ${fill(c, h.task) || `You are the ${ev.type} helper: ${fill(c, h.describe)} Work read-only: never edit, commit or push.`}
 Your final message is delivered verbatim to the requester: lead with the answer, cite file:line evidence, say what is confirmed versus inferred.`;
   }
   function deliverPrompt(c, id, text) {
     const { RUNDIR } = c;
     const path = `${RUNDIR}/answers/${id}.md`;
-    return `Deliver a helper answer. Use the Write tool to create ${path}.tmp with exactly the text between the markers (not the markers), then run (Bash) mv ${path}.tmp ${path} . Do nothing else. Return written: true only if the mv succeeded.
+    return `${DELIVER_WRITES} ${path}.tmp with exactly the text between the markers (not the markers), then run (Bash) mv ${path}.tmp ${path} . Do nothing else. Return written: true only if the mv succeeded.
 <<<ANSWER
 ${text}
 ANSWER>>>`;
@@ -984,16 +996,6 @@ Return lines [] and retired set to the "retired" value of the JSON it printed. I
     "awaiting_owner",
     "ready"
   ];
-
-  // src/shared/protocol.ts
-  var RESUME = "RESUME: ";
-  var CHECKPOINTS = "CHECKPOINTS (";
-  var LANE_BRIEF = "LANE BRIEF";
-  var AUTHORITATIVE = "is authoritative";
-  var ROUND_LIMIT = (n) => `N >= ${n}: send final`;
-  var REFUSED = "REFUSED";
-  var OWNER_LANDS = "This lane lands only on the owner's explicit approval";
-  var MERGED_OUTSIDE = "- merged (the PR landed without this request";
 
   // src/engine/prompts/lane.ts
   function implPrompt(c, L, resume, brief, canCheckpoint) {

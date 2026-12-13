@@ -18,6 +18,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NAME_RE, SLUG_RE, fullmatch } from '../shared/names.ts'
+import { DELIVER_WRITES, HELPER_READS } from '../shared/protocol.ts'
 import type { Args } from './args.ts'
 import { CliError } from './errors.ts'
 import { exists, readJson, resolvePath } from './fsx.ts'
@@ -111,14 +112,17 @@ function promptText(rec: Obj): string {
   return c.map((b) => (isObj(b) && b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('\n')
 }
 
+const reEscape = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const OWN_HELPER_RE = new RegExp(`Helper request \\S+ from \\S+\\. ${reEscape(HELPER_READS)} \\S*?/([A-Za-z0-9][A-Za-z0-9_-]*)/requests/taken/`)
+const OWN_DELIVER_RE = new RegExp(`${reEscape(DELIVER_WRITES)} \\S*?/([A-Za-z0-9][A-Za-z0-9_-]*)/answers/`)
+
 /**
  * The run id a prompt names: the first `--run <id>`, except in the engine's helper and deliver prompts,
  * which name no --run of their own but a file under `<state>/<id>/` in a fixed sentence (text they
  * quote, a helper's answer or a profile's task, may carry another --run).
  */
 function runOf(text: string): string | null {
-  const own = /Helper request \S+ from \S+\. Read the request file \S*?\/([A-Za-z0-9][A-Za-z0-9_-]*)\/requests\/taken\//.exec(text) ??
-    /Deliver a helper answer\. Use the Write tool to create \S*?\/([A-Za-z0-9][A-Za-z0-9_-]*)\/answers\//.exec(text)
+  const own = OWN_HELPER_RE.exec(text) ?? OWN_DELIVER_RE.exec(text)
   if (own) return own[1]!
   return /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null
 }

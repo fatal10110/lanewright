@@ -24,6 +24,9 @@ import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { resolveProfile } from '../../src/cli/profile.ts'
 import { LANE_LABEL_PREFIXES } from '../../src/cli/metrics-report.ts'
+import { buildConfig } from '../../src/engine/context.ts'
+import { deliverPrompt, helperPrompt } from '../../src/engine/prompts/broker.ts'
+import { SHAPES } from './golden-prompts.ts'
 import { Case, writeJson } from './ported/helpers.ts'
 import type { Json } from './ported/helpers.ts'
 
@@ -226,8 +229,10 @@ test('only lane, helper and lane-request delivery labels name a lane; helper and
   // The engine's own prompt shapes: neither names --run; both name files under <state>/<run>/.
   // Text they quote (the answer, a profile task) may carry another --run: their own fixed sentence wins.
   const rid = 'gamma-impl_2-1a2b3c4d'
-  agent(wf, 'd1', meta('lanewright:lw-deliver', `deliver:${rid}`), `Deliver a helper answer. Use the Write tool to create /st/.lanewright/r1/answers/${rid}.md.tmp with exactly the text\n<<<ANSWER\nrun npx vitest --run tests/foo.test.ts\nANSWER>>>`, [{ id: 'd1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
-  agent(wf, 'h1', meta('lanewright:lw-scout', 'Code_Scout:gamma/impl_2'), `Helper request ${rid} from gamma/impl_2. Read the request file /st/.lanewright/r1/requests/taken/${rid}.json with the Read tool. Run lw --run old status`, [{ id: 'h1', at: 0, model: 'model-a', usage: [4, 0, 0, 4] }])
+  // Built by the engine's own prompt functions (run r1 of the waves-squash golden shape).
+  const ec = buildConfig(SHAPES.find((x) => x.name === 'waves-squash')!.args, () => {})
+  agent(wf, 'd1', meta('lanewright:lw-deliver', `deliver:${rid}`), deliverPrompt(ec, rid, 'run npx vitest --run tests/foo.test.ts'), [{ id: 'd1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'h1', meta('lanewright:lw-scout', 'Code_Scout:gamma/impl_2'), `${helperPrompt(ec, { id: rid, type: 'runner', from: 'gamma/impl_2' })}\nlw --run old status`, [{ id: 'h1', at: 0, model: 'model-a', usage: [4, 0, 0, 4] }])
   // Coordinator work is the run's, never a lane's, whatever its prompt names.
   agent(wf, 's1', meta('lanewright:lw-coord', 'stop:retry'), 'lw --run r1 stop', [{ id: 's1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
   agent(wf, 'w1', meta('lanewright:lw-coord', 'barrier:w1'), 'lw --run r1 barrier', [{ id: 'w1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
