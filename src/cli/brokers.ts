@@ -16,7 +16,7 @@ import { exists, listSorted, readJson, readStdin, touch, writeAtomic } from './f
 import { check, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { recoverableLanes, runEnded, tracksFinished } from './coord.ts'
-import { asObj, isObj } from './mailbox.ts'
+import { allStates, asObj, isObj } from './mailbox.ts'
 import type { Obj } from './mailbox.ts'
 import { pyJson, pyStrip, pyTruthy } from './pycompat.ts'
 import { nowRounded, nowSecs, poll, waitSecs } from './wait.ts'
@@ -287,8 +287,9 @@ export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
     // A skipped lane whose deps have landed since is not over while a listed worker still runs: its
     // next claim starts it, and the lane will ask for its merge (#136). A worker that never finishes
     // (killed) is relaunched with the same epoch and claims it then.
-    const recovering = tracks.length > 0 && !tracksFinished(ctx, a.run, a.epoch, tracks) && recoverableLanes(ctx, a.run).length > 0
-    endedPolls = runEnded(ctx, a.run) && !recovering && !helperOrphaned(ctx, a.run, ['merge']) ? endedPolls + 1 : 0
+    const states = new Map(allStates(ctx, a.run))
+    const recovering = () => tracks.length > 0 && !tracksFinished(ctx, a.run, a.epoch, tracks) && recoverableLanes(ctx, a.run, states).length > 0
+    endedPolls = runEnded(ctx, a.run, states) && !recovering() && !helperOrphaned(ctx, a.run, ['merge']) ? endedPolls + 1 : 0
     if (stopRequested(ctx, a.run)) {
       out(ctx, { events: [], timeout: false, stop: true })
       return

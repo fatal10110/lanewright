@@ -145,7 +145,9 @@ export function world(cap: number, scen: any) {
       if (out === 'no_merger') {
         const st = prompt.includes(`--set status=stopped --set '${NO_MERGER}'`) ? 'stopped' : 'failed'
         post(slug, 'impl', 'final', { reason: st }); set(slug, { status: st, ...(st === 'stopped' ? { notes: NO_MERGER.slice('notes='.length) } : {}) })
-        return { status: st, pr_number: sc.pr || 100, rounds: r.round, summary: '' }
+        // The summary its prompt names, which tells the engine only this lane waits for a relaunch.
+        const summary = st === 'stopped' ? (prompt.match(/return status stopped with summary "([^"]*)"/) || [])[1] || '' : ''
+        return { status: st, pr_number: sc.pr || 100, rounds: r.round, summary }
       }
       if (out === 'ci_failed') post(slug, 'impl', 'ci', { file: 'c1' })
       if (out === 'conflict') post(slug, 'impl', 'conflict', { notes: 'x' })
@@ -377,7 +379,8 @@ export function world(cap: number, scen: any) {
     // A lane pending on deps that (transitively) wait on an overlap waits with them (plan order is dep order).
     for (const l of depPending) {
       const open = (l.deps || []).filter((d: string) => !['merged', 'no_change'].includes(st(d)))
-      if (open.every((d: string) => waiting.has(d))) { waiting.add(l.slug); waits.push(`${l.slug} waits on ${open.join(', ')} (dep)`) }
+      // A dep that ended stopped in this epoch (claimed, done) is resumed only by a relaunch (#136).
+      if (open.every((d: string) => waiting.has(d) || (st(d) === 'stopped' && claimed[d] === 'done'))) { waiting.add(l.slug); waits.push(`${l.slug} waits on ${open.join(', ')} (dep)`) }
     }
     if (!running.length && lanes.filter(l => !claimed[l.slug] && !st(l.slug)).length <= waits.length) return { done: true, skipped, ...(waits.length ? { waiting_on: waits } : {}) }
     await tick(3)

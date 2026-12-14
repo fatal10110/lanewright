@@ -5,12 +5,13 @@ import { test } from 'node:test'
 import { engine, PROFILE, within, world } from '../harness.ts'
 
 // #136: a lane reviewed clean whose merge requests find no merge broker (the merger ended) used to
-// end failed, and only a relaunch with retry merged it. It ends stopped now: a plain relaunch resumes
-// it at its merge, and the worker starts no new lane meanwhile (they would find no merger either).
-test('57. A lane whose merge requests find no merge broker ends stopped, not failed: the worker starts no new lane and a relaunch resumes it.', async () => {
-  const plan = { lanes: [{ slug: 'a', issues: [1] }, { slug: 'b', issues: [2], deps: ['a'] }] }
+// end failed, and only a relaunch with retry merged it. It ends stopped now, which a plain relaunch
+// resumes at its merge; only that lane waits: the worker goes on with its other lanes.
+test('57. A lane whose merge requests find no merge broker ends stopped, not failed: its dependent waits for a relaunch, and the worker still runs its other lanes.', async () => {
+  // One lane at a time: c starts only after a has ended.
+  const plan = { lanes: [{ slug: 'a', issues: [1] }, { slug: 'b', issues: [2], deps: ['a'] }, { slug: 'c', issues: [3] }] }
   const w = world(4, { $plan: plan, a: { merges: ['no_merger'] } })
-  const res = await within(engine()({ run: 'sim', role: 'worker', worker: 'w1', workers: ['w1'], plan, profile: PROFILE, brief: false }, w.agent, w.parallel, () => {}, () => {}), () => 'graph hang: ' + w.labels.slice(-8).join(' > '))
+  const res = await within(engine()({ run: 'sim', role: 'worker', worker: 'w1', workers: ['w1'], plan, profile: PROFILE, brief: false, lanesPerTrack: 1 }, w.agent, w.parallel, () => {}, () => {}), () => 'graph hang: ' + w.labels.slice(-8).join(' > '))
   const a = res.find((r: any) => r.slug === 'a')
   assert.equal(a.status, 'stopped', 'the review agent followed its prompt: stopped, not failed')
   assert.equal(w.state.a.status, 'stopped')
@@ -18,4 +19,6 @@ test('57. A lane whose merge requests find no merge broker ends stopped, not fai
   assert.ok(!res.some((r: any) => r.status === 'failed'))
   assert.ok(!w.labels.includes('impl:b'), 'b waits on a, which has not landed')
   assert.notEqual(w.state.b?.status, 'skipped', 'a stopped dep is resumed by a relaunch, so b is not skipped')
+  assert.ok(w.labels.indexOf('impl:c') > w.labels.indexOf('review:a'), 'c started after a ended')
+  assert.equal(res.find((r: any) => r.slug === 'c')?.status, 'merged', 'the worker did not take a\'s stop as the run stopping')
 })

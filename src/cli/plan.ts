@@ -567,14 +567,17 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
   }
   // Nothing runs and nothing was claimed: a lane that waits only on an open PR's overlap waits for a
   // later epoch (the holder retried and landed), so this epoch ends. It stays pending, never skipped.
-  // A lane pending on deps that (transitively) wait on an overlap waits with them.
+  // A lane pending on deps that (transitively) wait on an overlap waits with them. So does one behind
+  // a dep that ended stopped in this epoch (its review agent found no merge broker, #136): only a
+  // relaunch resumes that dep, so the worker finishes instead of claiming forever.
+  const stoppedHere = (d: string) => status(d) === 'stopped' && worked(d)
   const memoWaiting = new Map<string, boolean>()
   const waiting = (s: string): boolean => {
     let v = memoWaiting.get(s)
     if (v === undefined) {
       memoWaiting.set(s, false) // a dep cycle never counts as waiting
       const ds = depWaits.get(s)
-      v = waits.has(s) || (ds !== undefined && pending.includes(s) && ds.every((d) => pending.includes(d) && waiting(d)))
+      v = waits.has(s) || (ds !== undefined && pending.includes(s) && ds.every((d) => (pending.includes(d) && waiting(d)) || stoppedHere(d)))
       memoWaiting.set(s, v)
     }
     return v

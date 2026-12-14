@@ -1667,13 +1667,14 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
     }, budget);
     return claimAnswer(a, s, by.get(s), prev, retried, { skipped });
   }
+  const stoppedHere = (d) => status(d) === "stopped" && worked(d);
   const memoWaiting = /* @__PURE__ */ new Map();
   const waiting = (s) => {
     let v = memoWaiting.get(s);
     if (v === void 0) {
       memoWaiting.set(s, false);
       const ds = depWaits.get(s);
-      v = waits.has(s) || ds !== void 0 && pending.includes(s) && ds.every((d) => pending.includes(d) && waiting(d));
+      v = waits.has(s) || ds !== void 0 && pending.includes(s) && ds.every((d) => pending.includes(d) && waiting(d) || stoppedHere(d));
       memoWaiting.set(s, v);
     }
     return v;
@@ -2317,8 +2318,9 @@ async function cmdTake(a, ctx) {
       out(ctx, { events: [], timeout: false, stop: false, helpers: true });
       return;
     }
-    const recovering = tracks.length > 0 && !tracksFinished(ctx, a.run, a.epoch, tracks) && recoverableLanes(ctx, a.run).length > 0;
-    endedPolls = runEnded(ctx, a.run) && !recovering && !helperOrphaned(ctx, a.run, ["merge"]) ? endedPolls + 1 : 0;
+    const states = new Map(allStates(ctx, a.run));
+    const recovering = () => tracks.length > 0 && !tracksFinished(ctx, a.run, a.epoch, tracks) && recoverableLanes(ctx, a.run, states).length > 0;
+    endedPolls = runEnded(ctx, a.run, states) && !recovering() && !helperOrphaned(ctx, a.run, ["merge"]) ? endedPolls + 1 : 0;
     if (stopRequested(ctx, a.run)) {
       out(ctx, { events: [], timeout: false, stop: true });
       return;
@@ -3519,6 +3521,8 @@ import { join as join17 } from "node:path";
 // src/shared/protocol.ts
 var HELPER_READS = "Read the request file";
 var DELIVER_WRITES = "Deliver a helper answer. Use the Write tool to create";
+var NO_MERGER_NOTE = "merge broker not running";
+var NO_MERGER = `notes=${NO_MERGER_NOTE}`;
 
 // src/cli/metrics-report.ts
 var isObj3 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);

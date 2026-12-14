@@ -316,8 +316,10 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   (merged, failed, awaiting the owner, ... the rule `lw watch` calls `ended`; a stopped lane is not), so a
   worker that could not record its finish does not keep it polling. A skipped lane whose deps have
   landed since counts as unfinished for the merger while a listed worker has not finished: that
-  worker's next claim starts it, and it will ask for its merge. A lane whose merge requests still
-  find no merger ends `stopped` (notes `merge broker not running`), which a plain relaunch resumes. A merger that ended this way no longer
+  worker's next claim starts it, and it will ask for its merge (a worker killed meanwhile keeps the
+  merger polling until it is relaunched with the same epoch, Step 4). A lane whose merge requests
+  still find no merger ends `stopped` (notes `merge broker not running`): its dependents wait, the
+  worker goes on with its other lanes, and a plain relaunch resumes it. A merger that ended this way no longer
   counts as alive: `lw owner-approve` then prints `"merger_alive": false` and the merger is relaunched.
 
 ## Owner approval

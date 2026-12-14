@@ -1,6 +1,6 @@
 import { IMPL_SCHEMA, REVIEWER_SCHEMA, SEND_SCHEMA, STATE_SCHEMA, WAIT_SCHEMA, agentAs, confirmedStep, echoed } from './agents.ts'
 import { DONE_BEFORE, FINAL } from '../shared/status.ts'
-import { REFUSED } from '../shared/protocol.ts'
+import { NO_MERGER_NOTE, REFUSED } from '../shared/protocol.ts'
 import { laneModels, type RunContext } from './context.ts'
 import { GIVE_UP_REASON, deliverFinalPrompt, giveUpPrompt, implWatchPrompt, laneEndPrompt, retryDrainPrompt, watchPrompt } from './prompts/coord.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from './prompts/lane.ts'
@@ -275,7 +275,10 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
         log(`${slug}: ${r.status}${r.pr_number ? ' (PR #' + r.pr_number + ')' : ''}${r.merge_sha ? ' ' + r.merge_sha : ''}`)
         // A blocked answer after the implementation agent gave up is the lane's failure, not the owner's to unblock.
         const gaveUpBlocked = r.status === 'blocked' && fails.impl > RESTARTS
-        const res = () => ({ slug, status: gaveUpBlocked ? 'failed' : r.status, ...(gaveUpBlocked ? { notes: GIVE_UP_REASON, record: true } : {}), pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r })
+        // A lane stopped because its merge requests found no merge broker waits for a relaunch alone:
+        // it is not the run stopping, so the worker or track goes on with its other lanes (#136).
+        const laneOnly = r.status === 'stopped' && String(r.summary || '').includes(NO_MERGER_NOTE)
+        const res = () => ({ slug, status: gaveUpBlocked ? 'failed' : r.status, ...(gaveUpBlocked ? { notes: GIVE_UP_REASON, record: true } : {}), ...(laneOnly ? { laneOnly } : {}), pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r })
         if (implIdle) {
           if (r.status === 'stopped') { if (implWatch) await implWatch; return res() } // the watcher sees the stop itself
           return endIdle({ reason: r.status, merge_sha: r.merge_sha || '' }, res)

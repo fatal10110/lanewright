@@ -47,7 +47,7 @@ export async function trackMain(ctx: RunContext) {
     const rs = await parallel(mine.map((L: any) => async () => {
       let r
       try { r = await runOne(L) } catch (e) { r = { slug: L.slug, status: 'failed', notes: String(e), record: true } }
-      if (r.status === 'stopped') ctx.STOPPING = true
+      if (r.status === 'stopped' && !r.laneOnly) ctx.STOPPING = true
       settled[L.slug].res(r.status)
       STATE[L.slug] = Object.assign({}, STATE[L.slug], { status: r.status, pr: r.pr })
       return r
@@ -198,7 +198,7 @@ export async function workerMain(ctx: RunContext) {
               done.push(`${r.slug}=${r.status}`)
               if (r.final) finals.push({ slug: r.slug, data: r.final })
               if (r.exit) exits.push(r.exit.then((x: any) => { r.impl = x && x.r }))
-              if (r.status === 'stopped') ctx.STOPPING = true
+              if (r.status === 'stopped' && !r.laneOnly) ctx.STOPPING = true
               return r
             }))
           continue
