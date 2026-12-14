@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { Case, writeJson } from './ported/helpers.ts'
+import { resolveProfile } from '../../src/cli/profile.ts'
 
 class RecoverCase extends Case {
   readonly state: string
@@ -41,7 +42,8 @@ test('graph run: next epoch, workers from claims, stop cleared, merger first', (
   assert.deepEqual(r.commands, ['docker start db'])
   assert.ok(!existsSync(join(rd, 'STOP')))
   assert.deepEqual(r.invocations.map((i: any) => [i.role, i.probe, i.args.worker]), [['merger', true, undefined], ['worker', false, 'w1'], ['worker', false, 'w2']])
-  assert.deepEqual(r.invocations[0].args, { run: 'r', epoch: '4', role: 'merger', workers: ['w1', 'w2'] })
+  assert.deepEqual(r.invocations[0].args, { run: 'r', epoch: '4', role: 'merger', probe: true, workers: ['w1', 'w2'] })
+  assert.deepEqual(r.invocations.map((i: any) => i.args.probe), [true, false, false])
   assert.equal(r.plan_file, join(rd, 'plan.json'))
 })
 
@@ -79,4 +81,18 @@ test('waves run: tracks, epoch from the track directories', (t) => {
   assert.equal(r.epoch, '6')
   assert.deepEqual(r.invocations.map((i: any) => i.args.track ?? i.role), ['merger', 'A', 'B'])
   assert.deepEqual(r.commands, [])
+})
+
+test('profile recoverCommands must be a list of non-empty strings', (t) => {
+  const c = new RecoverCase(t)
+  const errs = (rc: unknown): string[] => {
+    const proj = join(c.tmp, `p${JSON.stringify(rc).length}${Math.abs(String(JSON.stringify(rc)).charCodeAt(2) || 0)}`)
+    mkdirSync(join(proj, '.git'), { recursive: true })
+    mkdirSync(join(proj, '.lanewright'), { recursive: true })
+    writeFileSync(join(proj, '.lanewright', 'profile.json'), JSON.stringify({ repo: 'acme/app', recoverCommands: rc }))
+    return resolveProfile('.lanewright/profile.json', '/cli', proj)[1]
+  }
+  assert.deepEqual(errs(['docker start db', 'make up']), [])
+  assert.deepEqual(errs('docker start db'), ['recoverCommands must be a list of non-empty shell command strings'])
+  assert.deepEqual(errs(['']), ['recoverCommands must be a list of non-empty shell command strings'])
 })

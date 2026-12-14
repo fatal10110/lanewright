@@ -62,9 +62,9 @@ export async function cmdRecover(a: Args, ctx: Ctx): Promise<void> {
   const epoch = pyTruthy(a.epoch) ? check(a.epoch, NAME_RE, 'epoch') : nextEpoch(usedEpochs(ctx, run))
   const cleared = clearStop(ctx, run)
   const base = { run, epoch }
-  const invocations: Record<string, unknown>[] = [{ role: 'merger', probe: true, args: { ...base, role: 'merger', ...(graph ? { workers } : {}) } }]
-  if (graph) for (const w of workers) invocations.push({ role: 'worker', probe: false, args: { ...base, role: 'worker', worker: w, workers } })
-  else for (const t of tracks) invocations.push({ role: 'track', probe: false, args: { ...base, role: 'track', track: t } })
+  const invocations: Record<string, unknown>[] = [{ role: 'merger', probe: true, args: { ...base, role: 'merger', probe: true, ...(graph ? { workers } : {}) } }]
+  if (graph) for (const w of workers) invocations.push({ role: 'worker', probe: false, args: { ...base, role: 'worker', worker: w, workers, probe: false } })
+  else for (const t of tracks) invocations.push({ role: 'track', probe: false, args: { ...base, role: 'track', track: t, probe: false } })
   out(ctx, {
     recovered: true,
     epoch,
