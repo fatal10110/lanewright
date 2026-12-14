@@ -222,7 +222,7 @@ the report gets `merge_summary` (`merged_prs`, `rounds`, `rounds_per_merged_pr`,
 `weighted_per_merged_pr`, and `cost_per_merged_pr` with `pricing`). `cache_miss_causes` is always
 there: `after_wait` (misses after a wait above `--gap`) and `other` (a cache-write-heavy response
 that did not follow such a wait); with the log it adds `by_cmd` (the last `lw` call of the lane
-before each miss: `{misses, wait_secs}`, the call's `took`) and `unmatched`. `--compare` adds
+that ended in the wait before each miss, of its lane or, for an agent with no lane, a call with none (`take`, `claim`, `watch`): `{misses, wait_secs}`, `wait_secs` the total of the matched calls' `took` over those misses) and `unmatched`. `--compare` adds
 `delta.models` and `delta.table`: one row per total, role and model with `first`, `second` and
 `delta` of turns, weighted, share and cost.
 

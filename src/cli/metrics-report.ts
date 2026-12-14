@@ -449,7 +449,7 @@ interface Events {
   byCmd: Map<string, { calls: number, took: number, timeouts: number }>
   lanes: Map<string, Timeline>
   /** Every call line with a lane, by end time. */
-  log: { ts: number, cmd: string, lane: string, role: string | null, took: number }[]
+  log: { ts: number, cmd: string, lane: string | null, role: string | null, took: number }[]
   /** Per lane: when its pr was first set, when it merged, and its `pr` number. */
   marks: Map<string, { pr: number | null, prTs: number | null, mergedTs: number | null }>
 }
@@ -498,7 +498,7 @@ function readEvents(state: string | null, run: string): Events | null {
       if (rec.outcome === 'timeout') c.timeouts++
       ev.byCmd.set(rec.cmd, c)
       ev.calls++
-      if (typeof rec.lane === 'string') ev.log.push({ ts: rec.ts, cmd: rec.cmd, lane: rec.lane, role: typeof rec.role === 'string' ? rec.role : null, took: num(rec.took) })
+      ev.log.push({ ts: rec.ts, cmd: rec.cmd, lane: typeof rec.lane === 'string' ? rec.lane : null, role: typeof rec.role === 'string' ? rec.role : null, took: num(rec.took) })
     }
   }
   for (const tl of ev.lanes.values()) tl.sort((a, b) => a.ts - b.ts)
@@ -617,7 +617,10 @@ function report(run: string, agents: Agent[], o: Options): Obj {
       if (cold && !miss) causes.other++
       if (miss && r.ts !== null) {
         causes.waited++
-        const log = o.events && a.lane !== null ? o.events.log.filter((e) => e.lane === a.lane && e.ts <= r.ts!) : []
+        // The calls that ended in the wait (after the agent's previous response, up to this one), of
+        // its lane (a laneless agent: laneless calls); the last of its own role first, else the last.
+        const lo = prev ?? -Infinity
+        const log = o.events ? o.events.log.filter((e) => e.lane === a.lane && e.ts > lo && e.ts <= r.ts!) : []
         const e = [...log].reverse().find((x) => x.role === a.role) ?? log[log.length - 1]
         if (e) {
           const c = causes.byCmd.get(e.cmd) ?? { misses: 0, waited: 0 }

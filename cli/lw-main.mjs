@@ -3946,7 +3946,7 @@ function readEvents(state, run) {
       if (rec.outcome === "timeout") c.timeouts++;
       ev.byCmd.set(rec.cmd, c);
       ev.calls++;
-      if (typeof rec.lane === "string") ev.log.push({ ts: rec.ts, cmd: rec.cmd, lane: rec.lane, role: typeof rec.role === "string" ? rec.role : null, took: num(rec.took) });
+      ev.log.push({ ts: rec.ts, cmd: rec.cmd, lane: typeof rec.lane === "string" ? rec.lane : null, role: typeof rec.role === "string" ? rec.role : null, took: num(rec.took) });
     }
   }
   for (const tl of ev.lanes.values()) tl.sort((a, b) => a.ts - b.ts);
@@ -4055,7 +4055,8 @@ function report(run, agents, o) {
       if (cold && !miss) causes.other++;
       if (miss && r.ts !== null) {
         causes.waited++;
-        const log = o.events && a.lane !== null ? o.events.log.filter((e2) => e2.lane === a.lane && e2.ts <= r.ts) : [];
+        const lo = prev ?? -Infinity;
+        const log = o.events ? o.events.log.filter((e2) => e2.lane === a.lane && e2.ts > lo && e2.ts <= r.ts) : [];
         const e = [...log].reverse().find((x) => x.role === a.role) ?? log[log.length - 1];
         if (e) {
           const c = causes.byCmd.get(e.cmd) ?? { misses: 0, waited: 0 };
