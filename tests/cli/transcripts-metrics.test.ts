@@ -272,3 +272,35 @@ test('a delivery from a hand-made box with a hyphen gets no lane', (t) => {
   const r = c.cli(['metrics', '--run', 'r1', '--transcripts', session])
   assert.ok(!r.lanes.some((l: Json) => l.lane === 'alpha-impl'), JSON.stringify(r.lanes.map((l: Json) => l.lane)))
 })
+
+test('the report joins merge data: cost per merged PR, rounds, times, miss causes; --compare has a table with models', (t) => {
+  const { c, session } = setup(t)
+  const state = join(c.tmp, 'state')
+  writeJson(join(state, 'profile.json'), { root: '/nonexistent', repo: 'acme/widgets', pricing: { 'model-a': { input: 1, cache_read: 0.1, cache_write: 1.25, output: 5 } } })
+  const t0 = BASE / 1000
+  const lines: Json[] = [
+    { ts: t0 - 5, ev: 'state', lane: 'alpha', status: 'active', stage: 'impl' },
+    { ts: t0 + 100, ev: 'state', lane: 'alpha', pr: 7, stage: 'review', round: 1 },
+    { ts: t0 + 419, cmd: 'recv', lane: 'alpha', role: 'impl', took: 270, outcome: 'timeout', code: 0 },
+    { ts: t0 + 900, ev: 'state', lane: 'alpha', status: 'merged' },
+  ]
+  mkdirSync(join(state, 'r1'), { recursive: true })
+  writeFileSync(join(state, 'r1', 'metrics.jsonl'), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`)
+  const r = c.cli(['--state', state, 'metrics', '--run', 'r1', '--transcripts', session, '--compare', 'r2'])
+  assert.deepEqual(r.lanes[0].merge, { merged: true, pr: 7, rounds: 1, wall_secs: 900, pr_to_merge_secs: 800 })
+  assert.equal(r.merge_summary.merged_prs, 1)
+  assert.equal(r.merge_summary.cost_per_merged_pr, r.lanes[0].cost)
+  assert.equal(r.cache_miss_causes.after_wait, 1)
+  assert.deepEqual(r.cache_miss_causes.by_cmd, { recv: { misses: 1, wait_secs: 270 } })
+  assert.equal(r.cache_miss_causes.other, 0)
+  const table = r.compare.delta.table
+  assert.deepEqual(table.map((x: Json) => [x.kind, x.name]), [['total', 'total'], ['role', 'impl'], ['role', 'review'], ['model', 'model-a'], ['model', 'model-b']])
+  const mb = table[4]
+  assert.equal(mb.second, null)
+  assert.equal(mb.delta.weighted, -mb.first.weighted)
+  assert.equal(r.compare.delta.models.length, 2)
+  // without an event log nothing of the merge data appears
+  const plain = c.cli(['metrics', '--run', 'r1', '--transcripts', session])
+  assert.equal(plain.merge_summary, undefined)
+  assert.equal(plain.lanes[0].merge, undefined)
+})

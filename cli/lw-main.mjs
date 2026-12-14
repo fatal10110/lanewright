@@ -3907,7 +3907,7 @@ function readEvents(state, run) {
   if (state === null) return null;
   const file = join18(state, run, METRICS_FILE);
   if (!exists(file)) return null;
-  const ev = { calls: 0, stateChanges: 0, byCmd: /* @__PURE__ */ new Map(), lanes: /* @__PURE__ */ new Map() };
+  const ev = { calls: 0, stateChanges: 0, byCmd: /* @__PURE__ */ new Map(), lanes: /* @__PURE__ */ new Map(), log: [], marks: /* @__PURE__ */ new Map() };
   const cur = /* @__PURE__ */ new Map();
   let text = "";
   try {
@@ -3932,6 +3932,13 @@ function readEvents(state, run) {
       tl.push({ ts: rec.ts, ...now });
       ev.lanes.set(rec.lane, tl);
       ev.stateChanges++;
+      const mk = ev.marks.get(rec.lane) ?? { pr: null, prTs: null, mergedTs: null };
+      if (rec.pr !== void 0) {
+        if (typeof rec.pr === "number") mk.pr = rec.pr;
+        mk.prTs ??= rec.ts;
+      }
+      if (rec.status === "merged") mk.mergedTs ??= rec.ts;
+      ev.marks.set(rec.lane, mk);
     } else if (typeof rec.cmd === "string") {
       const c = ev.byCmd.get(rec.cmd) ?? { calls: 0, took: 0, timeouts: 0 };
       c.calls++;
@@ -3939,9 +3946,11 @@ function readEvents(state, run) {
       if (rec.outcome === "timeout") c.timeouts++;
       ev.byCmd.set(rec.cmd, c);
       ev.calls++;
+      ev.log.push({ ts: rec.ts, cmd: rec.cmd, lane: typeof rec.lane === "string" ? rec.lane : null, role: typeof rec.role === "string" ? rec.role : null, took: num(rec.took) });
     }
   }
   for (const tl of ev.lanes.values()) tl.sort((a, b) => a.ts - b.ts);
+  ev.log.sort((a, b) => a.ts - b.ts);
   return ev;
 }
 function report(run, agents, o) {
@@ -3957,6 +3966,8 @@ function report(run, agents, o) {
     return t;
   };
   const priced = o.rates.size > 0;
+  const firstTs = /* @__PURE__ */ new Map();
+  const causes = { waited: 0, other: 0, unmatched: 0, byCmd: /* @__PURE__ */ new Map() };
   for (const a of mine) {
     const groups = [total, at(roles, a.role)];
     if (a.lane !== null) groups.push(at(lanes, a.lane));
@@ -4039,6 +4050,21 @@ function report(run, agents, o) {
         lt.stage.set(stageKey, (lt.stage.get(stageKey) ?? 0) + weighted);
         lt.round.set(roundKey, (lt.round.get(roundKey) ?? 0) + weighted);
       }
+      if (r.ts !== null && a.lane !== null) firstTs.set(a.lane, Math.min(firstTs.get(a.lane) ?? r.ts, r.ts));
+      const cold = prev !== null && first.cacheWrite > first.context / 2;
+      if (cold && !miss) causes.other++;
+      if (miss && r.ts !== null) {
+        causes.waited++;
+        const lo = prev ?? -Infinity;
+        const log = o.events ? o.events.log.filter((e2) => e2.lane === a.lane && e2.ts > lo && e2.ts <= r.ts) : [];
+        const e = [...log].reverse().find((x) => x.role === a.role) ?? log[log.length - 1];
+        if (e) {
+          const c = causes.byCmd.get(e.cmd) ?? { misses: 0, waited: 0 };
+          c.misses++;
+          c.waited += e.took;
+          causes.byCmd.set(e.cmd, c);
+        } else if (o.events) causes.unmatched++;
+      }
       if (r.ts !== null) prev = r.ts;
     }
   }
@@ -4069,6 +4095,18 @@ function report(run, agents, o) {
   const laneRows = [...lanes.entries()].sort((x, y) => y[1].weighted - x[1].weighted || (x[0] < y[0] ? -1 : 1)).map(([lane2, t]) => {
     const r = { lane: lane2, ...row(t) };
     if (o.events) {
+      const mk = o.events.marks.get(lane2);
+      const tl = o.events.lanes.get(lane2) ?? [];
+      const rounds = tl.reduce((m, x) => Math.max(m, Number(x.round) || 0), 0);
+      const t0 = firstTs.get(lane2);
+      const merged = mk?.mergedTs != null;
+      r.merge = {
+        merged,
+        pr: mk?.pr ?? null,
+        rounds,
+        wall_secs: merged && t0 !== void 0 ? round(mk.mergedTs - t0, 1) : null,
+        pr_to_merge_secs: merged && mk.prTs != null ? round(mk.mergedTs - mk.prTs, 1) : null
+      };
       r.by_stage = Object.fromEntries([...t.stage.entries()].map(([k, v]) => [k, round(v, 2)]));
       r.by_round = Object.fromEntries([...t.round.entries()].map(([k, v]) => [k, round(v, 2)]));
     }
@@ -4097,6 +4135,26 @@ function report(run, agents, o) {
     lanes: laneRows,
     models: modelRows
   };
+  res.cache_miss_causes = {
+    after_wait: causes.waited,
+    other: causes.other,
+    ...o.events ? {
+      unmatched: causes.unmatched,
+      by_cmd: Object.fromEntries([...causes.byCmd.entries()].sort((x, y) => x[0] < y[0] ? -1 : 1).map(([k, c]) => [k, { misses: c.misses, wait_secs: round(c.waited, 1) }]))
+    } : {}
+  };
+  if (o.events) {
+    const done = laneRows.filter((l) => l.merge.merged);
+    const sum = (k) => done.reduce((n, l) => n + Number(l[k] ?? 0), 0);
+    const rs = done.reduce((n, l) => n + Number(l.merge.rounds), 0);
+    res.merge_summary = {
+      merged_prs: done.length,
+      rounds: rs,
+      weighted_per_merged_pr: done.length ? round(sum("weighted") / done.length, 2) : null,
+      ...priced ? { cost_per_merged_pr: done.length ? round(sum("cost") / done.length, 4) : null } : {},
+      rounds_per_merged_pr: done.length ? round(rs / done.length, 2) : null
+    };
+  }
   if (priced) res.unpriced_models = [...unpriced].sort();
   if (o.events) {
     res.events = {
@@ -4129,9 +4187,47 @@ function delta(a, b) {
   const rolesA = new Map(a.roles.map((r) => [r.role, r]));
   const rolesB = new Map(b.roles.map((r) => [r.role, r]));
   const names = [.../* @__PURE__ */ new Set([...rolesA.keys(), ...rolesB.keys()])].sort();
+  const modelsA = new Map(a.models.map((r) => [r.model, r]));
+  const modelsB = new Map(b.models.map((r) => [r.model, r]));
+  const modelNames = [.../* @__PURE__ */ new Set([...modelsA.keys(), ...modelsB.keys()])].sort();
+  const mdiff = (x, y) => ({
+    responses: Number(y?.responses ?? 0) - Number(x?.responses ?? 0),
+    weighted: round(Number(y?.weighted ?? 0) - Number(x?.weighted ?? 0), 2),
+    ...x?.cost !== void 0 || y?.cost !== void 0 ? { cost: round(Number(y?.cost ?? 0) - Number(x?.cost ?? 0), 4) } : {}
+  });
+  const side = (r, tw2) => r === void 0 ? null : {
+    turns: Number(r.turns ?? r.responses ?? 0),
+    weighted: Number(r.weighted ?? 0),
+    share: r.share !== void 0 ? Number(r.share) : tw2 ? round(Number(r.weighted ?? 0) / tw2, 4) : 0,
+    ...r.cost !== void 0 ? { cost: Number(r.cost) } : {}
+  };
+  const tw = (r) => Number(r.total.weighted ?? 0);
+  const trow = (kind, name, x, y) => {
+    const p = side(x, tw(a));
+    const q = side(y, tw(b));
+    const n = (v) => v ?? 0;
+    return {
+      kind,
+      name,
+      first: p,
+      second: q,
+      delta: {
+        turns: n(q?.turns) - n(p?.turns),
+        weighted: round(n(q?.weighted) - n(p?.weighted), 2),
+        share: round(n(q?.share) - n(p?.share), 4),
+        ...p?.cost !== void 0 || q?.cost !== void 0 ? { cost: round(n(q?.cost) - n(p?.cost), 4) } : {}
+      }
+    };
+  };
   return {
     total: diff2(a.total, b.total),
-    roles: names.map((role) => ({ role, ...diff2(rolesA.get(role), rolesB.get(role)) }))
+    roles: names.map((role) => ({ role, ...diff2(rolesA.get(role), rolesB.get(role)) })),
+    models: modelNames.map((model) => ({ model, ...mdiff(modelsA.get(model), modelsB.get(model)) })),
+    table: [
+      trow("total", "total", a.total, b.total),
+      ...names.map((n) => trow("role", n, rolesA.get(n), rolesB.get(n))),
+      ...modelNames.map((n) => trow("model", n, modelsA.get(n), modelsB.get(n)))
+    ]
   };
 }
 async function cmdMetrics(a, ctx) {
