@@ -71,6 +71,8 @@ export interface Profile {
   toolsDir?: string
   worktreeSetup?: string
   worktreeSetupWait?: number
+  /** Shell commands `lw recover` prints for the main session to run before it starts the Workflows (docs/profile.md). */
+  recoverCommands?: string[]
   /** Tool calls after which an implementation agent hands over to a fresh one (default 60). */
   checkpointCalls?: number
   /** Handovers per lane (default 6); the run arg wins. */

@@ -87,6 +87,10 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
   if (w !== null && w !== undefined && !(typeof w === 'number' && w >= 1 && w <= 540)) {
     errs.push("worktreeSetupWait must be a number of seconds from 1 to 540 (agents' Bash calls end at 600)")
   }
+  const rc = prof.recoverCommands
+  if (rc !== null && rc !== undefined && !(Array.isArray(rc) && rc.every((x) => typeof x === 'string' && x.trim() !== ''))) {
+    errs.push('recoverCommands must be a list of non-empty shell command strings')
+  }
   const ws = prof.waitSecs
   if (ws !== null && ws !== undefined && !(typeof ws === 'number' && Number.isInteger(ws) && ws >= 1 && ws <= MAX_WAIT)) {
     errs.push(`waitSecs must be a whole number of seconds from 1 to ${MAX_WAIT} (the CLI's longest wait)`)

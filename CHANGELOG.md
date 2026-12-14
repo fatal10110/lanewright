@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **`lw recover` (#130): one command to relaunch a run after its workflows died.** It refuses while a broker looks alive (`--force` overrides), clears the stop, picks the next epoch and prints the Workflow launches in order, with the profile's new `recoverCommands` to run first. It starts nothing itself.
+
 ## 0.6.4
 
 ### Fixed

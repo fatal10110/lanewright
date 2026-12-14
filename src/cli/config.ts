@@ -68,6 +68,8 @@ export class Config {
   branchPatternSource: string | null = null
   requiredChecks: unknown[] = []
   worktreeSetup: unknown = ''
+  /** Commands `lw recover` prints before the launches. */
+  recoverCommands: string[] = []
   /** Seconds one worktree call waits for the setup (0: the default). */
   worktreeSetupWait = 0
   /** Seconds the ci gate waits for the first check to start on a head (0: no grace). */
@@ -110,6 +112,7 @@ export class Config {
     }
     c.requiredChecks = Array.isArray(p.requiredChecks) ? [...p.requiredChecks] : []
     c.worktreeSetup = pyTruthy(p.worktreeSetup) ? p.worktreeSetup : ''
+    c.recoverCommands = Array.isArray(p.recoverCommands) ? p.recoverCommands.filter((x): x is string => typeof x === 'string') : []
     const w = p.worktreeSetupWait
     c.worktreeSetupWait = typeof w === 'number' && w > 0 ? w : 0 // a bool is not a number here
     const g = p.ciGraceSecs

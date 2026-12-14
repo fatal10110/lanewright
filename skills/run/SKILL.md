@@ -271,6 +271,12 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   DRAIN), then launch the same Workflows with a **new `epoch`**, in a turn whose user message asks
   for the resume (Step 3). Never use `resumeFromRunId`. Finished lanes are
   skipped; active lanes get replacement agents that rebuild from the worklog, reviews and PR.
+- **Recover** when the workflows died and nothing is left to wind down: `lw recover --run <run>`
+  (`--epoch`, `--workers w1,w2` for a graph run no worker claimed in, `--force` when a broker's alive
+  marker is under an hour old). It clears STOP and DRAIN, picks the next epoch and prints `commands` (the
+  profile's `recoverCommands`: run them first) and `invocations` (merger first, then each worker or track,
+  `probe` true only for the first). It starts nothing: start each Workflow yourself with those `args`
+  plus `plan` and `profile` (the JSON in `plan_file` and `profile_file`), in a turn whose user message asks for the resume.
 - **Upgrading the plugin under a run** (for example 0.1.x, the Python CLI, to 0.2.0, the Node CLI):
   `lw stop --run <run> --drain`, wait until every workflow of the run has ended, update the plugin,
   run `lw profile --write` again with the updated plugin, `lw resume --run <run>`, then relaunch with

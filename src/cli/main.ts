@@ -15,6 +15,7 @@ import { adoptSilently } from './adopt.ts'
 import { cmdAgents } from './agents.ts'
 import { cmdAnswer, cmdAnswerWait, cmdAsk, cmdRequest, cmdRetire, cmdTake } from './brokers.ts'
 import { cmdBarrier, cmdFinishTrack, cmdLock, cmdPause, cmdResume, cmdStop, cmdStopcheck } from './coord.ts'
+import { cmdRecover } from './recover.ts'
 import { CliError, UsageError } from './errors.ts'
 import { cmdExec } from './exec.ts'
 import { cmdGate, cmdOwnerApprove } from './gates.ts'
@@ -53,6 +54,7 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   'finish-track': cmdFinishTrack,
   stop: cmdStop,
   resume: cmdResume,
+  recover: cmdRecover,
   stopcheck: cmdStopcheck,
   pause: cmdPause,
   validate: cmdValidate,
