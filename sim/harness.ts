@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { main } from '../src/engine/main.ts'
 import type { Agent, Runtime } from '../src/engine/runtime.ts'
-import { CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, OWNER_LANDS, REFUSED, RELAYED, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
+import { CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, NO_MERGER, OWNER_LANDS, REFUSED, RELAYED, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
 import { claimGrant } from '../src/shared/names.ts'
 
 export const tick = (ms = 2) => new Promise<void>(r => setTimeout(r, ms))
@@ -22,7 +22,7 @@ type Mailbox = { impl: Msg[], review: Msg[], wake: Partial<Record<Box, (() => vo
 export type World = ReturnType<typeof world>
 
 // The scenario object `scen` holds the knobs ($take, $status, $stop, ...; per slug reviewRounds,
-// merges, implDies, ...) and collects what the fakes saw ($delivered, $coord, $watches, ...).
+// merges (merged, conflict, ci_failed, no_merger, ...), implDies, ...) and collects what the fakes saw ($delivered, $coord, $watches, ...).
 export function world(cap: number, scen: any) {
   const boxes: Record<string, Mailbox> = {}
   const state: Record<string, any> = {}
@@ -140,6 +140,14 @@ export function world(cap: number, scen: any) {
         // An owner lane's clean gate check (ready) becomes a request to the owner. The PR stays open.
         const st = out === 'ready' && prompt.includes(OWNER_LANDS) ? 'awaiting_owner' : out
         post(slug, 'impl', 'final', { reason: st }); set(slug, { status: st, pr: sc.pr || 100 }); return { status: st, pr_number: sc.pr || 100, rounds: r.round, summary: '' }
+      }
+      // no_merger: every merge request found no merge broker; the review agent does what its prompt says.
+      if (out === 'no_merger') {
+        const st = prompt.includes(`--set status=stopped --set '${NO_MERGER}'`) ? 'stopped' : 'failed'
+        post(slug, 'impl', 'final', { reason: st }); set(slug, { status: st, ...(st === 'stopped' ? { notes: NO_MERGER.slice('notes='.length) } : {}) })
+        // The summary its prompt names, which tells the engine only this lane waits for a relaunch.
+        const summary = st === 'stopped' ? (prompt.match(/return status stopped with summary "([^"]*)"/) || [])[1] || '' : ''
+        return { status: st, pr_number: sc.pr || 100, rounds: r.round, summary }
       }
       if (out === 'ci_failed') post(slug, 'impl', 'ci', { file: 'c1' })
       if (out === 'conflict') post(slug, 'impl', 'conflict', { notes: 'x' })
@@ -371,7 +379,8 @@ export function world(cap: number, scen: any) {
     // A lane pending on deps that (transitively) wait on an overlap waits with them (plan order is dep order).
     for (const l of depPending) {
       const open = (l.deps || []).filter((d: string) => !['merged', 'no_change'].includes(st(d)))
-      if (open.every((d: string) => waiting.has(d))) { waiting.add(l.slug); waits.push(`${l.slug} waits on ${open.join(', ')} (dep)`) }
+      // A dep that ended stopped in this epoch (claimed, done) is resumed only by a relaunch (#136).
+      if (open.every((d: string) => waiting.has(d) || (st(d) === 'stopped' && claimed[d] === 'done'))) { waiting.add(l.slug); waits.push(`${l.slug} waits on ${open.join(', ')} (dep)`) }
     }
     if (!running.length && lanes.filter(l => !claimed[l.slug] && !st(l.slug)).length <= waits.length) return { done: true, skipped, ...(waits.length ? { waiting_on: waits } : {}) }
     await tick(3)

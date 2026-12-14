@@ -167,3 +167,15 @@ test('outside_touches is reported only for a lane that declares touches', (t) =>
   c.put('n', { status: 'active', touched: ['README.md'], claim: { worker: 'w2', epoch: '1' } })
   assert.deepEqual(c.cli(['status', '--run', 'r']).outside_touches, { a: ['README.md'] })
 })
+
+// #136: a lane that ended stopped in this epoch (its review agent found no merge broker) is resumed
+// only by a relaunch: a lane behind it waits for a later epoch, and the worker finishes.
+test('a lane behind a dep that ended stopped in this epoch waits: the claim ends done, the dep is resumed in the next epoch', (t) => {
+  const c = new HoldCase(t)
+  c.plan([lane('a'), lane('b', { deps: ['a'] }), lane('c', { deps: ['b'] })])
+  c.put('a', { status: 'stopped', stage: 'merge', pr: 7, notes: 'merge broker not running', claim: { worker: 'w1', epoch: '1', done: true } })
+  assert.deepEqual(c.claim('w1', '--epoch', '1'), { done: true, skipped: [], waiting_owner: [], waiting_on: ['b waits on a (dep)', 'c waits on b (dep)'] },
+    'b and c are neither skipped nor claimed forever')
+  assert.equal(c.st('b').status, undefined, 'b stays pending')
+  assert.equal(c.claim('w1', '--epoch', '2').lane, 'a', 'a relaunch resumes the stopped lane')
+})

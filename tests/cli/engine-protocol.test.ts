@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { AUTHORITATIVE, CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, LANE_BRIEF, MERGED_OUTSIDE, OWNER_LANDS, REFUSED, RELAYED, RESUME, ROUND_LIMIT } from '../../src/shared/protocol.ts'
+import { AUTHORITATIVE, CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, LANE_BRIEF, MERGED_OUTSIDE, NO_MERGER, OWNER_LANDS, REFUSED, RELAYED, RESUME, ROUND_LIMIT } from '../../src/shared/protocol.ts'
 import { callAgent } from '../../src/engine/agents.ts'
 import { buildConfig, needsOwner } from '../../src/engine/context.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from '../../src/engine/prompts/lane.ts'
@@ -31,6 +31,8 @@ for (const shape of SHAPES) {
     assert.ok(rev.includes(ROUND_LIMIT(11) + ' {"reason":"unresolved"}') && rev.includes('\n' + RESUME))
     // An owner lane's review agent in a PR run has the merged rule the fake review agent looks for.
     assert.equal(rev.includes('\n   ' + MERGED_OUTSIDE + ';'), needsOwner(c, L) && !c.LOCAL)
+    // A review agent whose merge requests find no merge broker ends the lane stopped (#136).
+    assert.equal(rev.includes(`--set status=stopped --set '${NO_MERGER}' and return status stopped`), true)
     // The fake review agent tells an owner lane by this sentence.
     assert.equal(rev.includes(`- ${OWNER_LANDS}, so your request never merges`), needsOwner(c, L))
     assert.match(deliverFinalPrompt(c, L, { reason: 'stalled' }), new RegExp(`${reEscape(FINAL_ONCE)} '(.*?)'`))
@@ -42,17 +44,17 @@ for (const shape of SHAPES) {
   })
 }
 
-// The fakes match RESUME, CHECKPOINTS, ROUND_LIMIT, FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, OWNER_LANDS and RELAYED; scenarios assert LANE_BRIEF and
+// The fakes match RESUME, CHECKPOINTS, ROUND_LIMIT, FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, OWNER_LANDS, RELAYED and NO_MERGER; scenarios assert LANE_BRIEF and
 // AUTHORITATIVE in the prompts. Each must come from protocol.ts and be used, never spelled out.
 test('the simulation imports and uses every marker', () => {
   const imp = SIM.match(/^import \{([^}]*)\} from '\.\.\/src\/shared\/protocol\.ts'$/m)
   assert.ok(imp, 'sim/harness.ts imports its markers from src/shared/protocol.ts')
   const rest = SIM.replace(imp[0], '')
-  for (const name of ['RESUME', 'CHECKPOINTS', 'ROUND_LIMIT', 'FINAL_ONCE', 'GIVE_UP_ONCE', 'MERGED_OUTSIDE', 'OWNER_LANDS', 'RELAYED']) {
+  for (const name of ['RESUME', 'CHECKPOINTS', 'ROUND_LIMIT', 'FINAL_ONCE', 'GIVE_UP_ONCE', 'MERGED_OUTSIDE', 'OWNER_LANDS', 'RELAYED', 'NO_MERGER']) {
     assert.ok(imp[1].split(',').map((s) => s.trim()).includes(name), `sim/harness.ts does not import ${name}`)
     assert.ok(new RegExp(`\\b${name}\\b`).test(rest), `sim/harness.ts imports ${name} but never matches it`)
   }
-  for (const m of [RESUME.trim(), CHECKPOINTS, ROUND_LIMIT('(\\d+)'), FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, OWNER_LANDS, RELAYED.trim()]) {
+  for (const m of [RESUME.trim(), CHECKPOINTS, ROUND_LIMIT('(\\d+)'), FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, OWNER_LANDS, RELAYED.trim(), NO_MERGER]) {
     assert.ok(!rest.includes(m) && !rest.includes(reEscape(m)), `sim/harness.ts spells out ${JSON.stringify(m)} instead of importing it`)
   }
   const scenarios = readdirSync(new URL('../../sim/scenarios/', import.meta.url)).filter((f) => f.endsWith('.test.ts'))

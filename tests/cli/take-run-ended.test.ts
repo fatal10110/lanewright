@@ -99,3 +99,40 @@ test('a call shorter than two polls (the engine confirm wait) still stops when t
   c.put('a', { status: 'active', stage: 'merge' })
   assert.deepEqual(c.take([], 0.2), { events: [], timeout: true, stop: false })
 })
+
+// #136: in a graph run, a skipped lane whose deps have landed since is started by a worker's next
+// claim, and will ask for its merge: the merger does not end on it while a listed worker runs.
+const graph = (c: TakeCase, lanes: Array<{ slug: string, deps?: string[] }>) =>
+  writeJson(join(c.state, 'r', 'plan.json'), { lanes: lanes.map((l) => ({ issues: [1], ...l })) })
+
+test('graph: a skipped lane whose dep has landed holds the merger while a listed worker has not finished', (t) => {
+  const c = new TakeCase(t)
+  graph(c, [{ slug: 'a' }, { slug: 'b', deps: ['a'] }, { slug: 'c', deps: ['b'] }])
+  c.put('a', { status: 'merged' })
+  c.put('b', { status: 'skipped', notes: 'deps did not land: a' })
+  c.put('c', { status: 'skipped', notes: 'deps did not land: b' })
+  assert.deepEqual(c.take(['--tracks', 'w1'], 0.5), { events: [], timeout: true, stop: false }, 'b and c run at w1\'s next claim')
+  c.cli(['finish-track', '--run', 'r', '--epoch', '1', '--track', 'w1'])
+  assert.equal(c.take(['--tracks', 'w1']).stop, true, 'once every worker finished, nothing will start them in this epoch')
+})
+
+test('graph: a skipped lane behind a dead dep does not hold the merger; a take without --tracks keeps the lane-only rule', (t) => {
+  const c = new TakeCase(t)
+  graph(c, [{ slug: 'a' }, { slug: 'b', deps: ['a'] }, { slug: 'c', deps: ['b'] }, { slug: 'd' }])
+  c.put('a', { status: 'failed' })
+  c.put('b', { status: 'skipped', notes: 'deps did not land: a' })
+  c.put('c', { status: 'skipped', notes: 'deps did not land: b' })
+  c.put('d', { status: 'merged' })
+  assert.equal(c.take(['--tracks', 'w1']).stop, true, 'a failed dep: b and c stay skipped')
+  c.put('a', { status: 'merged' })
+  assert.equal(c.take([]).stop, true, 'no worker list: the lane-only rule, as before (#123)')
+  assert.equal(c.take(['--tracks', 'w1'], 0.5).stop, false)
+})
+
+test('waves: a skipped lane waits for a new epoch, so it never holds the merger', (t) => {
+  const c = new TakeCase(t)
+  writeJson(join(c.state, 'r', 'plan.json'), { tracks: ['A'], waves: [{ name: '1', lanes: [{ slug: 'a', track: 'A', issues: [1] }, { slug: 'b', track: 'A', issues: [2], deps: ['a'] }] }] })
+  c.put('a', { status: 'merged' })
+  c.put('b', { status: 'skipped' })
+  assert.equal(c.take(['--tracks', 'A']).stop, true)
+})

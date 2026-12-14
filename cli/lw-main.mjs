@@ -1667,13 +1667,14 @@ async function claimOnce(a, ctx, plan, retry, holding, budget) {
     }, budget);
     return claimAnswer(a, s, by.get(s), prev, retried, { skipped });
   }
+  const stoppedHere = (d) => status(d) === "stopped" && worked(d);
   const memoWaiting = /* @__PURE__ */ new Map();
   const waiting = (s) => {
     let v = memoWaiting.get(s);
     if (v === void 0) {
       memoWaiting.set(s, false);
       const ds = depWaits.get(s);
-      v = waits.has(s) || ds !== void 0 && pending.includes(s) && ds.every((d) => pending.includes(d) && waiting(d));
+      v = waits.has(s) || ds !== void 0 && pending.includes(s) && ds.every((d) => pending.includes(d) && waiting(d) || stoppedHere(d));
       memoWaiting.set(s, v);
     }
     return v;
@@ -1960,6 +1961,23 @@ function trackDir(ctx, run, epoch2) {
 }
 function tracksFinished(ctx, run, epoch2, tracks) {
   return tracks.every((t) => exists(join9(trackDir(ctx, run, epoch2), `${check(t, NAME_RE, "track")}.finished`)));
+}
+function recoverableLanes(ctx, run, stateOf = new Map(allStates(ctx, run))) {
+  const plan = runPlan(ctx, run);
+  if (!Object.hasOwn(plan, "lanes")) return [];
+  const deps = new Map(planLanes(plan).filter(isObj2).map((l) => [String(l.slug), Array.isArray(l.deps) ? l.deps.map(String) : []]));
+  const status = (s) => String(stateOf.get(s)?.status ?? "");
+  const memo = /* @__PURE__ */ new Map();
+  const recoverable = (s) => {
+    let v = memo.get(s);
+    if (v === void 0) {
+      memo.set(s, false);
+      v = status(s) === "skipped" && (deps.get(s) ?? []).every((d) => SATISFIED.has(status(d)) || !FINISHED.has(status(d)) || recoverable(d));
+      memo.set(s, v);
+    }
+    return v;
+  };
+  return [...deps.keys()].filter(recoverable);
 }
 function runEnded(ctx, run, stateOf = new Map(allStates(ctx, run))) {
   const slugs = planLanes(runPlan(ctx, run)).filter(isObj2).map((l) => String(l.slug));
@@ -2300,7 +2318,9 @@ async function cmdTake(a, ctx) {
       out(ctx, { events: [], timeout: false, stop: false, helpers: true });
       return;
     }
-    endedPolls = runEnded(ctx, a.run) && !helperOrphaned(ctx, a.run, ["merge"]) ? endedPolls + 1 : 0;
+    const states = new Map(allStates(ctx, a.run));
+    const recovering = () => tracks.length > 0 && !tracksFinished(ctx, a.run, a.epoch, tracks) && recoverableLanes(ctx, a.run, states).length > 0;
+    endedPolls = runEnded(ctx, a.run, states) && !recovering() && !helperOrphaned(ctx, a.run, ["merge"]) ? endedPolls + 1 : 0;
     if (stopRequested(ctx, a.run)) {
       out(ctx, { events: [], timeout: false, stop: true });
       return;
@@ -3501,6 +3521,8 @@ import { join as join17 } from "node:path";
 // src/shared/protocol.ts
 var HELPER_READS = "Read the request file";
 var DELIVER_WRITES = "Deliver a helper answer. Use the Write tool to create";
+var NO_MERGER_NOTE = "merge broker not running";
+var NO_MERGER = `notes=${NO_MERGER_NOTE}`;
 
 // src/cli/metrics-report.ts
 var isObj3 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
