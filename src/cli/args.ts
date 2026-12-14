@@ -241,7 +241,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--w-cache-read', type: 'float', default: 0.1, help: 'weight of a cache read token' },
     { name: '--w-cache-write', type: 'float', default: 1.25, help: 'weight of a cache write token' },
     { name: '--w-output', type: 'float', default: 5, help: 'weight of an output token' }] },
-  { name: 'watch', help: 'wait for the next change of a run (a lane ended, its first PR, a wait on a holder, the run end)', args: [wait()] },
+  { name: 'watch', help: 'wait for the next change of a run (a lane ended, its first PR, a wait on a holder, a merge agent that did not answer, the run end)', args: [wait()] },
   { name: 'ask', help: 'ask a helper agent through the helper broker', args: [
     { name: '--from', dest: 'sender', required: true, help: '<lane>/<role>' }, { name: '--type', required: true },
     { name: '--question', required: true, help: 'text, or - for stdin' }, { name: '--worktree' }, wait(), { name: '--nowait', type: 'flag' }] },

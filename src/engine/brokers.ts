@@ -10,6 +10,7 @@ import { LINES_SCHEMA, MERGE_SCHEMA, RETIRE_SCHEMA, TAKE_SCHEMA, WRITTEN_SCHEMA,
 import { needsOwner, type RunContext } from './context.ts'
 import { deliverPrompt, helperPrompt, mergePrompt, retirePrompt, takePrompt } from './prompts/broker.ts'
 import { stopPrompt } from './prompts/coord.ts'
+import { MERGE_RETRY_NOTES } from '../shared/names.ts'
 
 export async function deliverAnswer(ctx: RunContext, id: any, text: any, phaseName: any) {
   const { M, RETAKE, rt: { log } } = ctx
@@ -114,7 +115,7 @@ export async function mergerMain(ctx: RunContext) {
       const how = needsOwner(ctx, L) ? (role === 'owner' ? 'owner' : 'gate') : 'merge'
       const m = await agentAs(ctx, 'merge', mergePrompt(ctx, ev, L, how), { label: `merge:${slug}`, phase: 'Merge', model: M.merge, schema: MERGE_SCHEMA })
         .catch(e => { log(`merger: merge agent for ${slug} failed: ${String(e).slice(0, 200)}`); return null })
-      if (!m || !m.answered) await deliverAnswer(ctx, ev.id, JSON.stringify({ status: 'retry', notes: 'merge agent ' + (m ? 'did not answer' : 'failed') }), 'Merge')
+      if (!m || !m.answered) await deliverAnswer(ctx, ev.id, JSON.stringify({ status: 'retry', notes: MERGE_RETRY_NOTES[m ? 0 : 1] }), 'Merge')
       handled.push(`${slug}: ${m ? m.status : 'failed'}`)
       log(`merger: ${slug} ${m ? m.status : 'failed'}${m && m.merge_sha ? ' ' + m.merge_sha : ''}`)
     }

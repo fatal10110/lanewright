@@ -91,3 +91,6 @@ export function normalizeGates(gates: unknown, integrate: unknown = 'squash'): G
     return r
   })
 }
+
+/** The notes of the retry answer the merger gives when a merge agent did not answer or failed; lw watch reports them. */
+export const MERGE_RETRY_NOTES = ['merge agent did not answer', 'merge agent failed'] as const

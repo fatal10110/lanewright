@@ -106,6 +106,7 @@ ${lane}`;
       return r;
     });
   }
+  var MERGE_RETRY_NOTES = ["merge agent did not answer", "merge agent failed"];
 
   // src/shared/models.ts
   var ROLE_EFFORTS = { coord: "low", deliver: "low", merge: "low", brief: "low", scout: "low", runner: "low" };
@@ -891,7 +892,7 @@ Return lines [] and retired set to the "retired" value of the JSON it printed. I
           log(`merger: merge agent for ${slug} failed: ${String(e).slice(0, 200)}`);
           return null;
         });
-        if (!m || !m.answered) await deliverAnswer(ctx, ev.id, JSON.stringify({ status: "retry", notes: "merge agent " + (m ? "did not answer" : "failed") }), "Merge");
+        if (!m || !m.answered) await deliverAnswer(ctx, ev.id, JSON.stringify({ status: "retry", notes: MERGE_RETRY_NOTES[m ? 0 : 1] }), "Merge");
         handled.push(`${slug}: ${m ? m.status : "failed"}`);
         log(`merger: ${slug} ${m ? m.status : "failed"}${m && m.merge_sha ? " " + m.merge_sha : ""}`);
       }

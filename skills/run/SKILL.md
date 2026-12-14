@@ -228,7 +228,9 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   one JSON object and exits: `{"changes": [...], "ended": bool, "timeout": bool}`. A change is
   `{lane, event, status, stage, pr, round}` (plus `notes`, or `waits_on`) with `event` one of
   `status` (a lane reached a status other than active or claimed), `pr` (an active lane got its
-  first PR) or `waiting` (a lane waits on a holder that has not merged: the same text as
+  first PR), `merge_retry` (a merge request was answered `retry` because its merge agent did not
+  answer or failed, with `id` and `notes`; the lane stays active and the merger retries, so tell
+  the user it is a failed merge step, not an owner wait) or `waiting` (a lane waits on a holder that has not merged: the same text as
   `lw status`'s `waits_on`). `ended` is true when every planned lane is finished (a stopped lane is
   not: a relaunch resumes it); `timeout` is true when `--wait` (at most 570 s, default 570) ran out
   with nothing new; a stopping run returns with `"stop": true`. The cursor `<state>/<run>/watch.json` keeps a change from being
