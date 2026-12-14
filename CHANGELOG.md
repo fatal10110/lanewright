@@ -1,9 +1,35 @@
 # Changelog
 
-## Unreleased
+## 0.6.5
 
 ### Added
 - **`lw recover` (#130): one command to relaunch a run after its workflows died.** It refuses while a broker looks alive (`--force` overrides), clears the stop, picks the next epoch and prints the Workflow launches in order, with the profile's new `recoverCommands` to run first. It starts nothing itself.
+- **`lw watch` shows a merge that was put back (#132).** When a merge agent does not answer or fails, the
+  merger answers the lane's request `retry`. `lw watch` now reports that once, as a `merge_retry` event with the
+  request id and the reason, so a merge that did not happen no longer looks like an ordinary wait.
+- **`lw metrics` answers the next questions about a run (#131).** Each lane now shows whether it merged, its PR,
+  its review rounds, its wall time and the time from PR to merge, and a summary gives the merged PRs, the rounds
+  and the cost per merged PR. A new `cache_miss_causes` section tells misses after a long wait from other misses
+  and names the last `lw` call before each one. `--compare` adds a side-by-side table with the differences for the
+  totals, roles and models. The timings need the run's event log (`metrics.jsonl`). Only new fields were added.
+
+### Fixed
+- **Merge agents no longer take an issue number for the PR number (#133).** The prompts now write issues as
+  "issue #12" and the PR as `<pr>`. A merge agent also handles a PR that someone merged or closed by hand: it reads
+  the PR again after the gates, a PR merged outside the run ends the lane merged (so its dependents run), and a PR
+  closed without merging ends it `merge_blocked` with that reason.
+- **A message typed in the launch turn no longer steers the run's agents (#132).** The Workflow tool shows every
+  agent that message as a request that wins over its task; once, a "status" kept a merge agent from merging. Every
+  agent's task now opens with a line saying the message was for the main session and does not change the task, and
+  the run skill launches or relaunches only in a turn that asks for it.
+- **A skipped lane that becomes ready late no longer finds the merger gone (#136).** In a dependency-graph run the
+  merger now waits while a worker can still start a skipped lane whose deps have landed. A lane whose merge
+  requests still find no merger ends `stopped`, not `failed`: a relaunch resumes it at its merge, and the worker
+  goes on with its other lanes meanwhile.
+- **`lw metrics` puts more agents under the right lane (part of #129).** Coordinator, take and deliver agents no
+  longer show up as made-up lanes, helper agents count for the lane that asked for them, and with an event log
+  every lane row has `by_stage` and `by_round`. Agents of a relaunched run can still show up as role "unknown":
+  #129 stays open for that.
 
 ## 0.6.4
 
