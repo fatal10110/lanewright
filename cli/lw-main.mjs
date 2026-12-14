@@ -62,6 +62,7 @@ function normalizeGates(gates, integrate = "squash") {
     return r;
   });
 }
+var MERGE_RETRY_NOTES = ["merge agent did not answer", "merge agent failed"];
 
 // src/cli/errors.ts
 var CliError = class extends Error {
@@ -470,7 +471,7 @@ var COMMANDS = [
     { name: "--w-cache-write", type: "float", default: 1.25, help: "weight of a cache write token" },
     { name: "--w-output", type: "float", default: 5, help: "weight of an output token" }
   ] },
-  { name: "watch", help: "wait for the next change of a run (a lane ended, its first PR, a wait on a holder, the run end)", args: [wait()] },
+  { name: "watch", help: "wait for the next change of a run (a lane ended, its first PR, a wait on a holder, a merge agent that did not answer, the run end)", args: [wait()] },
   { name: "ask", help: "ask a helper agent through the helper broker", args: [
     { name: "--from", dest: "sender", required: true, help: "<lane>/<role>" },
     { name: "--type", required: true },
@@ -4409,36 +4410,66 @@ async function cmdProfile(a, ctx) {
 }
 
 // src/cli/watch.ts
+import { existsSync as existsSync2, readdirSync as readdirSync6, readFileSync as readFileSync11 } from "node:fs";
 import { join as join20 } from "node:path";
 var RUNNING = /* @__PURE__ */ new Set(["active", "claimed"]);
 var str = (v) => v === null || v === void 0 ? "" : pyStr(v);
-function snapshot(st, stateOf) {
+function snapshot(st, stateOf, retries) {
   const w = asObj(st.waits_on);
   const blocker = str(w.lane);
   const waiting = blocker && !FINISHED.has(st.status) && !SATISFIED.has(stateOf.get(blocker)?.status);
   return {
     status: unclaimed(st) ? "" : str(pyGet(st, "status", "active")),
     pr: str(st.pr),
-    waits: waiting ? `${blocker}: ${str(w.why)}` : ""
+    waits: waiting ? `${blocker}: ${str(w.why)}` : "",
+    retries: retries.map((r) => r.id).join(",")
   };
 }
-function diff(states, cursor) {
+function mergeRetries(ctx, run) {
+  const by = /* @__PURE__ */ new Map();
+  const run_ = runDir(ctx, run);
+  const dir = join20(run_, "answers");
+  if (!existsSync2(dir)) return by;
+  for (const f of readdirSync6(dir).sort()) {
+    if (!f.endsWith(".md")) continue;
+    const id = f.slice(0, -3);
+    let notes = "";
+    try {
+      const a = asObj(JSON.parse(readFileSync11(join20(dir, f), "utf8")));
+      if (a.status !== "retry" || !MERGE_RETRY_NOTES.includes(a.notes)) continue;
+      notes = a.notes;
+    } catch {
+      continue;
+    }
+    const req = asObj(readJson(join20(run_, "requests", "taken", `${id}.json`), {}));
+    const lane2 = str(req.from).split("/")[0];
+    if (!lane2) continue;
+    by.set(lane2, [...by.get(lane2) ?? [], { id, notes }]);
+  }
+  return by;
+}
+function diff(states, cursor, retries) {
   const stateOf = new Map(states);
   const changes = [];
   const next = {};
   for (const [slug, st] of states) {
-    const now = snapshot(st, stateOf);
+    const laneRetries = retries.get(slug) ?? [];
+    const now = snapshot(st, stateOf, laneRetries);
     const was = asObj(cursor[slug]);
+    const known = typeof was.retries === "string" ? was.retries.split(",") : laneRetries.map((r) => r.id);
+    const fresh = laneRetries.filter((r) => !known.includes(r.id));
     next[slug] = now;
     let event = "";
     if (now.status && !RUNNING.has(now.status) && now.status !== was.status) event = "status";
     else if (now.status && RUNNING.has(now.status) && now.pr && now.pr !== was.pr) event = "pr";
     else if (now.waits && now.waits !== was.waits) event = "waiting";
+    else if (fresh.length) event = "merge_retry";
     if (!event) continue;
     const c = { lane: slug, event, status: now.status || "pending" };
     for (const k of ["stage", "pr", "round"]) if (st[k] !== void 0 && st[k] !== null && st[k] !== "") c[k] = st[k];
     if (now.waits) c.waits_on = now.waits;
     if (event === "status" && st.notes) c.notes = st.notes;
+    if (event === "merge_retry") Object.assign(c, fresh[fresh.length - 1]);
     changes.push(c);
   }
   return { changes, next };
@@ -4451,7 +4482,7 @@ async function cmdWatch(a, ctx) {
     const found = await budget.with(join20(runDir(ctx, a.run), "watch.lock"), () => {
       const states = allStates(ctx, a.run);
       const cursor = asObj(readJson(cursorFile, {}));
-      const { changes, next } = diff(states, cursor);
+      const { changes, next } = diff(states, cursor, mergeRetries(ctx, a.run));
       const ended = runEnded(ctx, a.run, new Map(states));
       const stored = pyJson(pySortKeys(next), 1);
       if (stored !== pyJson(pySortKeys(cursor), 1)) writeAtomic(cursorFile, stored);

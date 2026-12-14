@@ -3,7 +3,9 @@
 // watcher run in the background wakes the caller for each lane that ended, opened its first PR or
 // waits on an unmerged holder. A cursor (<run>/watch.json) remembers what was reported, so the
 // next call reports only what is new.
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { MERGE_RETRY_NOTES } from '../shared/names.ts'
 import { FINISHED, SATISFIED } from '../shared/status.ts'
 import type { Args } from './args.ts'
 import { readJson, writeAtomic } from './fsx.ts'
@@ -19,12 +21,15 @@ import { LockBudget, nowSecs, poll, waitSecs } from './wait.ts'
 const RUNNING = new Set(['active', 'claimed'])
 
 /** What the cursor remembers of one lane. */
-interface Seen { status: string, pr: string, waits: string }
+interface Seen { status: string, pr: string, waits: string, retries: string }
+
+/** A merge request answered retry because its merge agent did not answer or failed. */
+interface Retry { id: string, notes: string }
 
 const str = (v: unknown): string => (v === null || v === undefined ? '' : pyStr(v))
 
 /** One lane's state as the watcher compares it; `waits` is what lw status prints for it ('' when none). */
-function snapshot(st: Obj, stateOf: ReadonlyMap<string, Obj>): Seen {
+function snapshot(st: Obj, stateOf: ReadonlyMap<string, Obj>, retries: readonly Retry[]): Seen {
   const w = asObj(st.waits_on)
   const blocker = str(w.lane)
   const waiting = blocker && !FINISHED.has(st.status as string) && !SATISFIED.has(stateOf.get(blocker)?.status as string)
@@ -32,27 +37,57 @@ function snapshot(st: Obj, stateOf: ReadonlyMap<string, Obj>): Seen {
     status: unclaimed(st) ? '' : str(pyGet(st, 'status', 'active')),
     pr: str(st.pr),
     waits: waiting ? `${blocker}: ${str(w.why)}` : '',
+    retries: retries.map((r) => r.id).join(','),
   }
 }
 
+/** The merge requests of a run answered retry for a merge agent that did not answer, by lane. */
+function mergeRetries(ctx: Ctx, run: unknown): Map<string, Retry[]> {
+  const by = new Map<string, Retry[]>()
+  const run_ = runDir(ctx, run)
+  const dir = join(run_, 'answers')
+  if (!existsSync(dir)) return by
+  for (const f of readdirSync(dir).sort()) {
+    if (!f.endsWith('.md')) continue
+    const id = f.slice(0, -3)
+    let notes = ''
+    try {
+      const a = asObj(JSON.parse(readFileSync(join(dir, f), 'utf8')))
+      if (a.status !== 'retry' || !(MERGE_RETRY_NOTES as readonly unknown[]).includes(a.notes)) continue
+      notes = a.notes as string
+    } catch { continue }
+    const req = asObj(readJson(join(run_, 'requests', 'taken', `${id}.json`), {}))
+    const lane = str(req.from).split('/')[0]
+    if (!lane) continue
+    by.set(lane, [...(by.get(lane) ?? []), { id, notes }])
+  }
+  return by
+}
+
 /** The changes since the cursor, and the cursor to store once they are reported. */
-function diff(states: ReadonlyArray<[string, Obj]>, cursor: Obj): { changes: Obj[], next: Obj } {
+function diff(states: ReadonlyArray<[string, Obj]>, cursor: Obj, retries: ReadonlyMap<string, readonly Retry[]>): { changes: Obj[], next: Obj } {
   const stateOf = new Map(states)
   const changes: Obj[] = []
   const next: Obj = {}
   for (const [slug, st] of states) {
-    const now = snapshot(st, stateOf)
+    const laneRetries = retries.get(slug) ?? []
+    const now = snapshot(st, stateOf, laneRetries)
     const was = asObj(cursor[slug])
+    // A cursor from before this event has no `retries`: its answers are history, not news.
+    const known = typeof was.retries === 'string' ? was.retries.split(',') : laneRetries.map((r) => r.id)
+    const fresh = laneRetries.filter((r) => !known.includes(r.id))
     next[slug] = now
     let event = ''
     if (now.status && !RUNNING.has(now.status) && now.status !== was.status) event = 'status'
     else if (now.status && RUNNING.has(now.status) && now.pr && now.pr !== was.pr) event = 'pr'
     else if (now.waits && now.waits !== was.waits) event = 'waiting'
+    else if (fresh.length) event = 'merge_retry'
     if (!event) continue
     const c: Obj = { lane: slug, event, status: now.status || 'pending' }
     for (const k of ['stage', 'pr', 'round']) if (st[k] !== undefined && st[k] !== null && st[k] !== '') c[k] = st[k]
     if (now.waits) c.waits_on = now.waits
     if (event === 'status' && st.notes) c.notes = st.notes
+    if (event === 'merge_retry') Object.assign(c, fresh[fresh.length - 1])
     changes.push(c)
   }
   return { changes, next }
@@ -60,7 +95,8 @@ function diff(states: ReadonlyArray<[string, Obj]>, cursor: Obj): { changes: Obj
 
 /**
  * Wait up to --wait seconds for a lane to reach a status other than active/claimed, an active lane to
- * get its first PR, a lane to wait on an unmerged holder (lw status's waits_on), or the run to end;
+ * get its first PR, a lane to wait on an unmerged holder (lw status's waits_on), a merge request answered retry because
+ * its merge agent did not answer or failed (event merge_retry; an active lane's status does not change), or the run to end;
  * print {changes, ended, timeout} once. The first call reports every lane already past active.
  */
 export async function cmdWatch(a: Args, ctx: Ctx): Promise<void> {
@@ -71,7 +107,7 @@ export async function cmdWatch(a: Args, ctx: Ctx): Promise<void> {
     const found = await budget.with(join(runDir(ctx, a.run), 'watch.lock'), () => {
       const states = allStates(ctx, a.run)
       const cursor = asObj(readJson(cursorFile, {}))
-      const { changes, next } = diff(states, cursor)
+      const { changes, next } = diff(states, cursor, mergeRetries(ctx, a.run))
       const ended = runEnded(ctx, a.run, new Map(states))
       // Store every difference, not only the reported ones: a lane that went back to active (or whose
       // wait cleared) must be reported when it comes back to the same status.
