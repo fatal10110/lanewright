@@ -5,7 +5,7 @@ import { mkdirSync, rmSync, unlinkSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { NAME_RE, reviewWorktreeName } from '../shared/names.ts'
-import { FINISHED } from '../shared/status.ts'
+import { FINISHED, SATISFIED } from '../shared/status.ts'
 import { markAdopted } from './adopt.ts'
 import type { Args } from './args.ts'
 import { exists, globSorted, readJson, resolvePath, touch, writeAtomic } from './fsx.ts'
@@ -28,6 +28,29 @@ export function trackDir(ctx: Ctx, run: unknown, epoch: unknown): string {
 
 export function tracksFinished(ctx: Ctx, run: unknown, epoch: unknown, tracks: readonly string[]): boolean {
   return tracks.every((t) => exists(join(trackDir(ctx, run, epoch), `${check(t, NAME_RE, 'track')}.finished`)))
+}
+
+/**
+ * The skipped lanes of a dependency-graph run that a worker's next claim starts again: every dep
+ * has landed, is not finished yet, or is such a lane itself (plan.ts's claim: a skipped lane runs
+ * once no dep of it is dead). Empty for a wave plan, whose skipped lanes wait for a new epoch.
+ */
+export function recoverableLanes(ctx: Ctx, run: unknown, stateOf: ReadonlyMap<string, Obj> = new Map(allStates(ctx, run))): string[] {
+  const plan = runPlan(ctx, run)
+  if (!Object.hasOwn(plan, 'lanes')) return []
+  const deps = new Map(planLanes(plan).filter(isObj).map((l) => [String(l.slug), Array.isArray(l.deps) ? l.deps.map(String) : []]))
+  const status = (s: string) => String(stateOf.get(s)?.status ?? '')
+  const memo = new Map<string, boolean>()
+  const recoverable = (s: string): boolean => {
+    let v = memo.get(s)
+    if (v === undefined) {
+      memo.set(s, false) // a cycle (refused by lw validate) recovers nothing
+      v = status(s) === 'skipped' && (deps.get(s) ?? []).every((d) => SATISFIED.has(status(d)) || !FINISHED.has(status(d)) || recoverable(d))
+      memo.set(s, v)
+    }
+    return v
+  }
+  return [...deps.keys()].filter(recoverable)
 }
 
 /**

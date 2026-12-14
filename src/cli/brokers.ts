@@ -15,7 +15,7 @@ import { CliError } from './errors.ts'
 import { exists, listSorted, readJson, readStdin, touch, writeAtomic } from './fsx.ts'
 import { check, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
-import { runEnded, tracksFinished } from './coord.ts'
+import { recoverableLanes, runEnded, tracksFinished } from './coord.ts'
 import { asObj, isObj } from './mailbox.ts'
 import type { Obj } from './mailbox.ts'
 import { pyJson, pyStrip, pyTruthy } from './pycompat.ts'
@@ -284,7 +284,11 @@ export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
     // ended): a worker whose finish step never ran must not keep the merger polling. A merge request
     // taken and not answered yet is a merge in flight; a stop ends the broker, so it no longer counts
     // as alive (an owner approval after it relaunches a merger).
-    endedPolls = runEnded(ctx, a.run) && !helperOrphaned(ctx, a.run, ['merge']) ? endedPolls + 1 : 0
+    // A skipped lane whose deps have landed since is not over while a listed worker still runs: its
+    // next claim starts it, and the lane will ask for its merge (#136). A worker that never finishes
+    // (killed) is relaunched with the same epoch and claims it then.
+    const recovering = tracks.length > 0 && !tracksFinished(ctx, a.run, a.epoch, tracks) && recoverableLanes(ctx, a.run).length > 0
+    endedPolls = runEnded(ctx, a.run) && !recovering && !helperOrphaned(ctx, a.run, ['merge']) ? endedPolls + 1 : 0
     if (stopRequested(ctx, a.run)) {
       out(ctx, { events: [], timeout: false, stop: true })
       return

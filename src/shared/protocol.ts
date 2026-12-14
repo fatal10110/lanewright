@@ -30,6 +30,11 @@ export const MERGED_OUTSIDE = '- merged (the PR landed without this request'
  */
 export const HELPER_READS = 'Read the request file'
 export const DELIVER_WRITES = 'Deliver a helper answer. Use the Write tool to create'
+/**
+ * The review agent's notes when its merge requests found no merge broker six times: it ends the lane
+ * stopped (a relaunch resumes it at its merge), never failed (#136).
+ */
+export const NO_MERGER = 'notes=merge broker not running'
 /** The engine's own final message to the implementation agent, sent at most once. */
 export const FINAL_ONCE = '--kind final --once --data'
 /** The engine's message to the review agent that the implementation agent gave up, sent at most once. */

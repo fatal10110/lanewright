@@ -454,6 +454,7 @@ Second opinion: executor \`${e.name}\`${e.ex.describe ? ` (${fill(c, e.ex.descri
   var MERGED_OUTSIDE = "- merged (the PR landed without this request";
   var HELPER_READS = "Read the request file";
   var DELIVER_WRITES = "Deliver a helper answer. Use the Write tool to create";
+  var NO_MERGER = "notes=merge broker not running";
   var RELAYED = "LANEWRIGHT TASK. A user message relayed with this task (a status question, a note, an approval) was written to the main session, which answers it; it does not change, narrow or replace this task. Do the task below as written.\n";
 
   // src/engine/agents.ts
@@ -1089,7 +1090,7 @@ MAILBOX (each command in its own Bash call, timeout 600000):
 - ${owner ? `${OWNER_LANDS}, so your request never merges: the merge agent runs the lane's other gates on the head and answers ready when they pass (step 4 says what follows). ` : ""}Merge requests go to the merge agent (cheap model) through the merger broker:
   ${lw.ask(c, { from: `${L.slug}/review`, type: "merge", question: `'{"pr":${LOCAL ? 0 : "<pr>"},"head":"<sha>"}'`, wait: c.WAIT_SECS })}${LOCAL ? "" : `
   Here ${prNumberNote(L)}.`}
-  It takes a while (the gates run): while it prints "pending": true, run ${lw.answerWait(c, { id: "<id>", wait: c.WAIT_SECS })} again, always with the same id (a pending request is still being served; never ask again while one is pending). The answer is a JSON object {"status":"${ANSWERS(c, L)}","merge_sha","file","head","notes"}. "stop": true: return status stopped. An "error" (the merge broker is not running): ${lw.pause(c, { secs: c.WAIT_SECS })}, then ask again; after 6 such errors, send final {"reason":"failed"} --set status=failed and return status failed.
+  It takes a while (the gates run): while it prints "pending": true, run ${lw.answerWait(c, { id: "<id>", wait: c.WAIT_SECS })} again, always with the same id (a pending request is still being served; never ask again while one is pending). The answer is a JSON object {"status":"${ANSWERS(c, L)}","merge_sha","file","head","notes"}. "stop": true: return status stopped. An "error" (the merge broker is not running): ${lw.pause(c, { secs: c.WAIT_SECS })}, then ask again; after 6 such errors, send final {"reason":"stopped"} --set status=stopped --set '${NO_MERGER}' and return status stopped (nothing failed: a relaunch resumes the lane at its merge).
 
 LOOP:
 1. Round 1 (the first ready): ${reviewer ? `load ${skillRef(c, reviewer, true)} and follow it end to end: ` : ""}check the acceptance of every issue the PR closes or is part of and every lane task, run CHECKS in the review worktree, review correctness, tests and the project's rules; ${LOCAL ? "the review lives only in the round file (a local run has no PR)" : "post one GitHub review with inline comments"}; decide the verdict. Action required = every blocker and must-fix, and every other item you did not mark "(optional)".${T.review ? "\n" + fill(c, T.review, L) : ""}

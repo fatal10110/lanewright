@@ -1961,6 +1961,23 @@ function trackDir(ctx, run, epoch2) {
 function tracksFinished(ctx, run, epoch2, tracks) {
   return tracks.every((t) => exists(join9(trackDir(ctx, run, epoch2), `${check(t, NAME_RE, "track")}.finished`)));
 }
+function recoverableLanes(ctx, run, stateOf = new Map(allStates(ctx, run))) {
+  const plan = runPlan(ctx, run);
+  if (!Object.hasOwn(plan, "lanes")) return [];
+  const deps = new Map(planLanes(plan).filter(isObj2).map((l) => [String(l.slug), Array.isArray(l.deps) ? l.deps.map(String) : []]));
+  const status = (s) => String(stateOf.get(s)?.status ?? "");
+  const memo = /* @__PURE__ */ new Map();
+  const recoverable = (s) => {
+    let v = memo.get(s);
+    if (v === void 0) {
+      memo.set(s, false);
+      v = status(s) === "skipped" && (deps.get(s) ?? []).every((d) => SATISFIED.has(status(d)) || !FINISHED.has(status(d)) || recoverable(d));
+      memo.set(s, v);
+    }
+    return v;
+  };
+  return [...deps.keys()].filter(recoverable);
+}
 function runEnded(ctx, run, stateOf = new Map(allStates(ctx, run))) {
   const slugs = planLanes(runPlan(ctx, run)).filter(isObj2).map((l) => String(l.slug));
   return slugs.length > 0 && slugs.every((s) => FINISHED.has(stateOf.get(s)?.status));
@@ -2300,7 +2317,8 @@ async function cmdTake(a, ctx) {
       out(ctx, { events: [], timeout: false, stop: false, helpers: true });
       return;
     }
-    endedPolls = runEnded(ctx, a.run) && !helperOrphaned(ctx, a.run, ["merge"]) ? endedPolls + 1 : 0;
+    const recovering = tracks.length > 0 && !tracksFinished(ctx, a.run, a.epoch, tracks) && recoverableLanes(ctx, a.run).length > 0;
+    endedPolls = runEnded(ctx, a.run) && !recovering && !helperOrphaned(ctx, a.run, ["merge"]) ? endedPolls + 1 : 0;
     if (stopRequested(ctx, a.run)) {
       out(ctx, { events: [], timeout: false, stop: true });
       return;
