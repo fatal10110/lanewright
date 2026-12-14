@@ -2,7 +2,7 @@
 // node --import tsx --test sim/scenarios/57-no-merger-stops-lane.test.ts).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { engine, PROFILE, within, world } from '../harness.ts'
+import { engine, lane, PROFILE, run, within, world } from '../harness.ts'
 
 // #136: a lane reviewed clean whose merge requests find no merge broker (the merger ended) used to
 // end failed, and only a relaunch with retry merged it. It ends stopped now, which a plain relaunch
@@ -21,4 +21,15 @@ test('57. A lane whose merge requests find no merge broker ends stopped, not fai
   assert.notEqual(w.state.b?.status, 'skipped', 'a stopped dep is resumed by a relaunch, so b is not skipped')
   assert.ok(w.labels.indexOf('impl:c') > w.labels.indexOf('review:a'), 'c started after a ended')
   assert.equal(res.find((r: any) => r.slug === 'c')?.status, 'merged', 'the worker did not take a\'s stop as the run stopping')
+})
+
+test('57b. In a wave run too, the lane whose merge requests find no merge broker stops alone: the track goes on with the other lanes and the next wave.', async () => {
+  const plan = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('a', 'A'), { ...lane('b', 'A'), deps: ['a'] }, lane('c', 'A')] }, { name: '2', lanes: [lane('d', 'A')] }] }
+  const { res, w } = await run({ run: 'sim', track: 'A', plan }, { a: { merges: ['no_merger'] } })
+  const by = (s: string) => res.find((r: any) => r.slug === s)
+  assert.equal(by('a').status, 'stopped')
+  assert.equal(w.state.a.notes, 'merge broker not running')
+  assert.equal(by('b').status, 'skipped', 'a wave dependent of a lane that did not land is skipped; a relaunch runs it again')
+  assert.equal(by('c').status, 'merged', 'the track did not take a\'s stop as the run stopping')
+  assert.equal(by('d').status, 'merged', 'the next wave ran')
 })

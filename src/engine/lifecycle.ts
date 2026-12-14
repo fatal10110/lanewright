@@ -277,6 +277,8 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
         const gaveUpBlocked = r.status === 'blocked' && fails.impl > RESTARTS
         // A lane stopped because its merge requests found no merge broker waits for a relaunch alone:
         // it is not the run stopping, so the worker or track goes on with its other lanes (#136).
+        // A soft match on the summary its prompt names: an agent that words it otherwise stops the
+        // run instead, which is safe (a relaunch resumes every stopped lane).
         const laneOnly = r.status === 'stopped' && String(r.summary || '').includes(NO_MERGER_NOTE)
         const res = () => ({ slug, status: gaveUpBlocked ? 'failed' : r.status, ...(gaveUpBlocked ? { notes: GIVE_UP_REASON, record: true } : {}), ...(laneOnly ? { laneOnly } : {}), pr: r.pr_number, rounds: r.rounds, merge_sha: r.merge_sha, history, impl: done.impl, review: r })
         if (implIdle) {
