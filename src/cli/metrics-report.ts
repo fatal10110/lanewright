@@ -448,6 +448,10 @@ interface Events {
   stateChanges: number
   byCmd: Map<string, { calls: number, took: number, timeouts: number }>
   lanes: Map<string, Timeline>
+  /** Every call line with a lane, by end time. */
+  log: { ts: number, cmd: string, lane: string, role: string | null, took: number }[]
+  /** Per lane: when its pr was first set, when it merged, and its `pr` number. */
+  marks: Map<string, { pr: number | null, prTs: number | null, mergedTs: number | null }>
 }
 
 /** The run's event log, or null when it has none (profile `metrics` off). */
@@ -455,7 +459,7 @@ function readEvents(state: string | null, run: string): Events | null {
   if (state === null) return null
   const file = join(state, run, METRICS_FILE)
   if (!exists(file)) return null
-  const ev: Events = { calls: 0, stateChanges: 0, byCmd: new Map(), lanes: new Map() }
+  const ev: Events = { calls: 0, stateChanges: 0, byCmd: new Map(), lanes: new Map(), log: [], marks: new Map() }
   const cur = new Map<string, { stage: string, round: string }>()
   let text = ''
   try {
@@ -480,6 +484,13 @@ function readEvents(state: string | null, run: string): Events | null {
       tl.push({ ts: rec.ts, ...now })
       ev.lanes.set(rec.lane, tl)
       ev.stateChanges++
+      const mk = ev.marks.get(rec.lane) ?? { pr: null, prTs: null, mergedTs: null }
+      if (rec.pr !== undefined) {
+        if (typeof rec.pr === 'number') mk.pr = rec.pr
+        mk.prTs ??= rec.ts
+      }
+      if (rec.status === 'merged') mk.mergedTs ??= rec.ts
+      ev.marks.set(rec.lane, mk)
     } else if (typeof rec.cmd === 'string') {
       const c = ev.byCmd.get(rec.cmd) ?? { calls: 0, took: 0, timeouts: 0 }
       c.calls++
@@ -487,9 +498,11 @@ function readEvents(state: string | null, run: string): Events | null {
       if (rec.outcome === 'timeout') c.timeouts++
       ev.byCmd.set(rec.cmd, c)
       ev.calls++
+      if (typeof rec.lane === 'string') ev.log.push({ ts: rec.ts, cmd: rec.cmd, lane: rec.lane, role: typeof rec.role === 'string' ? rec.role : null, took: num(rec.took) })
     }
   }
   for (const tl of ev.lanes.values()) tl.sort((a, b) => a.ts - b.ts)
+  ev.log.sort((a, b) => a.ts - b.ts)
   return ev
 }
 
@@ -509,6 +522,8 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     return t
   }
   const priced = o.rates.size > 0
+  const firstTs = new Map<string, number>()
+  const causes = { waited: 0, other: 0, unmatched: 0, byCmd: new Map<string, { misses: number, waited: number }>() }
   for (const a of mine) {
     const groups = [total, at(roles, a.role)]
     if (a.lane !== null) groups.push(at(lanes, a.lane))
@@ -596,6 +611,21 @@ function report(run: string, agents: Agent[], o: Options): Obj {
         lt.stage.set(stageKey, (lt.stage.get(stageKey) ?? 0) + weighted)
         lt.round.set(roundKey, (lt.round.get(roundKey) ?? 0) + weighted)
       }
+      if (r.ts !== null && a.lane !== null) firstTs.set(a.lane, Math.min(firstTs.get(a.lane) ?? r.ts, r.ts))
+      // a cache-write-heavy response that is not the agent's first: after a wait above the gap, or not
+      const cold = prev !== null && first.cacheWrite > first.context / 2
+      if (cold && !miss) causes.other++
+      if (miss && r.ts !== null) {
+        causes.waited++
+        const log = o.events && a.lane !== null ? o.events.log.filter((e) => e.lane === a.lane && e.ts <= r.ts!) : []
+        const e = [...log].reverse().find((x) => x.role === a.role) ?? log[log.length - 1]
+        if (e) {
+          const c = causes.byCmd.get(e.cmd) ?? { misses: 0, waited: 0 }
+          c.misses++
+          c.waited += e.took
+          causes.byCmd.set(e.cmd, c)
+        } else if (o.events) causes.unmatched++
+      }
       if (r.ts !== null) prev = r.ts
     }
   }
@@ -628,6 +658,18 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     const r: Obj = { lane, ...row(t) }
     // With an event log every lane carries both keys, empty when no agent of it ran under a recorded stage.
     if (o.events) {
+      const mk = o.events.marks.get(lane)
+      const tl = o.events.lanes.get(lane) ?? []
+      const rounds = tl.reduce((m, x) => Math.max(m, Number(x.round) || 0), 0)
+      const t0 = firstTs.get(lane)
+      const merged = mk?.mergedTs != null
+      r.merge = {
+        merged,
+        pr: mk?.pr ?? null,
+        rounds,
+        wall_secs: merged && t0 !== undefined ? round(mk!.mergedTs! - t0, 1) : null,
+        pr_to_merge_secs: merged && mk!.prTs != null ? round(mk!.mergedTs! - mk!.prTs, 1) : null,
+      }
       r.by_stage = Object.fromEntries([...t.stage.entries()].map(([k, v]) => [k, round(v, 2)]))
       r.by_round = Object.fromEntries([...t.round.entries()].map(([k, v]) => [k, round(v, 2)]))
     }
@@ -648,6 +690,26 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     roles: sorted(roles, 'role'),
     lanes: laneRows,
     models: modelRows,
+  }
+  res.cache_miss_causes = {
+    after_wait: causes.waited,
+    other: causes.other,
+    ...(o.events ? {
+      unmatched: causes.unmatched,
+      by_cmd: Object.fromEntries([...causes.byCmd.entries()].sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([k, c]) => [k, { misses: c.misses, wait_secs: round(c.waited, 1) }])),
+    } : {}),
+  }
+  if (o.events) {
+    const done = laneRows.filter((l) => (l.merge as Obj).merged)
+    const sum = (k: string) => done.reduce((n, l) => n + Number(l[k] ?? 0), 0)
+    const rs = done.reduce((n, l) => n + Number((l.merge as Obj).rounds), 0)
+    res.merge_summary = {
+      merged_prs: done.length,
+      rounds: rs,
+      weighted_per_merged_pr: done.length ? round(sum('weighted') / done.length, 2) : null,
+      ...(priced ? { cost_per_merged_pr: done.length ? round(sum('cost') / done.length, 4) : null } : {}),
+      rounds_per_merged_pr: done.length ? round(rs / done.length, 2) : null,
+    }
   }
   if (priced) res.unpriced_models = [...unpriced].sort()
   if (o.events) {
@@ -678,9 +740,42 @@ function delta(a: Obj, b: Obj): Obj {
   const rolesA = new Map((a.roles as Obj[]).map((r) => [r.role as string, r]))
   const rolesB = new Map((b.roles as Obj[]).map((r) => [r.role as string, r]))
   const names = [...new Set([...rolesA.keys(), ...rolesB.keys()])].sort()
+  const modelsA = new Map((a.models as Obj[]).map((r) => [r.model as string, r]))
+  const modelsB = new Map((b.models as Obj[]).map((r) => [r.model as string, r]))
+  const modelNames = [...new Set([...modelsA.keys(), ...modelsB.keys()])].sort()
+  const mdiff = (x: Obj | undefined, y: Obj | undefined) => ({
+    responses: Number(y?.responses ?? 0) - Number(x?.responses ?? 0),
+    weighted: round(Number(y?.weighted ?? 0) - Number(x?.weighted ?? 0), 2),
+    ...(x?.cost !== undefined || y?.cost !== undefined ? { cost: round(Number(y?.cost ?? 0) - Number(x?.cost ?? 0), 4) } : {}),
+  })
+  // one side of a table row: the numbers the report already holds, shares taken from it
+  const side = (r: Obj | undefined, tw: number) => r === undefined ? null : {
+    turns: Number(r.turns ?? r.responses ?? 0), weighted: Number(r.weighted ?? 0),
+    share: r.share !== undefined ? Number(r.share) : tw ? round(Number(r.weighted ?? 0) / tw, 4) : 0,
+    ...(r.cost !== undefined ? { cost: Number(r.cost) } : {}),
+  }
+  const tw = (r: Obj) => Number((r.total as Obj).weighted ?? 0)
+  const trow = (kind: string, name: string, x: Obj | undefined, y: Obj | undefined) => {
+    const p = side(x, tw(a))
+    const q = side(y, tw(b))
+    const n = (v: number | undefined) => v ?? 0
+    return {
+      kind, name, first: p, second: q,
+      delta: {
+        turns: n(q?.turns) - n(p?.turns), weighted: round(n(q?.weighted) - n(p?.weighted), 2), share: round(n(q?.share) - n(p?.share), 4),
+        ...(p?.cost !== undefined || q?.cost !== undefined ? { cost: round(n(q?.cost) - n(p?.cost), 4) } : {}),
+      },
+    }
+  }
   return {
     total: diff(a.total as Obj, b.total as Obj),
     roles: names.map((role) => ({ role, ...diff(rolesA.get(role), rolesB.get(role)) })),
+    models: modelNames.map((model) => ({ model, ...mdiff(modelsA.get(model), modelsB.get(model)) })),
+    table: [
+      trow('total', 'total', a.total as Obj, b.total as Obj),
+      ...names.map((n) => trow('role', n, rolesA.get(n), rolesB.get(n))),
+      ...modelNames.map((n) => trow('model', n, modelsA.get(n), modelsB.get(n))),
+    ],
   }
 }
 
