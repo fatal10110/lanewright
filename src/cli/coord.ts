@@ -156,16 +156,21 @@ export async function cmdPause(a: Args, ctx: Ctx): Promise<void> {
  * run: a run the Python CLI started takes new work again once its workflows have stopped.
  */
 export async function cmdResume(a: Args, ctx: Ctx): Promise<void> {
-  markAdopted(runDir(ctx, a.run))
+  out(ctx, { resumed: true, cleared: clearStop(ctx, a.run) })
+}
+
+/** Adopt the run and remove its STOP and DRAIN markers; the names removed (shared by resume and recover). */
+export function clearStop(ctx: Ctx, run: unknown): string[] {
+  markAdopted(runDir(ctx, run))
   const cleared: string[] = []
   for (const name of ['STOP', 'DRAIN']) {
-    const f = join(runDir(ctx, a.run), name)
+    const f = join(runDir(ctx, run), name)
     if (exists(f)) {
       rmSync(f, { force: true })
       cleared.push(name)
     }
   }
-  out(ctx, { resumed: true, cleared })
+  return cleared
 }
 
 export async function cmdStop(a: Args, ctx: Ctx): Promise<void> {
