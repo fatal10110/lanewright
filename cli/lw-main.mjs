@@ -3812,6 +3812,22 @@ function readOnlyCall(name, command) {
   const parts = shellParts(command);
   return parts !== null && parts.length > 0 && parts.every(readOnlyPart);
 }
+function filesOf(input, command) {
+  const out2 = /* @__PURE__ */ new Set();
+  if (typeof input.file_path === "string" && input.file_path !== "") out2.add(input.file_path.replace(/^\.\//, ""));
+  if (command !== null) {
+    let skip = false;
+    for (const raw of command.split(/[\s;&|<>()]+/)) {
+      const w = raw.replace(/^['"]+|['"]+$/g, "").replace(/^\.\//, "");
+      const dir = skip;
+      skip = w === "cd" || w === "pushd" || w === "-C";
+      if (dir || /^[\w@~+/-]+\.\.\.?[\w@~+/-]*$/.test(w) && !w.includes("/../")) continue;
+      if (w === "" || w.startsWith("-") || w.startsWith("/dev/") || w.includes("://") || w.includes("=")) continue;
+      if (/^[\w.@~+/-]+$/.test(w) && (w.includes("/") || /\.[A-Za-z][\w]*$/.test(w)) && /[A-Za-z]/.test(w)) out2.add(w);
+    }
+  }
+  return [...out2];
+}
 function callsOf2(rec) {
   const c = isObj3(rec.message) ? rec.message.content : void 0;
   if (!Array.isArray(c)) return [];
@@ -3819,7 +3835,8 @@ function callsOf2(rec) {
   for (const b of c) {
     if (!isObj3(b) || b.type !== "tool_use") continue;
     const input = isObj3(b.input) ? b.input : {};
-    found.push({ name: typeof b.name === "string" ? b.name : "", command: typeof input.command === "string" ? input.command : null });
+    const command = typeof input.command === "string" ? input.command : null;
+    found.push({ name: typeof b.name === "string" ? b.name : "", command, files: filesOf(input, command) });
   }
   return found;
 }
@@ -3915,6 +3932,8 @@ var Tally = class {
   cacheMisses = 0;
   batchableTurns = 0;
   batchableWeighted = 0;
+  sameFileTurns = 0;
+  sameFileWeighted = 0;
   advisorCalls = 0;
   advisorInput = 0;
   advisorOutput = 0;
@@ -3999,6 +4018,7 @@ function report(run, agents, o) {
     const timeline = a.lane !== null ? o.events?.lanes.get(a.lane) : void 0;
     let prev = null;
     let prevReadOnly = false;
+    let prevFiles = [];
     for (const r of a.responses) {
       const first = r.requests[0] ?? { context: r.input + r.cacheRead + r.cacheWrite, cacheWrite: r.cacheWrite };
       const context = r.requests.length > 0 ? r.requests[r.requests.length - 1].context : first.context;
@@ -4009,8 +4029,11 @@ function report(run, agents, o) {
       const waited = prev !== null && r.ts !== null && r.ts - prev > o.gap;
       const miss = waited && first.cacheWrite > first.context / 2;
       const readOnly = r.calls.length === 1 && readOnlyCall(r.calls[0].name, r.calls[0].command);
+      const files = readOnly ? r.calls[0].files : [];
       const batchable = readOnly && prevReadOnly;
+      const sameFile = batchable && files.some((f) => prevFiles.includes(f));
       prevReadOnly = readOnly;
+      prevFiles = files;
       let weighted = w;
       let stageKey = null;
       let roundKey = null;
@@ -4066,6 +4089,10 @@ function report(run, agents, o) {
         if (batchable) {
           g.batchableTurns++;
           g.batchableWeighted += w;
+          if (sameFile) {
+            g.sameFileTurns++;
+            g.sameFileWeighted += w;
+          }
         }
         g.models.add(r.model);
       }
@@ -4109,7 +4136,11 @@ function report(run, agents, o) {
     if (share) res2.share = total.weighted ? round(t.weighted / total.weighted, 4) : 0;
     res2.after_wait = t.afterWait;
     res2.cache_misses = t.cacheMisses;
-    res2.batchable = { turns: t.batchableTurns, weighted: round(t.batchableWeighted, 2) };
+    res2.batchable = {
+      turns: t.batchableTurns,
+      weighted: round(t.batchableWeighted, 2),
+      same_file: { turns: t.sameFileTurns, weighted: round(t.sameFileWeighted, 2) }
+    };
     res2.advisor = { calls: t.advisorCalls, input: t.advisorInput, output: t.advisorOutput, weighted: round(t.advisorWeighted, 2) };
     res2.models = [...t.models].sort();
     if (priced) res2.cost = round(t.cost, 4);
@@ -4362,7 +4393,7 @@ function resolveProfile(file, cliPath, cwd = process.cwd()) {
   if (prof.metrics !== null && prof.metrics !== void 0 && typeof prof.metrics !== "boolean") errs.push("metrics must be true or false");
   const pe = pricingError(prof.pricing);
   if (pe !== null) errs.push(pe);
-  for (const [k, min] of [["checkpointCalls", 1], ["maxCheckpoints", 0]]) {
+  for (const [k, min] of [["checkpointCalls", 1], ["maxCheckpoints", 0], ["readCap", 1]]) {
     const v = prof[k];
     if (v !== null && v !== void 0 && !(typeof v === "number" && Number.isInteger(v) && v >= min)) {
       errs.push(`${k} must be a whole number of at least ${min}`);

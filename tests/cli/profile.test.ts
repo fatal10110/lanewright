@@ -65,6 +65,13 @@ test('checkpointCalls and maxCheckpoints must be whole numbers in range', () => 
   assert.deepEqual(resolveProfile('.lanewright/profile.json', '/cli', str)[1], ['checkpointCalls must be a whole number of at least 1'])
 })
 
+test('readCap must be a whole number of at least 1', () => {
+  assert.deepEqual(resolveProfile('.lanewright/profile.json', '/cli', project('cap-ok', { repo: 'acme/app', readCap: 120 }))[1], [])
+  for (const [i, v] of [0, 1.5, '200'].entries()) {
+    assert.deepEqual(resolveProfile('.lanewright/profile.json', '/cli', project(`cap-bad${i}`, { repo: 'acme/app', readCap: v }))[1], ['readCap must be a whole number of at least 1'])
+  }
+})
+
 test('efforts maps a role that has a default effort to an effort', () => {
   const ok = project('eff-ok', { repo: 'acme/app', efforts: { merge: 'medium', brief: 'low', scout: 'xhigh' } })
   assert.deepEqual(resolveProfile('.lanewright/profile.json', '/cli', ok)[1], [])

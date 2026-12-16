@@ -75,6 +75,8 @@ export interface Profile {
   recoverCommands?: string[]
   /** Tool calls after which an implementation agent hands over to a fresh one (default 60). */
   checkpointCalls?: number
+  /** Most lines an agent reads of one unit (default 200); it fetches several ranges in one call. */
+  readCap?: number
   /** Handovers per lane (default 6); the run arg wins. */
   maxCheckpoints?: number
   /** Seconds per wait the prompts ask for (default 270, 1 to 570); the run arg wins. */

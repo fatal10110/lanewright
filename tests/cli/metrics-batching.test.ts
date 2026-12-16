@@ -10,7 +10,8 @@
 //   t13 Read (4096, counted)
 //   -> 4 turns, 2 + 4 + 128 + 4096 = 4230.
 // Agent B (review, lane alpha): Read (3), Read (5, counted) -> 1 turn, 5. A chain does not cross agents.
-// Total 5 turns, 4235; the output has `batchable` for each role, lane and the total.
+// Total 5 turns, 4235; the output has `batchable` for each role, lane and the total. Every Read is of `f`, so the
+// same_file turns are t8 (128) and B's second Read (5); the bare `f` of the shell commands is no path.
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -164,9 +165,9 @@ test('the back-to-back read-only single-call turns are counted per role, lane an
   delete c.env.LW_STATE
   const r = c.cli(['metrics', '--run', 'r1', '--transcripts', fixture(c.tmp)])
   assert.equal(r.total.turns, 15)
-  assert.deepEqual(r.total.batchable, { turns: 5, weighted: 4235 })
+  assert.deepEqual(r.total.batchable, { turns: 5, weighted: 4235, same_file: { turns: 2, weighted: 133 } })
   const by = (rows: Json[], key: string, name: string) => rows.find((x) => x[key] === name)
-  assert.deepEqual(by(r.roles, 'role', 'impl').batchable, { turns: 4, weighted: 4230 })
-  assert.deepEqual(by(r.roles, 'role', 'review').batchable, { turns: 1, weighted: 5 })
-  assert.deepEqual(by(r.lanes, 'lane', 'alpha').batchable, { turns: 5, weighted: 4235 })
+  assert.deepEqual(by(r.roles, 'role', 'impl').batchable, { turns: 4, weighted: 4230, same_file: { turns: 1, weighted: 128 } })
+  assert.deepEqual(by(r.roles, 'role', 'review').batchable, { turns: 1, weighted: 5, same_file: { turns: 1, weighted: 5 } })
+  assert.deepEqual(by(r.lanes, 'lane', 'alpha').batchable, { turns: 5, weighted: 4235, same_file: { turns: 2, weighted: 133 } })
 })
