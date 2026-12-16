@@ -8,7 +8,7 @@ import { NAME_RE, reviewWorktreeName } from '../shared/names.ts'
 import { FINISHED, SATISFIED } from '../shared/status.ts'
 import { markAdopted } from './adopt.ts'
 import type { Args } from './args.ts'
-import { exists, globSorted, readJson, resolvePath, touch, writeAtomic } from './fsx.ts'
+import { exists, globSorted, readJson, resolvePath, touch, touchAlive, writeAtomic } from './fsx.ts'
 import { check, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { CliError } from './errors.ts'
@@ -143,7 +143,7 @@ export async function cmdFinishTrack(a: Args, ctx: Ctx): Promise<void> {
 /** Sleep --secs, keeping a broker's alive marker fresh before and after (with --run and --broker). */
 export async function cmdPause(a: Args, ctx: Ctx): Promise<void> {
   const keepAlive = () => {
-    if (pyTruthy(a.run) && pyTruthy(a.broker)) touch(join(runDir(ctx, a.run), `broker-${a.broker as string}.alive`))
+    if (pyTruthy(a.run) && pyTruthy(a.broker)) touchAlive(join(runDir(ctx, a.run), `broker-${a.broker as string}.alive`))
   }
   keepAlive()
   await sleep(waitSecs(a.secs) * 1000)

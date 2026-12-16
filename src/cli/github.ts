@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import type { Args } from './args.ts'
 import { ciPollSecs, ghCommand } from './config.ts'
 import { CliError } from './errors.ts'
-import { touch } from './fsx.ts'
+import { touchAlive } from './fsx.ts'
 import { out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { asObj, isObj } from './mailbox.ts'
@@ -174,7 +174,7 @@ export function checkSummary(ctx: Ctx, head: unknown): CheckSummary {
 
 /** Refresh a broker's alive marker (a long wait must not look like a dead broker). */
 export function keepBrokerAlive(ctx: Ctx, a: Args): void {
-  if (pyTruthy(a.broker)) touch(join(runDir(ctx, a.run), `broker-${String(a.broker)}.alive`))
+  if (pyTruthy(a.broker)) touchAlive(join(runDir(ctx, a.run), `broker-${String(a.broker)}.alive`))
 }
 
 /** Wait (up to --wait seconds) until every check run on the head has finished; one compact answer. */

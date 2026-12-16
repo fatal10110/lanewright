@@ -516,7 +516,7 @@ var COMMANDS = [
   { name: "recover", help: "after the workflows died: clear the stop, pick the next epoch and print the Workflow launches to start (the CLI cannot start Workflows)", args: [
     { name: "--epoch", help: "the epoch to launch with (default: one more than the highest epoch the run used)" },
     { name: "--workers", help: "graph plan: comma-separated worker names (default: the workers that claimed lanes)" },
-    { name: "--force", type: "flag", help: "recover although a broker looks alive (its alive marker is under an hour old)" }
+    { name: "--force", type: "flag", help: "recover although a broker looks alive (its alive marker is under an hour old and from this boot); also for workflows your session reported stopped after a restart" }
   ] },
   { name: "retire", help: "record that a broker ended on its own (e.g. at its Workflow's agent limit); lw status shows it until the broker is relaunched", args: [
     { name: "--broker", choices: BROKERS, required: true },
@@ -670,6 +670,28 @@ function touch(path) {
   } catch (e) {
     if (errCode(e) !== "ENOENT") throw e;
     writeFileSync(path, "", { flag: "a" });
+  }
+}
+function bootId() {
+  try {
+    return readFileSync(process.env.LW_BOOT_ID_FILE ?? "/proc/sys/kernel/random/boot_id", "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+function touchAlive(path) {
+  const id = bootId();
+  if (id === null) touch(path);
+  else writeFileSync(path, id);
+}
+function otherBoot(path) {
+  const now = bootId();
+  if (now === null) return false;
+  try {
+    const was = readFileSync(path, "utf8").trim();
+    return was !== "" && was !== now;
+  } catch {
+    return false;
   }
 }
 function listSorted(dir) {
@@ -2063,7 +2085,7 @@ async function cmdFinishTrack(a, ctx) {
 }
 async function cmdPause(a, ctx) {
   const keepAlive = () => {
-    if (pyTruthy(a.run) && pyTruthy(a.broker)) touch(join9(runDir(ctx, a.run), `broker-${a.broker}.alive`));
+    if (pyTruthy(a.run) && pyTruthy(a.broker)) touchAlive(join9(runDir(ctx, a.run), `broker-${a.broker}.alive`));
   };
   keepAlive();
   await sleep3(waitSecs(a.secs) * 1e3);
@@ -2159,8 +2181,9 @@ function brokerTypes(ctx, broker) {
 }
 var brokerOf = (reqType) => reqType === "merge" ? "merge" : "helper";
 function brokerAlive(ctx, run, broker) {
-  const age = ageSecs(join10(runDir(ctx, run), `broker-${broker}.alive`));
-  return age !== null && age < BROKER_STALE_SEC;
+  const marker = join10(runDir(ctx, run), `broker-${broker}.alive`);
+  const age = ageSecs(marker);
+  return age !== null && age < BROKER_STALE_SEC && !otherBoot(marker);
 }
 function brokerServing(ctx, run, broker) {
   return brokerAlive(ctx, run, broker) || broker === "helper" && brokerAlive(ctx, run, "merge");
@@ -2267,8 +2290,9 @@ function requeueUnacked(ctx, run, broker, acked) {
 }
 var idList = (v) => String(v ?? "").split(",").filter((x) => x && x !== "-");
 function helperBrokerGone(ctx, run) {
-  const age = ageSecs(join10(runDir(ctx, run), "broker-helper.alive"));
-  return age === null || age >= HELPER_WATCH_STALE_SEC;
+  const marker = join10(runDir(ctx, run), "broker-helper.alive");
+  const age = ageSecs(marker);
+  return age === null || age >= HELPER_WATCH_STALE_SEC || otherBoot(marker);
 }
 function helperOrphaned(ctx, run, types) {
   const taken = reqDir(ctx, run, "taken");
@@ -2305,7 +2329,7 @@ async function cmdTake(a, ctx) {
   const deadline = nowSecs() + waitSecs(a.wait);
   let endedPolls = 0;
   for (; ; ) {
-    touch(alive);
+    touchAlive(alive);
     const events = [];
     let helperWaits = false;
     const fresh = reqDir(ctx, a.run, "new");
@@ -2393,7 +2417,7 @@ async function cmdRecover(a, ctx) {
   const alive = { merge: brokerAlive(ctx, run, "merge"), helper: brokerAlive(ctx, run, "helper") };
   if ((alive.merge || alive.helper) && !a.force) {
     const which = ["merge", "helper"].filter((b) => alive[b]).join(", ");
-    throw new CliError(`recover: the ${which} broker of run ${String(run)} touched its alive marker in the last hour, so its Workflow may still run; wait for it to end, or pass --force`);
+    throw new CliError(`recover: the ${which} broker of run ${String(run)} touched its alive marker in the last hour, so its Workflow may still run; wait for it to end, or pass --force. If your session reported these workflows as stopped (a restart), pass --force`);
   }
   let workers = [];
   let tracks = [];
@@ -3236,7 +3260,7 @@ function checkSummary(ctx, head) {
   return res;
 }
 function keepBrokerAlive(ctx, a) {
-  if (pyTruthy(a.broker)) touch(join15(runDir(ctx, a.run), `broker-${String(a.broker)}.alive`));
+  if (pyTruthy(a.broker)) touchAlive(join15(runDir(ctx, a.run), `broker-${String(a.broker)}.alive`));
 }
 async function cmdCiWait(a, ctx) {
   const deadline = nowSecs() + waitSecs(a.wait);
