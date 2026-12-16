@@ -275,7 +275,7 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   skipped; active lanes get replacement agents that rebuild from the worklog, reviews and PR.
 - **Recover** when the workflows died and nothing is left to wind down: `lw recover --run <run>`
   (`--epoch`, `--workers w1,w2` for a graph run no worker claimed in, `--force` when a broker's alive
-  marker is under an hour old). It clears STOP and DRAIN, picks the next epoch and prints `commands` (the
+  marker is under an hour old and from this boot, or your session reported the workflows stopped after a restart). It clears STOP and DRAIN, picks the next epoch and prints `commands` (the
   profile's `recoverCommands`: run them first) and `invocations` (merger first, then each worker or track,
   `probe` true only for the first). It starts nothing: start each Workflow yourself with those `args`
   plus `plan` and `profile` (the JSON in `plan_file` and `profile_file`), in a turn whose user message asks for the resume.

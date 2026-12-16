@@ -48,7 +48,7 @@ export async function cmdRecover(a: Args, ctx: Ctx): Promise<void> {
   const alive = { merge: brokerAlive(ctx, run, 'merge'), helper: brokerAlive(ctx, run, 'helper') }
   if ((alive.merge || alive.helper) && !a.force) {
     const which = (['merge', 'helper'] as const).filter((b) => alive[b]).join(', ')
-    throw new CliError(`recover: the ${which} broker of run ${String(run)} touched its alive marker in the last hour, so its Workflow may still run; wait for it to end, or pass --force`)
+    throw new CliError(`recover: the ${which} broker of run ${String(run)} touched its alive marker in the last hour, so its Workflow may still run; wait for it to end, or pass --force. If your session reported these workflows as stopped (a restart), pass --force`)
   }
   let workers: string[] = []
   let tracks: string[] = []

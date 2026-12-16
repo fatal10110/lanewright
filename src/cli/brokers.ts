@@ -12,7 +12,7 @@ import { ID_RE, NAME_RE, SLUG_RE, fullmatch } from '../shared/names.ts'
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
 import { CliError } from './errors.ts'
-import { exists, listSorted, readJson, readStdin, touch, writeAtomic } from './fsx.ts'
+import { exists, listSorted, readJson, otherBoot, readStdin, touchAlive, writeAtomic } from './fsx.ts'
 import { check, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { recoverableLanes, runEnded, tracksFinished } from './coord.ts'
@@ -74,8 +74,9 @@ export function brokerTypes(ctx: Ctx, broker: unknown): readonly string[] {
 export const brokerOf = (reqType: unknown): string => (reqType === 'merge' ? 'merge' : 'helper')
 
 export function brokerAlive(ctx: Ctx, run: unknown, broker: string): boolean {
-  const age = ageSecs(join(runDir(ctx, run), `broker-${broker}.alive`))
-  return age !== null && age < BROKER_STALE_SEC
+  const marker = join(runDir(ctx, run), `broker-${broker}.alive`)
+  const age = ageSecs(marker)
+  return age !== null && age < BROKER_STALE_SEC && !otherBoot(marker)
 }
 
 /**
@@ -205,8 +206,9 @@ function requeueUnacked(ctx: Ctx, run: unknown, broker: unknown, acked: Readonly
 const idList = (v: unknown): string[] => String(v ?? '').split(',').filter((x) => x && x !== '-')
 
 function helperBrokerGone(ctx: Ctx, run: unknown): boolean {
-  const age = ageSecs(join(runDir(ctx, run), 'broker-helper.alive'))
-  return age === null || age >= HELPER_WATCH_STALE_SEC
+  const marker = join(runDir(ctx, run), 'broker-helper.alive')
+  const age = ageSecs(marker)
+  return age === null || age >= HELPER_WATCH_STALE_SEC || otherBoot(marker)
 }
 
 /** A request of these types taken recently and not answered: a helper request's broker died with it, or a merge is in flight. */
@@ -252,7 +254,7 @@ export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
   const deadline = nowSecs() + waitSecs(a.wait)
   let endedPolls = 0
   for (;;) {
-    touch(alive)
+    touchAlive(alive)
     const events: Obj[] = []
     let helperWaits = false
     const fresh = reqDir(ctx, a.run, 'new')

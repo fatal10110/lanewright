@@ -81,6 +81,34 @@ export function touch(path: string): void {
   }
 }
 
+/** The machine boot id (Linux), or null where none can be read. LW_BOOT_ID_FILE overrides the path (tests). */
+export function bootId(): string | null {
+  try {
+    return readFileSync(process.env.LW_BOOT_ID_FILE ?? '/proc/sys/kernel/random/boot_id', 'utf8').trim() || null
+  } catch {
+    return null
+  }
+}
+
+/** Touch a broker's alive marker and record the boot id in it (the one writer every alive marker goes through). */
+export function touchAlive(path: string): void {
+  const id = bootId()
+  if (id === null) touch(path)
+  else writeFileSync(path, id)
+}
+
+/** Whether a marker was written under another boot than this one: its broker is dead whatever its age. Unknown ids (none readable, or an empty marker) are never "another boot". */
+export function otherBoot(path: string): boolean {
+  const now = bootId()
+  if (now === null) return false
+  try {
+    const was = readFileSync(path, 'utf8').trim()
+    return was !== '' && was !== now
+  } catch {
+    return false
+  }
+}
+
 /** A directory's entry names in code point order; [] when it does not exist. */
 export function listSorted(dir: string): string[] {
   try {
