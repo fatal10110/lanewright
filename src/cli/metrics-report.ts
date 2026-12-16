@@ -394,6 +394,7 @@ function readAgent(file: string): Agent {
   const responses: Resp[] = []
   const seen = new Map<string, Resp>()
   const prompts: string[] = []
+  let attribution = ''
   let text = ''
   try {
     text = readFileSync(file, 'utf8')
@@ -409,6 +410,7 @@ function readAgent(file: string): Agent {
       continue
     }
     if (!isObj(rec)) continue
+    if (!attribution && typeof rec.attributionAgent === 'string') attribution = rec.attributionAgent
     if (rec.type === 'user') {
       if (prompts.length < 5) prompts.push(promptText(rec))
       continue
@@ -427,7 +429,9 @@ function readAgent(file: string): Agent {
     responses.push(resp)
   }
   const prompt = prompts.join('\n')
-  return { file, role: roleOf(m.agentType), lane: laneOf(label, prompt), run: runOf(prompt), responses }
+  // the meta's agentType first; a meta without one (or none) falls back to the records' attributionAgent
+  const type = typeof m.agentType === 'string' && m.agentType ? m.agentType : attribution
+  return { file, role: roleOf(type), lane: laneOf(label, prompt), run: runOf(prompt), responses }
 }
 
 /** The tokens and counts of a group of agents; `row()` turns them into the printed object. */
