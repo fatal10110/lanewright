@@ -3821,7 +3821,7 @@ function filesOf(input, command) {
       const w = raw.replace(/^['"]+|['"]+$/g, "").replace(/^\.\//, "");
       const dir = skip;
       skip = w === "cd" || w === "pushd" || w === "-C";
-      if (dir || /^[\w@~+/-]+\.\.\.?[\w@~+/-]*$/.test(w) && !w.includes("/../") && !/\.[A-Za-z]\w*$/.test(w)) continue;
+      if (dir || /^[\w@~+/-]+\.\.\.?[\w@~+/-]*$/.test(w) && !w.includes("/../")) continue;
       if (w === "" || w.startsWith("-") || w.startsWith("/dev/") || w.includes("://") || w.includes("=")) continue;
       if (/^[\w.@~+/-]+$/.test(w) && (w.includes("/") || /\.[A-Za-z][\w]*$/.test(w)) && /[A-Za-z]/.test(w)) out2.add(w);
     }
