@@ -59,6 +59,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `commitTrailers` | `{}` | trailer per model alias, for lanes that run on another model (the lane's `implModel`, a `laneModels` rule's, or `models.impl`) |
 | `prFooter` | none | the line PR bodies end with |
 | `checkpointCalls` | 60 | a whole number of at least 1: an implementation agent hands over to a fresh agent (writes its worklog, returns `checkpoint`, and the next agent starts from the `RESUME:` prompt) after about this many tool calls. The engine cannot see an agent's token count, so tool calls stand in for its context size: a lower value means shorter contexts and more handovers. The `checkpointCalls` run arg wins |
+| `readCap` | 200 | a whole number of at least 1: the most lines an agent reads of one unit (a function, a section, a test) in one range. Every agent's task carries it as the rule "read the whole unit the next step needs up to this many lines, fetch several ranges or files in one call, never page through a file one slice per turn"; a lower value means smaller outputs, a higher one fewer turns. `lw metrics` shows the cost of paging as `batchable.same_file` |
 | `maxCheckpoints` | 6 | a whole number of at least 0: handovers per lane; once they are spent the next agent is told none are left and finishes the lane. `0` never hands over. The `maxCheckpoints` run arg wins |
 | `metrics` | `false` | `true` makes the CLI append one JSON line per `lw` call that has a `--run`, and one per change of a lane's `status`, `stage`, `round` or `pr`, to `<state>/<run>/metrics.jsonl` (each line one `O_APPEND` write, no lock). A call line has `ts` (when it ended, in seconds), `cmd`, `lane` and `role` when the command names them (`--lane`; `--box`, `--from`, `--broker` or `--worker` for the role, so a `recv` on the `impl` box is the implementation agent and `recv --peek` the watcher, which also carries `peek`), `kind` (`send`), `id` (`ask`, `answer`, `answer-wait`), the requested `wait`, `took` (seconds), `outcome` (`messages`, `timeout`, `pending`, `stop`, `ok` or `error`) and the exit `code`. A state line has `ev: "state"`, `ts`, `lane` and the changed keys. Names and ids only: never prompt text, questions, answers or notes. Off: no file is created and every output is the same; a failed write is dropped |
 | `pricing` | none | `lw metrics` shows a cost only when this is set: an object of model name (as the transcripts hold it) to its prices per million tokens, `{"input": n, "output": n}` and optionally `"cacheRead"` and `"cacheWrite"` (default 0.1 and 1.25 times `input`); numbers of at least 0. A model with no entry adds no cost and is listed in `unpriced_models`. Without the field the report is tokens only |
@@ -232,7 +233,12 @@ read-only, and the agent's previous turn was also one read-only call (a turn wit
 or more calls, or with a call that is not read-only starts the chain again): two such turns in a
 row could have been one turn with two calls. `weighted` is the weighted tokens of the counted turns
 themselves (the second and later turns of each run, not the advisor's tokens): an upper bound on
-what batching them might save, since the batched turn would still carry the output of its calls. The
+what batching them might save, since the batched turn would still carry the output of its calls.
+`batchable.same_file` is `{"turns": n, "weighted": w}` for the counted turns that read a file the previous
+turn read (the agent paged through one file: the case `readCap` and the batching rule address). A call's
+files are the `file_path` (or `path`) of its tool input and, for a shell command, its path-like words (a
+word with a `/` or a file extension, not an option, a URL or `/dev/...`), compared word for word after
+dropping a leading `./`: an approximation, so a path spelled two ways is not matched. The
 read-only test is a fixed list in the CLI (`readOnlyCall` in `src/cli/metrics-report.ts`), and it is
 conservative: the tools `Read`, `Grep` and `Glob`, and shell commands made only of `cd`, `ls`,
 `cat`, `head`, `tail`, `wc`, `rg`, `grep`, `find`, `sed`, `git`, `gh`, `pwd`, `stat`, `diff` and `jq`,

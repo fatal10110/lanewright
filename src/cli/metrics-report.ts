@@ -3,7 +3,7 @@
 // files. Per role (the agent type, `lw-<role>`), per lane and per model: agents, turns, context per
 // turn, weighted tokens and their share, turns after a wait and the cache misses among them,
 // thinking tokens, the back-to-back read-only single-call turns that could have been one turn
-// (`batchable`), and a cost when the profile prices the models (`pricing`). The model names are
+// (`batchable`, and `batchable.same_file`: those that read a file the previous turn read), and a cost when the profile prices the models (`pricing`). The model names are
 // printed as the data holds them. The event log (`metrics.jsonl`, profile `metrics`) is joined when
 // the run has one: weighted tokens per lane stage and review round, and the calls per command.
 //
@@ -79,7 +79,7 @@ interface Resp {
   requests: { context: number, cacheWrite: number }[]
   extras: Extra[]
   /** The tool calls of the response (`tool_use` blocks of every record that carries its id): the tool and, for a shell tool, its command. */
-  calls: { name: string, command: string | null }[]
+  calls: { name: string, command: string | null, files: string[] }[]
 }
 
 interface Agent { file: string, role: string, lane: string | null, run: string | null, responses: Resp[] }
@@ -319,6 +319,25 @@ export function readOnlyCall(name: string, command: string | null): boolean {
   return parts !== null && parts.length > 0 && parts.every(readOnlyPart)
 }
 
+/**
+ * The files one call reads, for `batchable.same_file`: the `file_path` (or `path`) of a tool call, and for
+ * a shell command its path-like words (a word with a `/` or a file extension, no option, no URL, no
+ * `/dev/` path), with a leading `./` dropped. Approximate on purpose: two turns share a file only
+ * when a path is equal word for word.
+ */
+export function filesOf(input: Obj, command: string | null): string[] {
+  const out = new Set<string>()
+  for (const k of ['file_path', 'path']) if (typeof input[k] === 'string' && input[k] !== '') out.add(input[k].replace(/^\.\//, ''))
+  if (command !== null) {
+    for (const raw of command.split(/[\s;&|<>()]+/)) {
+      const w = raw.replace(/^['"]+|['"]+$/g, '').replace(/^\.\//, '')
+      if (w === '' || w.startsWith('-') || w.startsWith('/dev/') || w.includes('://') || w.includes('=')) continue
+      if (/^[\w.@~+/-]+$/.test(w) && (w.includes('/') || /\.[A-Za-z][\w]*$/.test(w)) && /[A-Za-z]/.test(w)) out.add(w)
+    }
+  }
+  return [...out]
+}
+
 /** The `tool_use` blocks of one record. */
 function callsOf(rec: Obj): Resp['calls'] {
   const c = isObj(rec.message) ? rec.message.content : undefined
@@ -327,7 +346,8 @@ function callsOf(rec: Obj): Resp['calls'] {
   for (const b of c) {
     if (!isObj(b) || b.type !== 'tool_use') continue
     const input = isObj(b.input) ? b.input : {}
-    found.push({ name: typeof b.name === 'string' ? b.name : '', command: typeof input.command === 'string' ? input.command : null })
+    const command = typeof input.command === 'string' ? input.command : null
+    found.push({ name: typeof b.name === 'string' ? b.name : '', command, files: filesOf(input, command) })
   }
   return found
 }
@@ -422,6 +442,8 @@ class Tally {
   cacheMisses = 0
   batchableTurns = 0
   batchableWeighted = 0
+  sameFileTurns = 0
+  sameFileWeighted = 0
   advisorCalls = 0
   advisorInput = 0
   advisorOutput = 0
@@ -531,6 +553,7 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     const timeline = a.lane !== null ? o.events?.lanes.get(a.lane) : undefined
     let prev: number | null = null
     let prevReadOnly = false
+    let prevFiles: string[] = []
     for (const r of a.responses) {
       // The top level `usage` of a response that called the advisor is the sum of its `message`
       // iterations, so its context is that of the last request (the response's final context), and
@@ -546,8 +569,12 @@ function report(run: string, agents: Agent[], o: Options): Obj {
       // a turn with exactly one read-only call right after another such turn could have been batched
       // with it: the tokens of that turn alone (not the advisor's) are what batching might save
       const readOnly = r.calls.length === 1 && readOnlyCall(r.calls[0]!.name, r.calls[0]!.command)
+      const files = readOnly ? r.calls[0]!.files : []
       const batchable = readOnly && prevReadOnly
+      // a batchable turn that reads a file the previous turn read: paging through one file
+      const sameFile = batchable && files.some((f) => prevFiles.includes(f))
       prevReadOnly = readOnly
+      prevFiles = files
       let weighted = w
       let stageKey: string | null = null
       let roundKey: string | null = null
@@ -603,6 +630,10 @@ function report(run: string, agents: Agent[], o: Options): Obj {
         if (batchable) {
           g.batchableTurns++
           g.batchableWeighted += w
+          if (sameFile) {
+            g.sameFileTurns++
+            g.sameFileWeighted += w
+          }
         }
         g.models.add(r.model)
       }
@@ -649,7 +680,10 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     if (share) res.share = total.weighted ? round(t.weighted / total.weighted, 4) : 0
     res.after_wait = t.afterWait
     res.cache_misses = t.cacheMisses
-    res.batchable = { turns: t.batchableTurns, weighted: round(t.batchableWeighted, 2) }
+    res.batchable = {
+      turns: t.batchableTurns, weighted: round(t.batchableWeighted, 2),
+      same_file: { turns: t.sameFileTurns, weighted: round(t.sameFileWeighted, 2) },
+    }
     res.advisor = { calls: t.advisorCalls, input: t.advisorInput, output: t.advisorOutput, weighted: round(t.advisorWeighted, 2) }
     res.models = [...t.models].sort()
     if (priced) res.cost = round(t.cost, 4)

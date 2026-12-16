@@ -47,6 +47,8 @@ export interface RunConfig {
   PROBE: boolean
   MAX_CHECKPOINTS: number
   CHECKPOINT_CALLS: number
+  /** Most lines one read of a range may return (profile `readCap`, default 200). */
+  READ_CAP: number
   EPOCH: string
   RETRY: string[]
   HELPERS_DEF: Record<string, any>
@@ -169,6 +171,8 @@ export function buildConfig(args: any, log: Runtime['log']): RunConfig {
     // The engine cannot see an agent's tokens: an implementation agent hands over after about this
     // many tool calls (the proxy for a context threshold, docs/profile.md).
     CHECKPOINT_CALLS: wholeNumber(A.checkpointCalls, 1) ?? wholeNumber(P.checkpointCalls, 1) ?? 60,
+    // Most lines of one read: a whole unit up to this, several ranges per call (docs/profile.md).
+    READ_CAP: wholeNumber(P.readCap, 1) ?? 200,
     EPOCH: String(A.epoch || '1'),
     RETRY: A.retry || [],
     HELPERS_DEF: P.helpers || {},

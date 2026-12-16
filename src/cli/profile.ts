@@ -102,7 +102,7 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
   if (prof.metrics !== null && prof.metrics !== undefined && typeof prof.metrics !== 'boolean') errs.push('metrics must be true or false')
   const pe = pricingError(prof.pricing)
   if (pe !== null) errs.push(pe)
-  for (const [k, min] of [['checkpointCalls', 1], ['maxCheckpoints', 0]] as const) {
+  for (const [k, min] of [['checkpointCalls', 1], ['maxCheckpoints', 0], ['readCap', 1]] as const) {
     const v = prof[k]
     if (v !== null && v !== undefined && !(typeof v === 'number' && Number.isInteger(v) && v >= min)) {
       errs.push(`${k} must be a whole number of at least ${min}`)
