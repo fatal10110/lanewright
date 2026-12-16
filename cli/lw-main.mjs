@@ -3814,10 +3814,14 @@ function readOnlyCall(name, command) {
 }
 function filesOf(input, command) {
   const out2 = /* @__PURE__ */ new Set();
-  for (const k of ["file_path", "path"]) if (typeof input[k] === "string" && input[k] !== "") out2.add(input[k].replace(/^\.\//, ""));
+  if (typeof input.file_path === "string" && input.file_path !== "") out2.add(input.file_path.replace(/^\.\//, ""));
   if (command !== null) {
+    let skip = false;
     for (const raw of command.split(/[\s;&|<>()]+/)) {
       const w = raw.replace(/^['"]+|['"]+$/g, "").replace(/^\.\//, "");
+      const dir = skip;
+      skip = w === "cd" || w === "pushd" || w === "-C";
+      if (dir || /^[\w@~+/-]+\.\.\.?[\w@~+/-]*$/.test(w) && !w.includes("/../") && !/\.[A-Za-z]\w*$/.test(w)) continue;
       if (w === "" || w.startsWith("-") || w.startsWith("/dev/") || w.includes("://") || w.includes("=")) continue;
       if (/^[\w.@~+/-]+$/.test(w) && (w.includes("/") || /\.[A-Za-z][\w]*$/.test(w)) && /[A-Za-z]/.test(w)) out2.add(w);
     }

@@ -49,7 +49,10 @@ test('same_file counts the batchable turns that read a file the previous turn re
 
 test('filesOf takes tool paths and path-like shell words only', () => {
   assert.deepEqual(filesOf({ file_path: './a/b.ts' }, null), ['a/b.ts'])
-  assert.deepEqual(filesOf({ path: 'src' }, null), ['src'])
-  assert.deepEqual(filesOf({}, "cd /w && sed -n '1,5p' src/x.ts | head -5 2>/dev/null"), ['/w', 'src/x.ts'])
+  assert.deepEqual(filesOf({ path: 'src' }, null), [])
+  assert.deepEqual(filesOf({}, "cd /w && sed -n '1,5p' src/x.ts | head -5 2>/dev/null"), ['src/x.ts'])
+  assert.deepEqual(filesOf({}, 'cd /w/lane && git diff --stat origin/main..HEAD'), [])
+  assert.deepEqual(filesOf({}, 'git -C /w/lane log -3 a.ts'), ['a.ts'])
+  assert.deepEqual(filesOf({}, 'cd /w && rg foo src -m 5'), [])
   assert.deepEqual(filesOf({}, 'rg -m 5 foo --glob "*.ts" https://x.io/a.b'), [])
 })

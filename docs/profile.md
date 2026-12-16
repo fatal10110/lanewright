@@ -236,8 +236,8 @@ themselves (the second and later turns of each run, not the advisor's tokens): a
 what batching them might save, since the batched turn would still carry the output of its calls.
 `batchable.same_file` is `{"turns": n, "weighted": w}` for the counted turns that read a file the previous
 turn read (the agent paged through one file: the case `readCap` and the batching rule address). A call's
-files are the `file_path` (or `path`) of its tool input and, for a shell command, its path-like words (a
-word with a `/` or a file extension, not an option, a URL or `/dev/...`), compared word for word after
+files are the `file_path` of its tool input (not a search `path`) and, for a shell command, its path-like words (a
+word with a `/` or a file extension, not an option, a URL, `/dev/...`, a git revision range, or the directory after `cd`, `pushd` or `-C`), compared word for word after
 dropping a leading `./`: an approximation, so a path spelled two ways is not matched. The
 read-only test is a fixed list in the CLI (`readOnlyCall` in `src/cli/metrics-report.ts`), and it is
 conservative: the tools `Read`, `Grep` and `Glob`, and shell commands made only of `cd`, `ls`,

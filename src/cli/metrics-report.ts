@@ -320,17 +320,21 @@ export function readOnlyCall(name: string, command: string | null): boolean {
 }
 
 /**
- * The files one call reads, for `batchable.same_file`: the `file_path` (or `path`) of a tool call, and for
- * a shell command its path-like words (a word with a `/` or a file extension, no option, no URL, no
+ * The files one call reads, for `batchable.same_file`: the `file_path` of a tool call (not a Grep/Glob `path`, a search scope), and for
+ * a shell command its path-like words (the directory after `cd`, `pushd` or `-C` and a git revision range excluded; a word with a `/` or a file extension, no option, no URL, no
  * `/dev/` path), with a leading `./` dropped. Approximate on purpose: two turns share a file only
  * when a path is equal word for word.
  */
 export function filesOf(input: Obj, command: string | null): string[] {
   const out = new Set<string>()
-  for (const k of ['file_path', 'path']) if (typeof input[k] === 'string' && input[k] !== '') out.add(input[k].replace(/^\.\//, ''))
+  if (typeof input.file_path === 'string' && input.file_path !== '') out.add(input.file_path.replace(/^\.\//, ''))
   if (command !== null) {
+    let skip = false
     for (const raw of command.split(/[\s;&|<>()]+/)) {
       const w = raw.replace(/^['"]+|['"]+$/g, '').replace(/^\.\//, '')
+      const dir = skip
+      skip = w === 'cd' || w === 'pushd' || w === '-C'
+      if (dir || (/^[\w@~+/-]+\.\.\.?[\w@~+/-]*$/.test(w) && !w.includes('/../') && !/\.[A-Za-z]\w*$/.test(w))) continue
       if (w === '' || w.startsWith('-') || w.startsWith('/dev/') || w.includes('://') || w.includes('=')) continue
       if (/^[\w.@~+/-]+$/.test(w) && (w.includes('/') || /\.[A-Za-z][\w]*$/.test(w)) && /[A-Za-z]/.test(w)) out.add(w)
     }
