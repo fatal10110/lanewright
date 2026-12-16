@@ -3884,6 +3884,7 @@ function readAgent(file) {
   const responses = [];
   const seen = /* @__PURE__ */ new Map();
   const prompts = [];
+  let attribution = "";
   let text = "";
   try {
     text = readFileSync9(file, "utf8");
@@ -3898,6 +3899,7 @@ function readAgent(file) {
       continue;
     }
     if (!isObj3(rec)) continue;
+    if (!attribution && typeof rec.attributionAgent === "string") attribution = rec.attributionAgent;
     if (rec.type === "user") {
       if (prompts.length < 5) prompts.push(promptText(rec));
       continue;
@@ -3915,7 +3917,8 @@ function readAgent(file) {
     responses.push(resp);
   }
   const prompt = prompts.join("\n");
-  return { file, role: roleOf(m.agentType), lane: laneOf(label, prompt), run: runOf(prompt), responses };
+  const type = typeof m.agentType === "string" && m.agentType ? m.agentType : attribution;
+  return { file, role: roleOf(type), lane: laneOf(label, prompt), run: runOf(prompt), responses };
 }
 var Tally = class {
   agents = 0;
