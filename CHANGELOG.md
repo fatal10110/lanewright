@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.6
+
+### Added
+- **`readCap` replaces the fixed 80-line read limit (#142).** The prompts told agents to read at most 80 lines at a
+  time, so agents paged through one file in small slices, one turn each. A new profile field, `readCap` (default
+  200), sets the limit, and every agent's task now says: read the whole unit the next step needs up to that many
+  lines, fetch several ranges or files in one call, never page through a file one slice per turn. `lw metrics`
+  adds `batchable.same_file`: the batchable turns that read a file the turn before also read.
+
+### Fixed
+- **`lw recover` works right after a container restart (#143).** A broker's alive marker now records the
+  machine's boot id, and a marker from another boot counts as dead whatever its age. Where no boot id can be read,
+  the one-hour age test stays. The refusal and the `--force` help also name the case of workflows your session
+  reported stopped by a restart.
+- **`lw metrics` no longer reports agents as role `unknown` when their meta file lacks the agent type (#129).**
+  The role then comes from the `attributionAgent` field of the agent's transcript. The cause of the missing meta
+  after a relaunch is not confirmed.
+
 ## 0.6.5
 
 ### Added
