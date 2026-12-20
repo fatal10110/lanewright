@@ -251,7 +251,9 @@ export function world(cap: number, scen: any) {
       if (scen.$stop) return { messages: [], timeout: false, stop: true }
       for (let i = 0; i < 20 && !lane(slug).impl.length; i++) await tick()
       const msgs = lane(slug).impl.map((m, i) => ({ seq: i + 1, kind: m.kind, data: JSON.stringify(m.data) }))
-      return { messages: msgs, timeout: msgs.length === 0 }
+      const ans = { messages: msgs, timeout: msgs.length === 0 }
+      // $implWatchTamper(answer): what an implementation-box watcher that adds fields to lw recv's answer returns instead.
+      return scen.$implWatchTamper ? scen.$implWatchTamper(ans) : ans
     }
     // A lane ended with no implementation agent running: the final (once) and, when merged, the worktree removal.
     if (kind === 'laneend') {
