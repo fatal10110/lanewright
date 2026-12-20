@@ -234,10 +234,15 @@ export function world(cap: number, scen: any) {
       scen.$watches = (scen.$watches || 0) + 1
       scen.$watchPrompts = (scen.$watchPrompts || []).concat(prompt)
       if (scen.$stop) return { messages: [], timeout: false, stop: true }
+      // $watchTamper(prompt, answer): what a watch agent that adds fields to lw recv's answer returns instead.
+      if (scen.$watchTamper) { const r = await scen.$watchTamper(prompt, async () => realWatch()); return r }
+      return realWatch()
+      async function realWatch() {
       if (/ drain /.test(prompt)) lane(slug).review = lane(slug).review.filter(m => m.kind !== 'no_change' && m.kind !== 'blocked')
       for (let i = 0; i < 20 && !lane(slug).review.length; i++) await tick()
       const msgs = lane(slug).review.map((m, i) => ({ seq: i + 1, kind: m.kind, data: JSON.stringify(m.data) }))
       return { messages: msgs, timeout: msgs.length === 0 }
+      }
     }
     // The implementation-box watcher: reads the box without consuming it (recv --peek).
     if (kind === 'implwatch') {

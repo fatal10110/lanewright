@@ -1210,7 +1210,7 @@ function beginCall(ctx, a) {
 }
 
 // src/cli/plan.ts
-import { readFileSync as readFileSync2, statSync } from "node:fs";
+import { readFileSync as readFileSync2, rmSync, statSync } from "node:fs";
 import { join as join6 } from "node:path";
 
 // src/shared/models.ts
@@ -1560,6 +1560,7 @@ async function cmdReleaseWorker(a, ctx) {
   refuseNewWork(ctx, a.run);
   const budget = new LockBudget();
   const freed = [];
+  rmSync(join6(runDir(ctx, a.run), "tracks", check(a.epoch, NAME_RE, "epoch"), `${a.worker}.finished`), { force: true });
   await budget.with(join6(runDir(ctx, a.run), ".claim.lock"), async () => {
     for (const [slug, st] of laneStates(ctx, a.run)) {
       const c = asObj(st.claim);
@@ -1977,12 +1978,12 @@ async function cmdAgents(a, ctx) {
 }
 
 // src/cli/brokers.ts
-import { mkdirSync as mkdirSync8, readFileSync as readFileSync4, renameSync as renameSync3, rmSync as rmSync2, statSync as statSync2 } from "node:fs";
+import { mkdirSync as mkdirSync8, readFileSync as readFileSync4, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync2 } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 import { basename as basename4, join as join10 } from "node:path";
 
 // src/cli/coord.ts
-import { mkdirSync as mkdirSync7, rmSync, unlinkSync } from "node:fs";
+import { mkdirSync as mkdirSync7, rmSync as rmSync2, unlinkSync } from "node:fs";
 import { dirname as dirname5, join as join9, sep as sep2 } from "node:path";
 import { setTimeout as sleep3 } from "node:timers/promises";
 function trackDir(ctx, run, epoch2) {
@@ -2101,7 +2102,7 @@ function clearStop(ctx, run) {
   for (const name of ["STOP", "DRAIN"]) {
     const f = join9(runDir(ctx, run), name);
     if (exists(f)) {
-      rmSync(f, { force: true });
+      rmSync2(f, { force: true });
       cleared.push(name);
     }
   }
@@ -2317,7 +2318,7 @@ async function cmdTake(a, ctx) {
     refuseNewWork(ctx, a.run);
     requeued = requeueOrphans(ctx, a.run, types);
     writeAtomic(ledger, "[]");
-    rmSync2(retiredPath(ctx, a.run, a.broker), { force: true });
+    rmSync3(retiredPath(ctx, a.run, a.broker), { force: true });
   } else if (a.ack !== null && a.ack !== void 0) {
     requeued = requeueUnacked(ctx, a.run, a.broker, new Set(idList(a.ack)));
   }
@@ -2362,13 +2363,13 @@ async function cmdTake(a, ctx) {
       return;
     }
     if (tracks.length && tracksFinished(ctx, a.run, a.epoch, tracks) || endedPolls >= RUN_ENDED_POLLS) {
-      rmSync2(alive, { force: true });
+      rmSync3(alive, { force: true });
       out(ctx, { events: [], timeout: false, stop: true });
       return;
     }
     if (nowSecs() >= deadline) {
       if (endedPolls >= 1) {
-        rmSync2(alive, { force: true });
+        rmSync3(alive, { force: true });
         out(ctx, { events: [], timeout: false, stop: true });
         return;
       }
@@ -2453,12 +2454,12 @@ import { join as join14, resolve as resolve2 } from "node:path";
 
 // src/cli/git.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { mkdirSync as mkdirSync9, readFileSync as readFileSync6, rmSync as rmSync4 } from "node:fs";
+import { mkdirSync as mkdirSync9, readFileSync as readFileSync6, rmSync as rmSync5 } from "node:fs";
 import { join as join13 } from "node:path";
 import { setTimeout as sleep5 } from "node:timers/promises";
 
 // src/cli/gatestop.ts
-import { rmSync as rmSync3 } from "node:fs";
+import { rmSync as rmSync4 } from "node:fs";
 import { join as join12 } from "node:path";
 
 // src/cli/proc.ts
@@ -2621,7 +2622,7 @@ async function stopGate(pidFile) {
     const now = signalable(pid) ? procStarted(pid) : null;
     if (!(now && pyTruthy(info.started) && now !== info.started)) await killSession(pid);
   }
-  rmSync3(pidFile, { force: true });
+  rmSync4(pidFile, { force: true });
 }
 async function stopGates(gatesDir) {
   for (const old of globSorted(gatesDir, "*.pid")) await stopGate(old);
@@ -2697,7 +2698,7 @@ async function runSetup(ctx, path, run, slug, kind, start) {
   const running = !exists(rc) && alive();
   if (!running) {
     if (!start) return exists(rc) ? { ok: pyStrip(readText(rc)) === "0", tail: tailOf(log) } : null;
-    rmSync4(rc, { force: true });
+    rmSync5(rc, { force: true });
     proc = spawnDetached('bash -c "$LW_SETUP_CMD"; echo $? > "$LW_SETUP_RC.tmp" && mv "$LW_SETUP_RC.tmp" "$LW_SETUP_RC"', {
       cwd: path,
       logFile: log,
@@ -3119,7 +3120,7 @@ async function cmdExec(a, ctx) {
 
 // src/cli/gates.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
-import { mkdirSync as mkdirSync11, readFileSync as readFileSync8, rmSync as rmSync5 } from "node:fs";
+import { mkdirSync as mkdirSync11, readFileSync as readFileSync8, rmSync as rmSync6 } from "node:fs";
 import { join as join16 } from "node:path";
 import { setTimeout as sleep7 } from "node:timers/promises";
 
@@ -3486,7 +3487,7 @@ async function cmdGate(a, ctx) {
       if (g.kind === "local") {
         const key = join16(laneDir(ctx, a.run, a.lane), "gates", `${pyStr(g.name)}-${a.head.slice(0, 12)}`);
         await stopGate(`${key}.pid`);
-        rmSync5(`${key}.json`, { force: true });
+        rmSync6(`${key}.json`, { force: true });
       }
     }
   }

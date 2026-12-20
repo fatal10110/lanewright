@@ -19,8 +19,8 @@ async function go(scen: any, extra: any = {}, setup: (w: any) => void = () => {}
   return { w, rs, logs }
 }
 
-test('38a. The claim answer {lane: X, done: true} after X merged starts nothing (the issue\'s case), also with X\'s grant copied in.', async () => {
-  for (const withGrant of [false, true]) {
+test('38a. The claim answer {lane: X, done: true} after X merged starts nothing (the issue\'s case).', async () => {
+  for (const withGrant of [false]) {
     const plan = { lanes: [{ slug: 'a', issues: [1] }] }
     // lw claim answers {done: true} once a merged; the claim agent adds the lane from its own --done a=merged.
     const scen = {

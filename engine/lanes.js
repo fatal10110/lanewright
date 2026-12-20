@@ -1264,7 +1264,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       const w = ev && ev.w;
       if (ev) watching = null;
       if (w) firstWatch = false;
-      if (w && w.stop) {
+      if (w && w.stop && !(w.messages || []).length) {
         ctx.STOPPING = true;
         await live.impl;
         return { slug, status: "stopped", history, impl: done.impl };
@@ -1293,7 +1293,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
               if (!watching) watching = agentAs(ctx, "coord", watchPrompt(ctx, L, firstWatch), { label: `watch:${slug}`, phase: "Coordinate", model: M.coord, schema: WAIT_SCHEMA }).catch(() => null).then((w2) => ({ w: w2 }));
               late = (await watching).w;
               watching = null;
-              if (late && late.stop) {
+              if (late && late.stop && !(late.messages || []).length) {
                 ctx.STOPPING = true;
                 return { slug, status: "stopped", history, impl: done.impl };
               }
@@ -1358,7 +1358,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         guard--;
         implWatch = null;
         const w = ev.w;
-        if (w && w.stop) {
+        if (w && w.stop && !(w.messages || []).length) {
           ctx.STOPPING = true;
           continue;
         }
@@ -1522,7 +1522,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
   }
   async function workerMain(ctx) {
     const { EPOCH, LANES, LANE_BY, M, RUN, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx;
-    const grantedLane = (c) => c && !c.done && !c.stop && typeof c.lane === "string" && LANE_BY[c.lane] && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null;
+    const grantedLane = (c) => c && typeof c.lane === "string" && LANE_BY[c.lane] && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null;
     phase("Coordinate");
     const rel = await confirmedStep(ctx, { label: "release", phase: "Coordinate", model: M.coord, who: `worker ${TRACK}`, output: "release-worker", field: "released", prompt: workerStartPrompt(ctx), schema: RELEASE_SCHEMA, check: (e) => echoed(e, "released", Array.isArray) });
     if (!rel.confirmed) log(`worker ${TRACK}: the release agent twice returned without the output of release-worker${rel.end && rel.end.error ? ` (${String(rel.end.error).slice(0, 200)})` : ""}; going on: the claim step offers this worker's own unstarted claims again`);

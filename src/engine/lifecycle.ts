@@ -162,7 +162,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     const w = ev && ev.w
     if (ev) watching = null
     if (w) firstWatch = false
-    if (w && w.stop) { ctx.STOPPING = true; await live.impl; return { slug, status: 'stopped', history, impl: done.impl } }
+    if (w && w.stop && !(w.messages || []).length) { ctx.STOPPING = true; await live.impl; return { slug, status: 'stopped', history, impl: done.impl } }
     const msgs = w ? (w.messages || []).map((m: any) => ({ kind: m.kind, data: parseData(m.data) })) : []
     const term = msgs.find((m: any) => m.kind === 'no_change' || m.kind === 'blocked')
     if (term) {
@@ -186,7 +186,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
             if (!watching) watching = agentAs(ctx, 'coord', watchPrompt(ctx, L, firstWatch), { label: `watch:${slug}`, phase: 'Coordinate', model: M.coord, schema: WAIT_SCHEMA }).catch(() => null).then(w => ({ w }))
             late = (await watching).w
             watching = null
-            if (late && late.stop) { ctx.STOPPING = true; return { slug, status: 'stopped', history, impl: done.impl } }
+            if (late && late.stop && !(late.messages || []).length) { ctx.STOPPING = true; return { slug, status: 'stopped', history, impl: done.impl } }
           }
           if (late && (late.messages || []).some((m: any) => m.kind === 'ready')) {
             reviewing = pushed = implIdle = true
@@ -256,7 +256,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
       guard-- // a watcher's timeout is no round
       implWatch = null
       const w = ev.w
-      if (w && w.stop) { ctx.STOPPING = true; continue } // the review agent sees the stop too
+      if (w && w.stop && !(w.messages || []).length) { ctx.STOPPING = true; continue } // the review agent sees the stop too
       const msgs = w ? (w.messages || []).map((m: any) => m.kind) : []
       if (msgs.some((k: any) => ['review', 'ci', 'conflict'].includes(k)) || (!w && ++implWatchFails > 3)) {
         implIdle = false
