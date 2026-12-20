@@ -101,9 +101,10 @@ async function deliverFinals(ctx: RunContext, undelivered: Final[], list: Final[
 export async function workerMain(ctx: RunContext) {
   const { EPOCH, LANES, LANE_BY, M, RUN, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx
   // The lane a claim answer may start: one lw claim granted to this worker in this epoch. An answer
-  // that also says done or stop never starts one; a lane name without its grant (copied by the
-  // claim agent from elsewhere, e.g. its own --done argument) is no grant either.
-  const grantedLane = (c: any) => c && !c.done && !c.stop && typeof c.lane === 'string' && LANE_BY[c.lane]
+  // that carries the grant starts it even when the agent also added done or stop: a run-ending field
+  // an agent adds never beats what the CLI printed (#148). A lane name without its grant (copied by
+  // the claim agent from elsewhere, e.g. its own --done argument) is no grant.
+  const grantedLane = (c: any) => c && typeof c.lane === 'string' && LANE_BY[c.lane]
     && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null
   phase('Coordinate')
   // The release answer must carry the list lw release-worker printed ({"released":[...]}). A release that

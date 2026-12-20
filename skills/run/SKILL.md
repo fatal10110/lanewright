@@ -308,7 +308,7 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   worker that is gone: `lw status` shows it `active` with no stage and no PR for longer than a first
   push takes, and `<run>/lanes/<slug>/state.json` holds a `claim` (`worker`, `epoch`, no `done`) of a
   worker whose Workflow has ended while the other workers wait (`lw claim` answers `wait`). Relaunch
-  that worker alone with the same `epoch`: its first agent runs `lw release-worker`. (A Workflow that
+  that worker alone with the same `epoch`: its first agent runs `lw release-worker`. That call also clears the worker's own `tracks/<epoch>/<worker>.finished` marker. (A Workflow that
   was killed cannot release; only the relaunch frees its claims.)
 - Waves and tracks: a lane whose dep did not merge (an `awaiting_owner` dep included) is
   `skipped`, recorded in the state; a relaunch with a new epoch checks it again and runs it once

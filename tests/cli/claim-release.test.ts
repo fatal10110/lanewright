@@ -2,7 +2,7 @@
 // is not done (so another worker takes the lane in the same epoch), keeps one recorded done, and
 // leaves another worker's or another epoch's claim alone.
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Case, readJson, writeJson } from './ported/helpers.ts'
@@ -31,4 +31,18 @@ test('release-worker after --record-only --done: the unfinished claim is freed a
   assert.equal(claim('w2', '--holding', 'c').lane, 'b', 'w2 takes the released lane without a relaunch')
   // Another epoch's claim is not released.
   assert.deepEqual(c.cli(['release-worker', '--run', 'r', '--worker', 'w2', '--epoch', '3']).released, [])
+})
+
+test('release-worker removes only its own worker\'s and epoch\'s finished marker (#148)', (t) => {
+  const c = new Case(t)
+  const state = join(c.tmp, 'state')
+  mkdirSync(join(state, 'r'), { recursive: true })
+  writeJson(join(state, 'profile.json'), { repo: 'acme/widgets', root: '/nonexistent' })
+  c.env.LW_STATE = state
+  writeJson(join(state, 'r', 'plan.json'), { lanes: [{ slug: 'a', issues: [1] }] })
+  for (const [w, e] of [['w1', '2'], ['w2', '2'], ['w1', '3']]) c.cli(['finish-track', '--run', 'r', '--track', w!, '--epoch', e!])
+  c.cli(['release-worker', '--run', 'r', '--worker', 'w1', '--epoch', '2'])
+  assert.equal(existsSync(join(state, 'r', 'tracks', '2', 'w1.finished')), false)
+  assert.equal(existsSync(join(state, 'r', 'tracks', '2', 'w2.finished')), true)
+  assert.equal(existsSync(join(state, 'r', 'tracks', '3', 'w1.finished')), true)
 })

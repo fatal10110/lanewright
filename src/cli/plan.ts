@@ -3,7 +3,7 @@
 // `lw release-worker`).
 // Slugs may look numeric (`101`), so every slug-keyed table is a Map: a plain object would list
 // such keys first and change which cycle or level order is reported.
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEAD, FINISHED, SATISFIED, TERMINAL_STATUSES, WAITING } from '../shared/status.ts'
 import { EFFORTS, laneExecutors, resolveLaneModels } from '../shared/models.ts'
@@ -393,6 +393,9 @@ export async function cmdReleaseWorker(a: Args, ctx: Ctx): Promise<void> {
   refuseNewWork(ctx, a.run)
   const budget = new LockBudget()
   const freed: string[] = []
+  // A relaunch with the same epoch is a new instance of the worker: its own finished marker (left by
+  // the earlier instance) must not make the barrier or a status read it as finished (#148).
+  rmSync(join(runDir(ctx, a.run), 'tracks', check(a.epoch, NAME_RE, 'epoch'), `${a.worker}.finished`), { force: true })
   await budget.with(join(runDir(ctx, a.run), '.claim.lock'), async () => {
     for (const [slug, st] of laneStates(ctx, a.run)) {
       const c = asObj(st.claim)
