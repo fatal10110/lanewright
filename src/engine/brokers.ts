@@ -12,6 +12,9 @@ import { deliverPrompt, helperPrompt, mergePrompt, retirePrompt, takePrompt } fr
 import { stopPrompt } from './prompts/coord.ts'
 import { MERGE_RETRY_NOTES } from '../shared/names.ts'
 
+// Statuses a merge result carries through to the lane even when its answered flag is false.
+const PASSTHROUGH_STATUSES = ['conflict', 'ci_failed', 'threads_open', 'head_moved', 'merge_blocked', 'awaiting_owner']
+
 export async function deliverAnswer(ctx: RunContext, id: any, text: any, phaseName: any) {
   const { M, RETAKE, rt: { log } } = ctx
   for (let i = 0; i < 2; i++) {
@@ -115,7 +118,13 @@ export async function mergerMain(ctx: RunContext) {
       const how = needsOwner(ctx, L) ? (role === 'owner' ? 'owner' : 'gate') : 'merge'
       const m = await agentAs(ctx, 'merge', mergePrompt(ctx, ev, L, how), { label: `merge:${slug}`, phase: 'Merge', model: M.merge, schema: MERGE_SCHEMA })
         .catch(e => { log(`merger: merge agent for ${slug} failed: ${String(e).slice(0, 200)}`); return null })
-      if (!m || !m.answered) await deliverAnswer(ctx, ev.id, JSON.stringify({ status: 'retry', notes: MERGE_RETRY_NOTES[m ? 0 : 1] }), 'Merge')
+      if (m && !m.answered && PASSTHROUGH_STATUSES.includes(m.status)) {
+        // The merge agent reported a definite status without setting answered: deliver it (with the request's
+        // head) instead of a retry, which would loop the lane without ever showing it the conflict.
+        let head = ''
+        try { head = String(JSON.parse(String(ev.question)).head || '') } catch { /* an unparsable question: no head */ }
+        await deliverAnswer(ctx, ev.id, JSON.stringify({ status: m.status, merge_sha: '', file: '', head, notes: m.notes || '' }), 'Merge')
+      } else if (!m || !m.answered) await deliverAnswer(ctx, ev.id, JSON.stringify({ status: 'retry', notes: MERGE_RETRY_NOTES[m ? 0 : 1] }), 'Merge')
       handled.push(`${slug}: ${m ? m.status : 'failed'}`)
       log(`merger: ${slug} ${m ? m.status : 'failed'}${m && m.merge_sha ? ' ' + m.merge_sha : ''}`)
     }

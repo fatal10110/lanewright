@@ -800,6 +800,7 @@ Return lines [] and retired set to the "retired" value of the JSON it printed. I
   }
 
   // src/engine/brokers.ts
+  var PASSTHROUGH_STATUSES = ["conflict", "ci_failed", "threads_open", "head_moved", "merge_blocked", "awaiting_owner"];
   async function deliverAnswer(ctx, id, text, phaseName) {
     const { M, RETAKE, rt: { log } } = ctx;
     for (let i = 0; i < 2; i++) {
@@ -894,7 +895,14 @@ Return lines [] and retired set to the "retired" value of the JSON it printed. I
           log(`merger: merge agent for ${slug} failed: ${String(e).slice(0, 200)}`);
           return null;
         });
-        if (!m || !m.answered) await deliverAnswer(ctx, ev.id, JSON.stringify({ status: "retry", notes: MERGE_RETRY_NOTES[m ? 0 : 1] }), "Merge");
+        if (m && !m.answered && PASSTHROUGH_STATUSES.includes(m.status)) {
+          let head = "";
+          try {
+            head = String(JSON.parse(String(ev.question)).head || "");
+          } catch {
+          }
+          await deliverAnswer(ctx, ev.id, JSON.stringify({ status: m.status, merge_sha: "", file: "", head, notes: m.notes || "" }), "Merge");
+        } else if (!m || !m.answered) await deliverAnswer(ctx, ev.id, JSON.stringify({ status: "retry", notes: MERGE_RETRY_NOTES[m ? 0 : 1] }), "Merge");
         handled.push(`${slug}: ${m ? m.status : "failed"}`);
         log(`merger: ${slug} ${m ? m.status : "failed"}${m && m.merge_sha ? " " + m.merge_sha : ""}`);
       }
