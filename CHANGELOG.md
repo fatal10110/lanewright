@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.7
+
+### Fixed
+- **A worker no longer finishes early when its claim agent adds `done` to a valid grant (#148).** A claim answer
+  whose grant matches the one `lw claim` gave this worker and epoch now starts its lane, even if the agent added
+  `done` or `stop`. A worker relaunched with the same epoch also removes its own `tracks/<epoch>/<worker>.finished`
+  marker in its release step, so a worker that ended too early can be relaunched without editing the run state.
+- **A made-up `stop` in a watch answer no longer stops a worker or a lane (#150).** `lw recv` never prints `stop`
+  together with messages, so the engine now ignores `stop` in a watch answer that carries messages, at all three
+  watch steps (before the first push, the late watch after a checkpoint, and the implementation mailbox).
+- **A merge conflict reaches the lane even when the merge agent did not answer (#149).** When the merge agent's
+  result carries a definite status (`conflict`, `ci_failed`, `threads_open`, `head_moved`, `merge_blocked`,
+  `awaiting_owner`) but it did not deliver it, the merger now delivers that status instead of `retry`, so the lane
+  no longer loops on repeated merge requests. A result with no status still gets `retry`.
+
 ## 0.6.6
 
 ### Added
