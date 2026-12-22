@@ -11,7 +11,7 @@ function write(dir: string, id: string, meta: Json | null, attribution: string |
   mkdirSync(dir, { recursive: true })
   const at = attribution ? { attributionAgent: attribution } : {}
   const recs = [
-    { type: 'user', message: { role: 'user', content: 'lw --run r1 --lane alpha' }, ...at },
+    { type: 'user', message: { role: 'user', content: 'lw --state /s --run r1 --lane alpha' }, ...at },
     { type: 'assistant', requestId: `req_${id}`, timestamp: '2026-01-01T00:00:00.000Z', ...at,
       message: { id: `m_${id}`, model: 'model-a', role: 'assistant', content: [{ type: 'text' }], usage: { input_tokens: 1, output_tokens: 1 } } },
   ]

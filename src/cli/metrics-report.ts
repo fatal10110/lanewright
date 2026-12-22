@@ -37,26 +37,42 @@ export interface Weights { input: number, cacheRead: number, cacheWrite: number,
 /** A model's prices per million tokens. */
 export interface Rates { input: number, output: number, cacheRead: number, cacheWrite: number }
 
-/** The profile's `pricing` as rates per model name; a rate left out follows the usual ratio to `input`. */
+/**
+ * The profile's `pricing` as rates per model name. An entry needs `input`, `output` and `cacheRead`;
+ * `cacheWrite` left out is 1.25 times `input`. An entry that lacks a number of those is no rate (see
+ * `unusableRates`): a cache-read price assumed from the input price would be wrong for some models.
+ */
 export function ratesOf(pricing: unknown): Map<string, Rates> {
   const res = new Map<string, Rates>()
   if (!isObj(pricing)) return res
   for (const [model, r] of Object.entries(pricing)) {
-    if (!isObj(r) || typeof r.input !== 'number' || typeof r.output !== 'number') continue
-    const rate = (k: string, ratio: number) => (typeof r[k] === 'number' ? r[k] as number : r.input as number * ratio)
-    res.set(model, { input: r.input, output: r.output, cacheRead: rate('cacheRead', 0.1), cacheWrite: rate('cacheWrite', 1.25) })
+    if (!isObj(r) || typeof r.input !== 'number' || typeof r.output !== 'number' || typeof r.cacheRead !== 'number') continue
+    res.set(model, { input: r.input, output: r.output, cacheRead: r.cacheRead, cacheWrite: typeof r.cacheWrite === 'number' ? r.cacheWrite : r.input * 1.25 })
   }
   return res
 }
 
-/** What `lw profile` checks of the `pricing` field: model name to `{input, output[, cacheRead, cacheWrite]}`, numbers of at least 0. */
+/** The models of a stored `pricing` that `ratesOf` drops, each with the reason. */
+export function unusableRates(pricing: unknown): Map<string, string> {
+  const res = new Map<string, string>()
+  if (!isObj(pricing)) return res
+  const ok = ratesOf(pricing)
+  for (const [model, r] of Object.entries(pricing)) {
+    if (ok.has(model)) continue
+    const missing = ['input', 'output', 'cacheRead'].filter((k) => !isObj(r) || typeof r[k] !== 'number')
+    res.set(model, `pricing entry lacks ${missing.join(', ')}; cacheRead is required, no rate is assumed for it`)
+  }
+  return res
+}
+
+/** What `lw profile` checks of the `pricing` field: model name to `{input, output, cacheRead[, cacheWrite]}`, numbers of at least 0. */
 export function pricingError(pricing: unknown): string | null {
   if (pricing === null || pricing === undefined) return null
-  const what = 'pricing maps a model name to its prices per million tokens: {"input": n, "output": n} and optionally "cacheRead" and "cacheWrite", numbers of at least 0'
+  const what = 'pricing maps a model name to its prices per million tokens: {"input": n, "output": n, "cacheRead": n} and optionally "cacheWrite" (default 1.25 times input), numbers of at least 0'
   if (!isObj(pricing)) return what
   for (const r of Object.values(pricing)) {
     if (!isObj(r) || !Object.keys(r).every((k) => ['input', 'output', 'cacheRead', 'cacheWrite'].includes(k))) return what
-    if (!['input', 'output'].every((k) => typeof r[k] === 'number')) return what
+    if (!['input', 'output', 'cacheRead'].every((k) => typeof r[k] === 'number')) return what
     if (!Object.values(r).every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0)) return what
   }
   return null
@@ -117,7 +133,7 @@ const OWN_HELPER_RE = new RegExp(`Helper request \\S+ from \\S+\\. ${reEscape(HE
 const OWN_DELIVER_RE = new RegExp(`${reEscape(DELIVER_WRITES)} \\S*?/([A-Za-z0-9][A-Za-z0-9_-]*)/answers/`)
 
 /**
- * The run id a prompt names: the first `--run <id>`, except in the engine's helper and deliver prompts,
+ * The run id a prompt names: the first `--run <id>` of an lw command line, except in the engine's helper and deliver prompts,
  * which name no --run of their own but a file under `<state>/<id>/` in a fixed sentence (text they
  * quote, a helper's answer or a profile's task, may carry another --run).
  */
@@ -127,7 +143,9 @@ function runOf(text: string): string | null {
   const d = OWN_DELIVER_RE.exec(text)
   const own = h && d ? (h.index < d.index ? h : d) : h ?? d
   if (own) return own[1]!
-  return /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null
+  // only an lw command line counts (`--state <dir> ... --run <id>` on one line): a brief or a task may quote
+  // another tool's --run (vitest)
+  return /--state\s+\S+[^\n]*?--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null
 }
 
 /**
@@ -536,7 +554,7 @@ function readEvents(state: string | null, run: string): Events | null {
   return ev
 }
 
-interface Options { weights: Weights, gap: number, rates: Map<string, Rates>, events: Events | null }
+interface Options { weights: Weights, gap: number, rates: Map<string, Rates>, unusable: Map<string, string>, events: Events | null }
 
 /** The report of one run: the agents of `agents` that belong to it. */
 function report(run: string, agents: Agent[], o: Options): Obj {
@@ -551,7 +569,7 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     if (!t) m.set(k, t = new Tally())
     return t
   }
-  const priced = o.rates.size > 0
+  const priced = o.rates.size > 0 || o.unusable.size > 0
   const firstTs = new Map<string, number>()
   const causes = { waited: 0, other: 0, unmatched: 0, byCmd: new Map<string, { misses: number, waited: number }>() }
   for (const a of mine) {
@@ -694,7 +712,10 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     }
     res.advisor = { calls: t.advisorCalls, input: t.advisorInput, output: t.advisorOutput, weighted: round(t.advisorWeighted, 2) }
     res.models = [...t.models].sort()
-    if (priced) res.cost = round(t.cost, 4)
+    if (priced) {
+      res.cost = round(t.cost, 4)
+      if (share) res.cost_share = total.cost ? round(t.cost / total.cost, 4) : 0
+    }
     return res
   }
   const sorted = <K extends string>(m: Map<K, Tally>, key: string) =>
@@ -756,7 +777,13 @@ function report(run: string, agents: Agent[], o: Options): Obj {
       rounds_per_merged_pr: done.length ? round(rs / done.length, 2) : null,
     }
   }
-  if (priced) res.unpriced_models = [...unpriced].sort()
+  if (priced) {
+    res.unpriced_models = [...unpriced].sort()
+    // why each is unpriced: an entry the profile has but cannot use, or no entry at all
+    res.unpriced_reasons = Object.fromEntries([...unpriced].sort().map((m) => [m, o.unusable.get(m) ?? 'no entry in pricing']))
+  }
+  res.share_basis = 'share is a share of weighted tokens across all models, not of cost'
+  if (!priced && models.size > 1) res.pricing_hint = `the run used ${models.size} models: set pricing in the profile to get cost and cost_share per role and lane`
   if (o.events) {
     res.events = {
       calls: o.events.calls,
@@ -835,10 +862,12 @@ export async function cmdMetrics(a: Args, ctx: Ctx): Promise<void> {
   if (Object.values(weights).some((v) => !Number.isFinite(v) || v < 0)) throw new CliError('lw metrics: the weights must be numbers of at least 0')
   const state = ctx.config.state
   const profile = state === null ? null : readJson(join(state, 'profile.json'), null)
-  const rates = ratesOf(isObj(profile) ? profile.pricing : null)
+  const pricing = isObj(profile) ? profile.pricing : null
+  const rates = ratesOf(pricing)
+  const unusable = unusableRates(pricing)
   const load = (d: string) => agentFiles(d).map(readAgent)
   const agents = load(dir)
-  const base: Omit<Options, 'events'> = { weights, gap: Number(a.gap), rates }
+  const base: Omit<Options, 'events'> = { weights, gap: Number(a.gap), rates, unusable }
   const res = report(run, agents, { ...base, events: readEvents(state, run) })
   res.transcripts = dir
   res.files = agents.length

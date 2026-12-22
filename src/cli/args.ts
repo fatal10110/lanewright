@@ -238,7 +238,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--compare-transcripts', help: "the second run's transcripts, when not in --transcripts" },
     { name: '--gap', type: 'float', default: 300, help: 'seconds between two responses above which the later one follows a wait' },
     { name: '--w-input', type: 'float', default: 1, help: 'weight of an input token' },
-    { name: '--w-cache-read', type: 'float', default: 0.1, help: 'weight of a cache read token' },
+    { name: '--w-cache-read', type: 'float', default: 0.1, help: 'weight of a cache read token (a token weight for the weighted count, not a price; prices come from the profile pricing)' },
     { name: '--w-cache-write', type: 'float', default: 1.25, help: 'weight of a cache write token' },
     { name: '--w-output', type: 'float', default: 5, help: 'weight of an output token' }] },
   { name: 'watch', help: 'wait for the next change of a run (a lane ended, its first PR, a wait on a holder, a merge agent that did not answer, the run end)', args: [wait()] },

@@ -118,7 +118,7 @@ const sh = (command: string): Call => ['Bash', { command }]
 
 function agent(dir: string, id: string, agentType: string, description: string, turns: Turn[]): void {
   mkdirSync(dir, { recursive: true })
-  const recs: Json[] = [{ type: 'user', timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'user', content: 'lw --run r1 --lane alpha' } }]
+  const recs: Json[] = [{ type: 'user', timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'user', content: 'lw --state /s --run r1 --lane alpha' } }]
   turns.forEach((t, i) => {
     const usage = { input_tokens: t.input, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 }
     const blocks = t.calls.map(([name, input], k) => ({ type: 'tool_use', id: `tu_${t.id}_${k}`, name, input }))

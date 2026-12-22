@@ -72,18 +72,18 @@ const meta = (agentType: string, description: string): Json => ({ agentType, des
 function fixture(tmp: string): string {
   const session = join(tmp, 'session')
   const wf = join(session, 'subagents', 'workflows', 'wf_1')
-  agent(wf, 'a1', meta('lanewright:lw-impl', 'impl:alpha#1'), 'Run: lw --run r1 recv\nlanes/alpha', [
+  agent(wf, 'a1', meta('lanewright:lw-impl', 'impl:alpha#1'), 'Run: lw --state /s --run r1 recv\nlanes/alpha', [
     { id: 'm1', at: 0, model: 'model-a', usage: [2, 1000, 500, 100], thinking: 30, twice: true },
     { id: 'm2', at: 10, model: 'model-a', usage: [1, 1500, 100, 50] },
     { id: 'm3', at: 420, model: 'model-a', usage: [3, 100, 900, 20], thinking: 5, advisor: [[1, 0, 100, 10], [2, 100, 800, 10]], twice: true },
     { id: 'm4', at: 770, model: 'model-a', usage: [1, 2000, 10, 10] },
   ])
-  agent(wf, 'b1', meta('lanewright:lw-review', 'review:alpha'), 'lw --run r1 --lane alpha', [
+  agent(wf, 'b1', meta('lanewright:lw-review', 'review:alpha'), 'lw --state /s --run r1 --lane alpha', [
     { id: 'b1', at: 430, model: 'model-b', usage: [5, 2000, 0, 40] },
     { id: 'b2', at: 435, model: 'model-b', usage: [2, 3000, 0, 10] },
   ])
-  agent(wf, 'c1', meta('lanewright:lw-impl', 'impl:beta'), 'lw --run r2 --lane beta', [{ id: 'c1', at: 0, model: 'model-a', usage: [10, 0, 0, 10] }])
-  agent(wf, 'e1', meta('lanewright:lw-impl', 'impl:gamma'), 'lw --run r10 --lane gamma', [{ id: 'e1', at: 0, model: 'model-a', usage: [99, 0, 0, 99] }])
+  agent(wf, 'c1', meta('lanewright:lw-impl', 'impl:beta'), 'lw --state /s --run r2 --lane beta', [{ id: 'c1', at: 0, model: 'model-a', usage: [10, 0, 0, 10] }])
+  agent(wf, 'e1', meta('lanewright:lw-impl', 'impl:gamma'), 'lw --state /s --run r10 --lane gamma', [{ id: 'e1', at: 0, model: 'model-a', usage: [99, 0, 0, 99] }])
   agent(wf, 'p1', meta('lanewright:lw-probe', 'probe:merge'), 'check that you can start', [{ id: 'p1', at: 0, model: 'model-a', usage: [99, 0, 0, 99] }])
   writeFileSync(join(wf, 'journal.jsonl'), `${JSON.stringify({ type: 'launched', key: 'k' })}\n`)
   writeFileSync(join(session, 'main.jsonl'), `${JSON.stringify({ type: 'assistant', message: { id: 'x', usage: { output_tokens: 1e6 } } })}\n`)
@@ -131,7 +131,7 @@ test('the table of a fixture run matches the hand count, each response once', (t
   const b = r.models.find((x: Json) => x.model === 'model-b')
   assert.equal(b.advisor_calls, 1)
   assert.deepEqual([b.responses, b.input, b.cache_read, b.output, b.weighted], [2, 1007, 5000, 250, 2757])
-  assert.equal(JSON.stringify(r).includes('cost'), false)
+  assert.equal(JSON.stringify({ ...r, pricing_hint: undefined, share_basis: undefined }).includes('cost'), false)
   assert.equal(r.events, undefined)
 })
 
@@ -163,7 +163,7 @@ test('--compare reports a second run and the differences', (t) => {
   assert.deepEqual(r.compare.delta.roles.map((x: Json) => [x.role, x.weighted, x.turns]), [['impl', 60 - 5254.5, -3], ['review', -757, -2]])
   // a second directory for the second run
   const other = join(c.tmp, 'other')
-  agent(other, 'z1', meta('lanewright:lw-impl', 'impl:beta'), 'lw --run r7', [{ id: 'z1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(other, 'z1', meta('lanewright:lw-impl', 'impl:beta'), 'lw --state /s --run r7', [{ id: 'z1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
   const r2 = c.cli(['metrics', '--run', 'r1', '--transcripts', session, '--compare', 'r7', '--compare-transcripts', other])
   assert.equal(r2.compare.total.weighted, 6)
 })
@@ -171,7 +171,7 @@ test('--compare reports a second run and the differences', (t) => {
 test('pricing in the profile adds costs; without it there are none', (t) => {
   const { c, session } = setup(t)
   const state = join(c.tmp, 'state')
-  writeJson(join(state, 'profile.json'), { root: '/nonexistent', repo: 'acme/widgets', pricing: { 'model-a': { input: 30, output: 150 } } })
+  writeJson(join(state, 'profile.json'), { root: '/nonexistent', repo: 'acme/widgets', pricing: { 'model-a': { input: 30, output: 150, cacheRead: 3 } } })
   const r = c.cli(['--state', state, 'metrics', '--run', 'r1', '--transcripts', session])
   // model-a, per million: 7 in at 30, 4600 read at 3, 1510 write at 37.5, 180 out at 150
   assert.equal(role(r, 'impl').cost, 0.0976)
@@ -216,8 +216,8 @@ test('lw profile checks the pricing field and keeps it in the resolved profile',
   const ok = errors({ 'model-a': { input: 3, output: 15, cacheRead: 0.3 } })
   assert.deepEqual(ok[1], [])
   assert.deepEqual(ok[0].pricing, { 'model-a': { input: 3, output: 15, cacheRead: 0.3 } })
-  const want = 'pricing maps a model name to its prices per million tokens: {"input": n, "output": n} and optionally "cacheRead" and "cacheWrite", numbers of at least 0'
-  for (const bad of [[], { 'model-a': 3 }, { 'model-a': { input: 3 } }, { 'model-a': { input: -1, output: 1 } }, { 'model-a': { input: '3', output: 1 } }, { 'model-a': { input: 3, output: 1, extra: 1 } }]) {
+  const want = 'pricing maps a model name to its prices per million tokens: {"input": n, "output": n, "cacheRead": n} and optionally "cacheWrite" (default 1.25 times input), numbers of at least 0'
+  for (const bad of [[], { 'model-a': 3 }, { 'model-a': { input: 3 } }, { 'model-a': { input: 3, output: 15 } }, { 'model-a': { input: -1, output: 1 } }, { 'model-a': { input: '3', output: 1 } }, { 'model-a': { input: 3, output: 1, extra: 1 } }]) {
     assert.deepEqual(errors(bad)[1], [want])
   }
 })
@@ -225,20 +225,20 @@ test('lw profile checks the pricing field and keeps it in the resolved profile',
 test('only lane, helper and lane-request delivery labels name a lane; helper and deliver agents count for their run; with an event log every lane has by_stage and by_round', (t) => {
   const { c, session } = setup(t)
   const wf = join(session, 'subagents', 'workflows', 'wf_1')
-  agent(wf, 'k1', meta('lanewright:lw-coord', 'take:confirm-stop'), 'lw --run r1 take --broker merge', [{ id: 'k1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'k1', meta('lanewright:lw-coord', 'take:confirm-stop'), 'lw --state /s --run r1 take --broker merge', [{ id: 'k1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
   // The engine's own prompt shapes: neither names --run; both name files under <state>/<run>/.
   // Text they quote (the answer, a profile task) may carry another --run: their own fixed sentence wins.
   const rid = 'gamma-impl-1a2b3c4d'
   // Built by the engine's own prompt functions (run r1 of the waves-squash golden shape).
   const ec = buildConfig(SHAPES.find((x) => x.name === 'waves-squash')!.args, () => {})
   agent(wf, 'd1', meta('lanewright:lw-deliver', `deliver:${rid}`), deliverPrompt(ec, rid, `run npx vitest --run tests/foo.test.ts\n${helperPrompt({ ...ec, RUNDIR: '/s/r0' }, { id: 'q', type: 'runner', from: 'a/impl' })}`), [{ id: 'd1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
-  agent(wf, 'h1', meta('lanewright:lw-scout', 'Code_Scout:gamma/impl'), `${helperPrompt(ec, { id: rid, type: 'runner', from: 'gamma/impl' })}\nlw --run old status`, [{ id: 'h1', at: 0, model: 'model-a', usage: [4, 0, 0, 4] }])
+  agent(wf, 'h1', meta('lanewright:lw-scout', 'Code_Scout:gamma/impl'), `${helperPrompt(ec, { id: rid, type: 'runner', from: 'gamma/impl' })}\nlw --state /s --run old status`, [{ id: 'h1', at: 0, model: 'model-a', usage: [4, 0, 0, 4] }])
   // Coordinator work is the run's, never a lane's, whatever its prompt names.
-  agent(wf, 's1', meta('lanewright:lw-coord', 'stop:retry'), 'lw --run r1 stop', [{ id: 's1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
-  agent(wf, 'w1', meta('lanewright:lw-coord', 'barrier:w1'), 'lw --run r1 barrier', [{ id: 'w1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
-  agent(wf, 'cl1', meta('lanewright:lw-coord', 'claim'), 'lw --run r1 send --lane alpha --kind final', [{ id: 'cl1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
-  agent(wf, 'f1', meta('lanewright:lw-coord', 'final:gamma:retry'), 'lw --run r1 send --lane gamma', [{ id: 'f1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
-  agent(wf, 'g1', meta('lanewright:lw-impl', 'impl:gamma'), 'Edit packages/api/answers/index.ts.\nlw --run r1 --lane gamma', [{ id: 'g1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 's1', meta('lanewright:lw-coord', 'stop:retry'), 'lw --state /s --run r1 stop', [{ id: 's1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'w1', meta('lanewright:lw-coord', 'barrier:w1'), 'lw --state /s --run r1 barrier', [{ id: 'w1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'cl1', meta('lanewright:lw-coord', 'claim'), 'lw --state /s --run r1 send --lane alpha --kind final', [{ id: 'cl1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'f1', meta('lanewright:lw-coord', 'final:gamma:retry'), 'lw --state /s --run r1 send --lane gamma', [{ id: 'f1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'g1', meta('lanewright:lw-impl', 'impl:gamma'), 'Edit packages/api/answers/index.ts.\nlw --state /s --run r1 --lane gamma', [{ id: 'g1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
   const state = join(c.tmp, 'state')
   writeJson(join(state, 'profile.json'), { root: '/nonexistent', repo: 'acme/widgets' })
   mkdirSync(join(state, 'r1'), { recursive: true })
@@ -268,7 +268,7 @@ test("the metrics' lane label prefixes are exactly the engine's lane labels", ()
 test('a delivery from a hand-made box with a hyphen gets no lane', (t) => {
   const { c, session } = setup(t)
   const wf = join(session, 'subagents', 'workflows', 'wf_1')
-  agent(wf, 'x1', meta('lanewright:lw-deliver', 'deliver:alpha-impl-2-1a2b3c4d'), 'lw --run r1', [{ id: 'x1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
+  agent(wf, 'x1', meta('lanewright:lw-deliver', 'deliver:alpha-impl-2-1a2b3c4d'), 'lw --state /s --run r1', [{ id: 'x1', at: 0, model: 'model-a', usage: [1, 0, 0, 1] }])
   const r = c.cli(['metrics', '--run', 'r1', '--transcripts', session])
   assert.ok(!r.lanes.some((l: Json) => l.lane === 'alpha-impl'), JSON.stringify(r.lanes.map((l: Json) => l.lane)))
 })
@@ -276,7 +276,7 @@ test('a delivery from a hand-made box with a hyphen gets no lane', (t) => {
 test('the report joins merge data: cost per merged PR, rounds, times, miss causes; --compare has a table with models', (t) => {
   const { c, session } = setup(t)
   const state = join(c.tmp, 'state')
-  writeJson(join(state, 'profile.json'), { root: '/nonexistent', repo: 'acme/widgets', pricing: { 'model-a': { input: 1, cache_read: 0.1, cache_write: 1.25, output: 5 } } })
+  writeJson(join(state, 'profile.json'), { root: '/nonexistent', repo: 'acme/widgets', pricing: { 'model-a': { input: 1, cacheRead: 0.1, cacheWrite: 1.25, output: 5 } } })
   const t0 = BASE / 1000
   const lines: Json[] = [
     { ts: t0 - 5, ev: 'state', lane: 'alpha', status: 'active', stage: 'impl' },

@@ -18,7 +18,7 @@ function agent(dir: string, id: string, type: string, description: string, missA
     type: 'assistant', timestamp: iso(at), requestId: `req_${mid}`,
     message: { id: mid, model: 'model-a', role: 'assistant', content: [{ type: 'text' }], usage: { input_tokens: u[0], cache_read_input_tokens: u[1], cache_creation_input_tokens: u[2], output_tokens: u[3], iterations: [{ type: 'message', model: 'model-a', input_tokens: u[0], cache_read_input_tokens: u[1], cache_creation_input_tokens: u[2], output_tokens: u[3] }] } },
   })
-  const recs = [{ type: 'user', timestamp: iso(-1), message: { role: 'user', content: 'lw --run r1' } }, rec(0, `${id}a`, [1, 1000, 500, 10]), rec(missAt, `${id}b`, [1, 100, 900, 10])]
+  const recs = [{ type: 'user', timestamp: iso(-1), message: { role: 'user', content: 'lw --state /s --run r1' } }, rec(0, `${id}a`, [1, 1000, 500, 10]), rec(missAt, `${id}b`, [1, 100, 900, 10])]
   writeFileSync(join(dir, `agent-${id}.jsonl`), `${recs.map((r) => JSON.stringify(r)).join('\n')}\n`)
   writeJson(join(dir, `agent-${id}.meta.json`), { agentType: type, description, isBuiltIn: false })
 }
