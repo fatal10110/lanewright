@@ -131,7 +131,7 @@ test('the table of a fixture run matches the hand count, each response once', (t
   const b = r.models.find((x: Json) => x.model === 'model-b')
   assert.equal(b.advisor_calls, 1)
   assert.deepEqual([b.responses, b.input, b.cache_read, b.output, b.weighted], [2, 1007, 5000, 250, 2757])
-  assert.equal(JSON.stringify({ ...r, pricing_hint: undefined }).includes('cost'), false)
+  assert.equal(JSON.stringify({ ...r, pricing_hint: undefined, share_basis: undefined }).includes('cost'), false)
   assert.equal(r.events, undefined)
 })
 
