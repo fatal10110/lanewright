@@ -467,7 +467,7 @@ var COMMANDS = [
     { name: "--compare-transcripts", help: "the second run's transcripts, when not in --transcripts" },
     { name: "--gap", type: "float", default: 300, help: "seconds between two responses above which the later one follows a wait" },
     { name: "--w-input", type: "float", default: 1, help: "weight of an input token" },
-    { name: "--w-cache-read", type: "float", default: 0.1, help: "weight of a cache read token" },
+    { name: "--w-cache-read", type: "float", default: 0.1, help: "weight of a cache read token (a token weight for the weighted count, not a price; prices come from the profile pricing)" },
     { name: "--w-cache-write", type: "float", default: 1.25, help: "weight of a cache write token" },
     { name: "--w-output", type: "float", default: 5, help: "weight of an output token" }
   ] },
@@ -3630,19 +3630,29 @@ function ratesOf(pricing) {
   const res = /* @__PURE__ */ new Map();
   if (!isObj3(pricing)) return res;
   for (const [model, r] of Object.entries(pricing)) {
-    if (!isObj3(r) || typeof r.input !== "number" || typeof r.output !== "number") continue;
-    const rate = (k, ratio) => typeof r[k] === "number" ? r[k] : r.input * ratio;
-    res.set(model, { input: r.input, output: r.output, cacheRead: rate("cacheRead", 0.1), cacheWrite: rate("cacheWrite", 1.25) });
+    if (!isObj3(r) || typeof r.input !== "number" || typeof r.output !== "number" || typeof r.cacheRead !== "number") continue;
+    res.set(model, { input: r.input, output: r.output, cacheRead: r.cacheRead, cacheWrite: typeof r.cacheWrite === "number" ? r.cacheWrite : r.input * 1.25 });
+  }
+  return res;
+}
+function unusableRates(pricing) {
+  const res = /* @__PURE__ */ new Map();
+  if (!isObj3(pricing)) return res;
+  const ok = ratesOf(pricing);
+  for (const [model, r] of Object.entries(pricing)) {
+    if (ok.has(model)) continue;
+    const missing = ["input", "output", "cacheRead"].filter((k) => !isObj3(r) || typeof r[k] !== "number");
+    res.set(model, `pricing entry lacks ${missing.join(", ")}; cacheRead is required, no rate is assumed for it`);
   }
   return res;
 }
 function pricingError(pricing) {
   if (pricing === null || pricing === void 0) return null;
-  const what = 'pricing maps a model name to its prices per million tokens: {"input": n, "output": n} and optionally "cacheRead" and "cacheWrite", numbers of at least 0';
+  const what = 'pricing maps a model name to its prices per million tokens: {"input": n, "output": n, "cacheRead": n} and optionally "cacheWrite" (default 1.25 times input), numbers of at least 0';
   if (!isObj3(pricing)) return what;
   for (const r of Object.values(pricing)) {
     if (!isObj3(r) || !Object.keys(r).every((k) => ["input", "output", "cacheRead", "cacheWrite"].includes(k))) return what;
-    if (!["input", "output"].every((k) => typeof r[k] === "number")) return what;
+    if (!["input", "output", "cacheRead"].every((k) => typeof r[k] === "number")) return what;
     if (!Object.values(r).every((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)) return what;
   }
   return null;
@@ -3679,7 +3689,7 @@ function runOf(text) {
   const d = OWN_DELIVER_RE.exec(text);
   const own = h && d ? h.index < d.index ? h : d : h ?? d;
   if (own) return own[1];
-  return /--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null;
+  return /--state\s+\S+[^\n]*?--run[ =]["']?([A-Za-z0-9][A-Za-z0-9_-]*)/.exec(text)?.[1] ?? null;
 }
 var LANE_LABEL_PREFIXES = ["brief", "drain", "final", "giveup", "impl", "implwatch", "laneend", "merge", "review", "watch"];
 var LANE_LABEL_RE = new RegExp(`^(?:${LANE_LABEL_PREFIXES.join("|")}):([a-z0-9][a-z0-9-]*)(?:#\\d+)?(?::retry)?$`);
@@ -4012,7 +4022,7 @@ function report(run, agents, o) {
     if (!t) m.set(k, t = new Tally());
     return t;
   };
-  const priced = o.rates.size > 0;
+  const priced = o.rates.size > 0 || o.unusable.size > 0;
   const firstTs = /* @__PURE__ */ new Map();
   const causes = { waited: 0, other: 0, unmatched: 0, byCmd: /* @__PURE__ */ new Map() };
   for (const a of mine) {
@@ -4147,7 +4157,10 @@ function report(run, agents, o) {
     };
     res2.advisor = { calls: t.advisorCalls, input: t.advisorInput, output: t.advisorOutput, weighted: round(t.advisorWeighted, 2) };
     res2.models = [...t.models].sort();
-    if (priced) res2.cost = round(t.cost, 4);
+    if (priced) {
+      res2.cost = round(t.cost, 4);
+      if (share) res2.cost_share = total.cost ? round(t.cost / total.cost, 4) : 0;
+    }
     return res2;
   };
   const sorted = (m, key) => [...m.entries()].sort((x, y) => y[1].weighted - x[1].weighted || (x[0] < y[0] ? -1 : 1)).map(([k, t]) => ({ [key]: k, ...row(t) }));
@@ -4214,7 +4227,12 @@ function report(run, agents, o) {
       rounds_per_merged_pr: done.length ? round(rs / done.length, 2) : null
     };
   }
-  if (priced) res.unpriced_models = [...unpriced].sort();
+  if (priced) {
+    res.unpriced_models = [...unpriced].sort();
+    res.unpriced_reasons = Object.fromEntries([...unpriced].sort().map((m) => [m, o.unusable.get(m) ?? "no entry in pricing"]));
+  }
+  res.share_basis = "share is a share of weighted tokens across all models, not of cost";
+  if (!priced && models.size > 1) res.pricing_hint = `the run used ${models.size} models: set pricing in the profile to get cost and cost_share per role and lane`;
   if (o.events) {
     res.events = {
       calls: o.events.calls,
@@ -4300,10 +4318,12 @@ async function cmdMetrics(a, ctx) {
   if (Object.values(weights).some((v) => !Number.isFinite(v) || v < 0)) throw new CliError("lw metrics: the weights must be numbers of at least 0");
   const state = ctx.config.state;
   const profile = state === null ? null : readJson(join18(state, "profile.json"), null);
-  const rates = ratesOf(isObj3(profile) ? profile.pricing : null);
+  const pricing = isObj3(profile) ? profile.pricing : null;
+  const rates = ratesOf(pricing);
+  const unusable = unusableRates(pricing);
   const load = (d) => agentFiles(d).map(readAgent);
   const agents = load(dir);
-  const base = { weights, gap: Number(a.gap), rates };
+  const base = { weights, gap: Number(a.gap), rates, unusable };
   const res = report(run, agents, { ...base, events: readEvents(state, run) });
   res.transcripts = dir;
   res.files = agents.length;

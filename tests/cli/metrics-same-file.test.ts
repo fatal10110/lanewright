@@ -24,7 +24,7 @@ function fixture(tmp: string): string {
     [rd('a'), 1], [rd('a'), 2], [rd('b'), 4], [sh('sed -n 1,9p src/x.ts'), 8], [sh('sed -n 10,19p ./src/x.ts'), 16],
     [['Edit', { file_path: 'a' }], 32], [rd('src/x.ts'), 64], [rd('src/x.ts'), 128],
   ]
-  const recs: Json[] = [{ type: 'user', timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'user', content: 'lw --run r1 --lane alpha' } }]
+  const recs: Json[] = [{ type: 'user', timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'user', content: 'lw --state /s --run r1 --lane alpha' } }]
   turns.forEach(([[name, input], tokens], i) => {
     const usage = { input_tokens: tokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 }
     recs.push({
