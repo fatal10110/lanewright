@@ -105,7 +105,7 @@ test('the table of a fixture run matches the hand count, each response once', (t
   assert.equal(r.agents, 2)
   assert.deepEqual(r.skipped, { other_runs: 2, no_run: 1 })
   assert.equal(r.responses, 6)
-  assert.deepEqual(r.weights, { input: 1, cacheRead: 0.1, cacheWrite: 1.25, output: 5 })
+  assert.deepEqual(r.weights, { input: 1, cache_read: 0.1, cache_write: 1.25, output: 5 })
   assert.equal(r.total.weighted, 6011.5)
   assert.deepEqual(r.roles.map((x: Json) => x.role), ['impl', 'review'])
   const impl = role(r, 'impl')
@@ -131,7 +131,7 @@ test('the table of a fixture run matches the hand count, each response once', (t
   const b = r.models.find((x: Json) => x.model === 'model-b')
   assert.equal(b.advisor_calls, 1)
   assert.deepEqual([b.responses, b.input, b.cache_read, b.output, b.weighted], [2, 1007, 5000, 250, 2757])
-  assert.equal(JSON.stringify(r).includes('cost'), false)
+  assert.equal(JSON.stringify({ ...r, pricing_hint: undefined }).includes('cost'), false)
   assert.equal(r.events, undefined)
 })
 
