@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.8
+
+### Changed
+- **`pricing` must now give `cacheRead` for every model (#154).** The report used to assume a cache-read price of
+  0.1 x `input`, but current models charge less, so one run came out 14% too expensive. `lw profile` now refuses a
+  `pricing` entry without `cacheRead`: add it to existing profiles. A stored profile whose entry lacks it shows that
+  model as unpriced, with the reason in `unpriced_reasons`, instead of using an assumed rate. `cacheWrite` keeps
+  its default of 1.25 x `input`.
+
+### Fixed
+- **`lw metrics` no longer drops implementation agents from their run (#154).** An agent's run came from the first
+  `--run` anywhere in its prompt, so a lane brief quoting another tool's `--run` flag moved the agent to a wrong run;
+  in three runs this lost about a third of the cost. Only `--run` on an `lw` command line counts now.
+- **`lw metrics` no longer lets `share` pass for a cost share (#154).** `share` weighs every model's tokens alike.
+  With `pricing` set, each role and lane now also has `cost_share`; `share_basis` says what `share` is, and a run
+  that used several models without `pricing` gets a `pricing_hint`.
+
 ## 0.6.7
 
 ### Fixed
