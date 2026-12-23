@@ -549,6 +549,8 @@ var COMMANDS = [
     { name: "--gates", required: true, help: "comma-separated gate names from the profile, checked in order" },
     { name: "--rerun", type: "flag", help: "forget the finished result of local gates on this head and run them again" },
     wait(),
+    { name: "--early", type: "flag", help: "with profile earlyGates: start these local gates on the head in the background and return at once" },
+    { name: "--follow", type: "flag", help: "internal: the background run --early starts; no deadline, ends when a newer head takes over" },
     { name: "--broker", choices: BROKERS, help: "refresh that broker's alive marker while waiting" }
   ] },
   { name: "touched", help: "record the paths a lane's head changed since the base", args: [
@@ -792,6 +794,10 @@ var Config = class _Config {
   ciGraceSecs = DEFAULT_CI_GRACE;
   /** The run event log (metrics.ts) is on. */
   metrics = false;
+  /** The review agent starts a lane's local gates on every head it reviews (lw gate --early). */
+  earlyGates = false;
+  /** With earlyGates: how many lanes' local gates run at once. */
+  localGateSlots = 1;
   helperTypes = [];
   integrate = "squash";
   /** The profile's gates as written; null: the default for the run's mode. */
@@ -833,6 +839,9 @@ var Config = class _Config {
     const g = p.ciGraceSecs;
     c.ciGraceSecs = typeof g === "number" && g >= 0 ? g : DEFAULT_CI_GRACE;
     c.metrics = p.metrics === true;
+    c.earlyGates = p.earlyGates === true;
+    const slots = p.localGateSlots;
+    c.localGateSlots = typeof slots === "number" && Number.isInteger(slots) && slots >= 1 ? slots : 1;
     const helpers = p.helpers;
     c.helperTypes = helpers && typeof helpers === "object" && !Array.isArray(helpers) ? pySorted(Object.keys(helpers)) : [];
     c.integrate = get("integrate", "squash");
@@ -2260,11 +2269,16 @@ async function stopGate(pidFile) {
   }
   rmSync4(pidFile, { force: true });
 }
-async function stopGates(gatesDir) {
-  for (const old of globSorted(gatesDir, "*.pid")) await stopGate(old);
+async function stopGates(gatesDir, keepHead) {
+  for (const old of globSorted(gatesDir, "*.pid")) {
+    if (keepHead === void 0 || asObj(readJson(old, {})).head !== keepHead) await stopGate(old);
+  }
 }
+var earlyDriver = (gatesDir) => join8(gatesDir, "early.driver");
 async function stopLaneGates(ctx, run, lane2) {
-  await stopGates(join8(laneDir(ctx, run, lane2), "gates"));
+  const d = join8(laneDir(ctx, run, lane2), "gates");
+  await stopGate(earlyDriver(d));
+  await stopGates(d);
 }
 
 // src/cli/github.ts
@@ -3716,18 +3730,19 @@ async function gateLocal(a, ctx, g, start) {
   const resF = join18(d, `${key}.json`);
   const logF = join18(d, `${key}.log`);
   const pidF = join18(d, `${key}.pid`);
-  const info = asObj(readJson(pidF, {}));
-  const running = pidAlive(info.pid, info.started);
-  const res = readJson(resF, null);
-  if (res !== null) {
-    const r = asObj(res);
-    if (r.rc === 0) return { state: "pass" };
-    const tail = readLines(logF).slice(-80);
-    const ci = join18(laneDir(ctx, a.run, lane2), "ci");
-    mkdirSync11(ci, { recursive: true });
-    const f = join18(ci, `gate-${key}.md`);
-    const rc = Object.hasOwn(r, "rc") ? pyStr(r.rc) : "None";
-    writeAtomic(f, `# Gate ${pyStr(g.name)} failed at ${head}
+  const known = () => {
+    const info = asObj(readJson(pidF, {}));
+    const running = pidAlive(info.pid, info.started);
+    const res = readJson(resF, null);
+    if (res !== null) {
+      const r = asObj(res);
+      if (r.rc === 0) return { state: "pass" };
+      const tail = readLines(logF).slice(-80);
+      const ci = join18(laneDir(ctx, a.run, lane2), "ci");
+      mkdirSync11(ci, { recursive: true });
+      const f = join18(ci, `gate-${key}.md`);
+      const rc = Object.hasOwn(r, "rc") ? pyStr(r.rc) : "None";
+      writeAtomic(f, `# Gate ${pyStr(g.name)} failed at ${head}
 
 Command: \`${pyStr(g.run)}\` (exit ${rc})
 
@@ -3735,11 +3750,41 @@ Command: \`${pyStr(g.run)}\` (exit ${rc})
 ${tail.join("\n")}
 \`\`\`
 `);
-    return { state: "fail", rc: r.rc ?? null, file: f };
-  }
-  if (running) return { state: "pending", running: g.name };
+      return { state: "fail", rc: r.rc ?? null, file: f };
+    }
+    return running ? { state: "pending", running: g.name } : null;
+  };
+  const seen = known();
+  if (seen) return seen;
   if (!start) return { state: "pending", queued: g.name };
-  await stopGates(d);
+  const begin = async () => {
+    await stopGates(d);
+    if (ctx.config.earlyGates && lanesChecking(ctx, a.run, lane2) >= ctx.config.localGateSlots) return { state: "pending", queued: g.name };
+    startCheck(a, ctx, g, { resF, logF, pidF });
+    return { state: "pending", started: g.name };
+  };
+  if (!ctx.config.earlyGates) return begin();
+  return new LockBudget().with(gateLock(ctx, a.run), async () => {
+    const again = known();
+    if (again) return again;
+    const driver = asObj(readJson(earlyDriver(d), {}));
+    if (a.follow && driver.pid !== process.pid) return { state: "pending", queued: g.name };
+    if (driver.head !== void 0 && driver.head !== head) await stopGate(earlyDriver(d));
+    return begin();
+  });
+}
+var gateLock = (ctx, run) => join18(runDir(ctx, run), "gate-slots.lock");
+function lanesChecking(ctx, run, own) {
+  const lanes = join18(runDir(ctx, run), "lanes");
+  return listSorted(lanes).filter((lane2) => lane2 !== own && globSorted(join18(lanes, lane2, "gates"), "*.pid").some((f) => {
+    const info = asObj(readJson(f, {}));
+    return pidAlive(info.pid, info.started) && !exists(`${f.slice(0, -".pid".length)}.json`);
+  })).length;
+}
+function startCheck(a, ctx, g, files) {
+  const lane2 = a.lane;
+  const head = a.head;
+  const { resF, logF, pidF } = files;
   const go = ctx.config.needRepo();
   const path = join18(worktreesRoot(ctx), gateWorktreeName(lane2));
   if (!isLocal(ctx, a.run)) {
@@ -3758,7 +3803,6 @@ ${tail.join("\n")}
   const timeoutMin = Object.hasOwn(g, "timeoutMin") ? Number(g.timeoutMin) : 30;
   const proc = spawnDetached(gateScript(setup, String(g.run), timeoutMin, resF), { cwd: path, logFile: logF, env: ctx.env });
   writeAtomic(pidF, pyJson({ pid: proc.pid, started: procStarted(proc.pid), head, ts: nowSecs() }));
-  return { state: "pending", started: g.name };
 }
 function gateScript(setup, run, timeoutMin, resF) {
   const q = shellQuote(resF);
@@ -3790,12 +3834,45 @@ var GATE_FNS = {
   [CLOSING_GATE]: (a, ctx) => gateClosing(a, ctx)
 };
 var onGitHub = (g) => g.kind === "ci" || g.kind === "threads" || g.kind === CLOSING_GATE;
+async function startEarly(a, ctx, specs) {
+  if (!ctx.config.earlyGates) throw new CliError("--early needs profile earlyGates");
+  if (specs.some((g) => g.kind !== "local")) throw new CliError("--early takes local gates only");
+  const d = join18(laneDir(ctx, a.run, a.lane), "gates");
+  mkdirSync11(d, { recursive: true });
+  const started = await new LockBudget().with(gateLock(ctx, a.run), async () => {
+    const old = asObj(readJson(earlyDriver(d), {}));
+    if (old.head === a.head && pidAlive(old.pid, old.started)) return false;
+    await stopGate(earlyDriver(d));
+    await stopGates(d, a.head);
+    const cmd = [
+      process.execPath,
+      ctx.cliPath,
+      "--state",
+      String(ctx.config.state),
+      "gate",
+      "--run",
+      String(a.run),
+      "--lane",
+      String(a.lane),
+      "--head",
+      String(a.head),
+      "--gates",
+      specs.map((g) => pyStr(g.name)).join(","),
+      "--follow"
+    ];
+    const proc = spawnDetached(`exec ${cmd.map(shellQuote).join(" ")}`, { cwd: runDir(ctx, a.run), logFile: join18(d, "early.log"), env: ctx.env });
+    writeAtomic(earlyDriver(d), pyJson({ pid: proc.pid, started: procStarted(proc.pid), head: a.head, ts: nowSecs() }));
+    return true;
+  });
+  out(ctx, { state: "pending", head: a.head, early: started ? "started" : "running" });
+}
 async function cmdGate(a, ctx) {
   check(a.lane, SLUG_RE, "lane slug");
   const names = String(a.gates ?? "").split(",").filter((n) => n);
   if (!SHA_RE2.test(typeof a.head === "string" ? a.head : "")) throw new CliError("--head must be a commit sha (hex)");
   const specs = names.map((n) => gateSpec(ctx, a.run, n));
   if (isLocal(ctx, a.run) && specs.some(onGitHub)) throw new CliError("ci, threads and closing-refs gates need GitHub PRs; this run is local");
+  if (a.early) return startEarly(a, ctx, specs);
   if (a.rerun) {
     for (const g of specs) {
       if (g.kind === "local") {
@@ -3806,11 +3883,19 @@ async function cmdGate(a, ctx) {
     }
   }
   if (specs.some(onGitHub) && !pyTruthy(a.pr) && !isLocal(ctx, a.run)) throw new CliError("--pr is required for ci, threads and closing-refs gates");
-  const deadline = nowSecs() + waitSecs(a.wait);
+  const deadline = a.follow ? Infinity : nowSecs() + waitSecs(a.wait);
+  if (a.follow) await new LockBudget().with(gateLock(ctx, a.run), () => {
+  });
+  const driverFile = earlyDriver(join18(laneDir(ctx, a.run, a.lane), "gates"));
   const slow = specs.some(onGitHub);
   const pollS = slow ? ciPollSecs(ctx.env) : pollSecs(ctx.env);
   let errors = 0;
   for (; ; ) {
+    const stopped = a.follow && stopRequested(ctx, a.run);
+    if (stopped || a.follow && asObj(readJson(driverFile, {})).pid !== process.pid) {
+      out(ctx, { state: "pending", head: a.head, ...stopped ? { stop: true } : { early: "superseded" } });
+      return;
+    }
     keepBrokerAlive(ctx, a);
     const results = [];
     let pending = false;
@@ -4345,11 +4430,26 @@ var Tally = class {
 var weigh = (w, x) => w.input * x.input + w.cacheRead * x.cacheRead + w.cacheWrite * (x.cacheWrite - x.cacheWrite1h) + w.cacheWrite1h * x.cacheWrite1h + w.output * x.output;
 var costOf = (r, x) => weigh(r, x) / 1e6;
 var round = (n, places) => Math.round(n * 10 ** places) / 10 ** places;
+function mergeRequests(dir) {
+  const asked = /* @__PURE__ */ new Map();
+  for (const box of ["new", "taken"]) {
+    for (const name of listSorted(join19(dir, "requests", box)).filter((x) => x.endsWith(".json"))) {
+      const req = readJson(join19(dir, "requests", box, name), null);
+      if (!isObj3(req) || req.type !== "merge" || typeof req.ts !== "number" || typeof req.from !== "string") continue;
+      const [lane2, role] = req.from.split("/");
+      const a = asked.get(lane2) ?? { first: req.ts, owner: null };
+      a.first = Math.min(a.first, req.ts);
+      if (role === "owner") a.owner = Math.min(a.owner ?? req.ts, req.ts);
+      asked.set(lane2, a);
+    }
+  }
+  return asked;
+}
 function readEvents(state, run) {
   if (state === null) return null;
   const file2 = join19(state, run, METRICS_FILE);
   if (!exists(file2)) return null;
-  const ev = { calls: 0, stateChanges: 0, byCmd: /* @__PURE__ */ new Map(), lanes: /* @__PURE__ */ new Map(), marks: /* @__PURE__ */ new Map() };
+  const ev = { calls: 0, stateChanges: 0, byCmd: /* @__PURE__ */ new Map(), lanes: /* @__PURE__ */ new Map(), marks: /* @__PURE__ */ new Map(), asked: mergeRequests(join19(state, run)) };
   const cur = /* @__PURE__ */ new Map();
   let text = "";
   try {
@@ -4556,12 +4656,15 @@ function report(run, agents, o) {
       const rounds = tl.reduce((m, x) => Math.max(m, Number(x.round) || 0), 0);
       const t0 = firstTs.get(lane2);
       const merged = mk?.mergedTs != null;
+      const ask = o.events.asked.get(lane2);
+      const askedTs = ask ? ask.owner ?? ask.first : null;
       r.merge = {
         merged,
         pr: mk?.pr ?? null,
         rounds,
         wall_secs: merged && t0 !== void 0 ? round(mk.mergedTs - t0, 1) : null,
-        pr_to_merge_secs: merged && mk.prTs != null ? round(mk.mergedTs - mk.prTs, 1) : null
+        pr_to_merge_secs: merged && mk.prTs != null ? round(mk.mergedTs - mk.prTs, 1) : null,
+        request_to_merge_secs: merged && askedTs != null ? round(mk.mergedTs - askedTs, 1) : null
       };
       r.by_stage = Object.fromEntries([...t.stage.entries()].map(([k, v]) => [k, round(v, 2)]));
       r.by_round = Object.fromEntries([...t.round.entries()].map(([k, v]) => [k, round(v, 2)]));
@@ -4796,9 +4899,10 @@ function resolveProfile(file2, cliPath, cwd = process.cwd()) {
     errs.push("ciGraceSecs must be a number of seconds, 0 or more (0: no grace period)");
   }
   if (prof.metrics !== null && prof.metrics !== void 0 && typeof prof.metrics !== "boolean") errs.push("metrics must be true or false");
+  if (prof.earlyGates !== null && prof.earlyGates !== void 0 && typeof prof.earlyGates !== "boolean") errs.push("earlyGates must be true or false");
   const pe = pricingError(prof.pricing);
   if (pe !== null) errs.push(pe);
-  for (const [k, min] of [["checkpointCalls", 1], ["maxCheckpoints", 0], ["readCap", 1]]) {
+  for (const [k, min] of [["checkpointCalls", 1], ["maxCheckpoints", 0], ["readCap", 1], ["localGateSlots", 1]]) {
     const v = prof[k];
     if (v !== null && v !== void 0 && !(typeof v === "number" && Number.isInteger(v) && v >= min)) {
       errs.push(`${k} must be a whole number of at least ${min}`);

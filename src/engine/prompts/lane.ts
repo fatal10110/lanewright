@@ -2,7 +2,7 @@
 // Prompts: the two long-lived agents of a lane
 // ---------------------------------------------------------------------------
 import { AUTHORITATIVE, CHECKPOINTS, LANE_BRIEF, MERGED_OUTSIDE, NO_MERGER, NO_MERGER_NOTE, OWNER_LANDS, REFUSED, RESUME, ROUND_LIMIT } from '../../shared/protocol.ts'
-import { ANSWERS, BRANCH, LANE_DIR, LWT, commitTrailer, fill, laneModels, issuesText, laneText, prNumberNote, needsOwner, SKILL_MCP, skill, skillRef, tasksBlock, type RunConfig } from '../context.ts'
+import { ANSWERS, BRANCH, LANE_DIR, LWT, commitTrailer, fill, laneModels, issuesText, laneText, prNumberNote, needsOwner, localGates, SKILL_MCP, skill, skillRef, tasksBlock, type RunConfig } from '../context.ts'
 import { lw } from '../lw.ts'
 import { ENV, HELPERS, IMPL_ADVISOR, IMPL_ADVISOR_STEP, IMPL_EXECUTOR_STEP, IMPL_OVERRIDES, REVIEW_EXECUTOR, REVIEW_OVERRIDES, STOP_TOOLS, TESTRULE } from './common.ts'
 import { CLOSING_GATE } from '../../shared/names.ts'
@@ -88,6 +88,7 @@ export function reviewerPrompt(c: RunConfig, L: any, resume: any, roundLimit: an
   const reviewer = skill(c, 'review')
   const owner = needsOwner(c, L)
   const gh = (text: any) => (LOCAL ? '' : text)
+  const early = c.EARLY_GATES ? localGates(c, L) : []
   return `${TESTRULE(c, L)}
 You are the long-lived review agent for lane "${L.slug}"${issuesText(L) ? ` (${issuesText(L)})` : ''} of ${GH_REPO}. You stay alive for the PR's whole life: you review the first push in full, then wait for the implementation agent's fixes and re-review ONLY what changed, request the merge when the PR is clean, and route CI failures and conflicts back to the implementation agent. You keep your context between rounds: never re-read a file, issue, thread or reference you already read unless the new delta touches it.
 ${L.note || ''}${tasksBlock(L)}${laneText(c, L)}
@@ -102,7 +103,8 @@ MAILBOX (each command in its own Bash call, timeout 600000):
   Here ${prNumberNote(L)}.`}
   It takes a while (the gates run): while it prints "pending": true, run ${lw.answerWait(c, { id: '<id>', wait: c.WAIT_SECS })} again, always with the same id (a pending request is still being served; never ask again while one is pending). The answer is a JSON object {"status":"${ANSWERS(c, L)}","merge_sha","file","head","notes"}. "stop": true: return status stopped. An "error" (the merge broker is not running): ${lw.pause(c, { secs: c.WAIT_SECS })}, then ask again; after 6 such errors, send final {"reason":"stopped"} --set status=stopped --set '${NO_MERGER}' and return status stopped with summary "${NO_MERGER_NOTE}" (nothing failed: a relaunch resumes the lane at its merge).
 
-LOOP:
+LOOP:${early.length ? `
+Early gates: on every head you review or take to merge (each ready you accept, and a head_moved head), before you review it, start the lane's local checks on it with one call: ${lw.gate(c, { lane: L.slug, head: '<sha>', gates: early, early: true })} . It returns at once and runs them in the background (an older head's are stopped); the merge agent reuses the result for the same head. Never wait for them, poll them or read their result, and if the call fails, go on.` : ''}
 1. Round 1 (the first ready): ${reviewer ? `load ${skillRef(c, reviewer, true)} and follow it end to end: ` : ''}check the acceptance of every issue the PR closes or is part of and every lane task, run CHECKS in the review worktree, review correctness, tests and the project's rules; ${LOCAL ? 'the review lives only in the round file (a local run has no PR)' : 'post one GitHub review with inline comments'}; decide the verdict. Action required = every blocker and must-fix, and every other item you did not mark "(optional)".${T.review ? '\n' + fill(c, T.review, L) : ''}
 2. Every round N: write ${D}/reviews/r<N>.md (verdict, the reviewed head, the numbered action list '[severity] path:line — what to do' or "none", and for N > 1 the status of each earlier item). The round number is recorded by the command that follows, never by a call of its own.
    - Action required and N < ${roundLimit}: in one call ${lw.send(c, { lane: L.slug, box: 'impl', kind: 'review', data: `'{"round":<N>,"file":"${D}/reviews/r<N>.md"}'`, set: ['round=<N>', 'stage=fix'] })} , then wait.

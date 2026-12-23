@@ -55,6 +55,8 @@ export interface RunConfig {
   MODE: string
   /** Profile `updateBranch`: when the merge agent updates a PR branch that is behind. */
   UPDATE_BRANCH: string
+  /** The review agent starts the lane's local gates on every head it reviews (lw gate --early). */
+  EARLY_GATES: boolean
   LOCAL: boolean
   MB: string // `node <cli> --state <state>`: the start of every lw command line (lw.ts builds them)
   ALL_LANES: any[]
@@ -182,6 +184,7 @@ export function buildConfig(args: any, log: Runtime['log']): RunConfig {
     // ready), local (no remote: squash the lane branch into the local base with lw local-merge).
     MODE: PLAN.integrate || P.integrate || 'squash',
     UPDATE_BRANCH: P.updateBranch || 'always',
+    EARLY_GATES: P.earlyGates === true,
   }
   c.RUNDIR = c.STATE + '/' + c.RUN
   c.LOCAL = c.MODE === 'local'
@@ -269,6 +272,7 @@ export function laneText(c: RunConfig, L: any) {
   return (c.T.lanes || []).filter((e: any) => matches(e.when, L)).map((e: any) => fill(c, e.text, L)).join('\n')
 }
 export const laneGates = (c: RunConfig, L: any) => c.GATES.filter((g: any) => !g.when || matches(g.when, L) || (L.gates || []).includes(g.name)).map((g: any) => g.name)
+export const localGates = (c: RunConfig, L: any) => laneGates(c, L).filter((n: any) => c.GATES.find((g: any) => g.name === n).kind === 'local')
 export const needsOwner = (c: RunConfig, L: any) => laneGates(c, L).some((n: any) => c.GATES.find((g: any) => g.name === n).kind === 'owner-approval')
 export const skill = (c: RunConfig, key: any) => (c.P.skills || {})[key]
 export const skillRef = (c: RunConfig, name: any, overrides: any) => `the project skill \`${name}\` (Read ${c.SKILL_DIR}/${name}/SKILL.md with the Read tool and follow it${overrides ? ', with the LANE OVERRIDES below' : ''}; paths it names resolve from ${c.SKILL_DIR}/${name}/)`

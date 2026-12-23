@@ -286,8 +286,13 @@ test('the report joins merge data: cost per merged PR, rounds, times, miss cause
   ]
   mkdirSync(join(state, 'r1'), { recursive: true })
   writeFileSync(join(state, 'r1', 'metrics.jsonl'), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`)
+  // Two merge requests (a second after a ci_failed answer): the time counts from the first one.
+  mkdirSync(join(state, 'r1', 'requests', 'taken'), { recursive: true })
+  for (const [id, type, ts] of [['alpha-review-1', 'merge', t0 + 600], ['alpha-review-2', 'merge', t0 + 800], ['alpha-review-3', 'explore', t0 + 10]] as const) {
+    writeJson(join(state, 'r1', 'requests', 'taken', `${id}.json`), { id, type, from: 'alpha/review', ts })
+  }
   const r = c.cli(['--state', state, 'metrics', '--run', 'r1', '--transcripts', session, '--compare', 'r2'])
-  assert.deepEqual(r.lanes[0].merge, { merged: true, pr: 7, rounds: 1, wall_secs: 900, pr_to_merge_secs: 800 })
+  assert.deepEqual(r.lanes[0].merge, { merged: true, pr: 7, rounds: 1, wall_secs: 900, pr_to_merge_secs: 800, request_to_merge_secs: 300 })
   assert.equal(r.merge_summary.merged_prs, 1)
   assert.equal(r.merge_summary.cost_per_merged_pr, r.lanes[0].cost)
   assert.equal(r.cache_miss_causes.after_wait, 1)

@@ -89,3 +89,9 @@ test('efforts maps a role that has a default effort to an effort', () => {
     assert.match(errs[0]!, msg, name)
   }
 })
+
+test('earlyGates is a boolean and localGateSlots a whole number of at least 1', () => {
+  assert.deepEqual(resolveProfile('.lanewright/profile.json', '/cli', project('eg-ok', { repo: 'acme/app', earlyGates: true, localGateSlots: 2 }))[1], [])
+  assert.deepEqual(resolveProfile('.lanewright/profile.json', '/cli', project('eg-bad', { repo: 'acme/app', earlyGates: 'yes', localGateSlots: 0 }))[1], [
+    'earlyGates must be true or false', 'localGateSlots must be a whole number of at least 1'])
+})
