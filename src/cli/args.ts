@@ -278,6 +278,13 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--executor', required: true, help: "a name of the profile's executors" },
     { name: '--mode', required: true, help: "one of the executor's modes (default write, read)" },
     { name: '--task-file', required: true, help: 'the file that tells the executor what to do' }] },
+  { name: 'job', help: "run a long command detached in a lane's worktree (start), and wait for it in short waits (wait)", args: [
+    { name: 'action', choices: ['start', 'wait'] },
+    { name: '--lane', help: 'start: the lane' },
+    { name: '--review', type: 'flag', help: "start: run it in the lane's review worktree" },
+    { name: '--id', help: 'wait: the id job start printed' },
+    { name: '--wait', type: 'float', help: 'wait: at most this many seconds (default 270)' },
+    { name: 'command', rest: true }] },
   { name: 'pr-state', run: false, help: "a PR's compact state", args: [{ name: '--pr', required: true, type: 'int' }] },
   { name: 'ci-wait', help: 'wait for CI on a head', args: [{ name: '--head', required: true }, wait(),
     { name: '--broker', choices: BROKERS, help: "refresh that broker's alive marker while waiting" }] },

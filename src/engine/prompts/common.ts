@@ -5,12 +5,17 @@ import { LANE_DIR, LWT, advisorText, commitTrailer, fill, type RunConfig } from 
 import { laneExecutors, profileAdvisor } from '../../shared/models.ts'
 import { lw } from '../lw.ts'
 
-export const TESTRULE = (c: RunConfig, L: any) => `CHECKS (HIGHEST PRIORITY; they override every skill and doc on what to run and when):
+// A command that outlasts a wait runs detached (`lw job`). Beside the project's `checks` text, which
+// replaces the default rule, so every project's agents get it.
+const LONG_COMMANDS = (c: RunConfig, L: any, review: boolean) => `- A command that may take longer than ${c.WAIT_SECS} s (a full check or test suite): never run it in a plain Bash call. Start it with \`${lw.jobStart(c, { lane: L.slug, review, command: "'<command>'" })}\` (it runs at the root of your worktree and prints an id at once), then run \`${lw.jobWait(c, { id: '<id>', wait: c.WAIT_SECS })}\` until it prints "done": true. Only "ok": true is a pass: a killed command has failed. While it says the command already runs as a job, wait for that id. Why: a call that lasts past the 5-minute prompt cache makes the next turn pay for your whole context again. Never shorten or skip a check to fit.`
+
+export const TESTRULE = (c: RunConfig, L: any, review = false) => `CHECKS (HIGHEST PRIORITY; they override every skill and doc on what to run and when):
 ${fill(c, c.T.checks, L) || (c.LOCAL
     ? `- Run only the checks your change can affect while iterating, and the project's local gate before every commit you send for review. The run's gates check every head before it lands.
 - Report the checks you ran and their results in the lane worklog.`
     : `- Run only the checks your change can affect while iterating, and the project's local gate before every push. PR CI runs the full suite on every push.
 - Report in the PR body the checks you ran and their results.`)}
+${LONG_COMMANDS(c, L, review)}
 `
 export const HELPERS = (c: RunConfig, slug: any, role: any) => c.HELPER_NAMES.length ? `
 Cheap helper agents: you cannot spawn subagents, so a broker workflow runs them for you on cheaper models. One Bash call (timeout 600000):
@@ -31,9 +36,9 @@ ${fill(c, c.T.env, L)}
 - GitHub: the gh CLI with REST calls (\`gh api repos/${c.GH_REPO}/...\`), Bash timeout 300000, up to two retries on HTTP 401 or a network error. gh porcelain (gh pr view/list/ready/checks, gh issue view/list) goes through GraphQL, which some environments refuse with HTTP 403 "GraphQL is not available": use the REST calls named here. Issues: \`gh api repos/${c.GH_REPO}/issues/<issue> --jq '{number,title,state,body,labels:[.labels[].name]}' and gh api repos/${c.GH_REPO}/issues/<issue>/comments --jq '.[]|{user:.user.login,created_at,body}'\`. A PR: \`gh api repos/${c.GH_REPO}/pulls/<pr> --jq '{number,state,draft,head:.head.sha,body}'\`. Review threads (list, resolve): \`gh api graphql\` where it is allowed; where GraphQL is refused, gh api repos/${c.GH_REPO}/pulls/<pr>/ccr/review_threads and gh api -X POST repos/${c.GH_REPO}/pulls/<pr>/ccr/comments/<comment id>/resolve. Read each issue once per agent and keep what you need in your notes or worklog.
 - Cost model: every tool call re-sends your WHOLE context (often 100k+ tokens), so the number of calls matters far more than their size. Put every lookup you need right now into ONE call, and never spend a call on something another call can carry.
 - Output caps (every output stays in your context and is re-read on every later turn): searches always bounded by path and glob, with \`-m 5\` and \`| head -60\`; git diff of named files or \`--stat\` first; test output through \`| tail -40\`; read the whole unit the next step needs (a function, a section, a test) up to ${c.READ_CAP} lines, and fetch several ranges or files in ONE call (\`sed -n 'A,Bp;C,Dp' f\`, several files per Bash call, several Read calls in one turn); never page through a file one slice per turn; never print a generated file, a golden or a whole test file.
-- Batching: before you look anything up, list every lookup the next step needs and fetch them all in ONE call. Two single-lookup calls in a row is a mistake; so is a lookup the lane brief already answers.
+- Batching: before you look anything up, list every lookup the next step needs and fetch them all in ONE call (lookups, never waits). Two single-lookup calls in a row is a mistake; so is a lookup the lane brief already answers.
 - Editing: the Edit tool needs a Read of that file first (a cat/sed view does not count): Read the range, then Edit. For several mechanical edits at once a heredoc script in one call is fine.
-- Waiting: never use sleep loops; wait only through the ${c.MB} commands named in your instructions, each in one Bash call with timeout 600000.
+- Waiting: never use sleep loops; wait only through the ${c.MB} commands named in your instructions, each in one Bash call with timeout 600000. One wait per response, and nothing slow beside it: waits sent together run one after another and outlast the prompt cache. A wait that prints "running": true was one too many: send the next one alone.
 ${c.LOCAL ? '- This run is local: write nothing to GitHub (no comments, issues or closes). List follow-ups in your result and the worklog instead.' : `- Follow-up issues: dedupe with \`gh api -X GET search/issues -f q='repo:${c.GH_REPO} is:issue <terms>' --jq '.items[]|{number,title,state}'\` and amend a matching issue instead of duplicating.`}
 - Where an issue offers several options, choose the one the project's rules or references settle, else the conservative one, and record it in ${c.DECISIONS}.
 ${c.LOCAL ? '' : `- PRs: one "Closes #n" line per fully resolved issue, "Part of #n" for a partial one.${c.T.pr ? ' ' + fill(c, c.T.pr, L) : ''}\n`}${commitTrailer(c, '', L) ? `- Commit messages end with a blank line then the trailer your lane instructions name.\n` : ''}${c.P.prFooter ? `- PR bodies end with: ${fill(c, c.P.prFooter, L)}\n` : ''}- Put new tests in new or small test files to avoid conflicts between lanes.

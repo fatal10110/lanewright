@@ -67,6 +67,8 @@ export function world(cap: number, scen: any) {
     if (sc.implNoChange) { post(slug, 'review', 'no_change', { summary: 'already fixed' }); return { status: 'no_change', summary: 'x' } }
     const resume = prompt.includes(RESUME.trim())
     sc.prompts = (sc.prompts || []).concat(prompt)
+    // work: what the agent does with its prompt before its first push (a scenario's own commands).
+    if (sc.work && !resume) await sc.work(prompt)
     // Implements for a long time: the first push comes only after this many watcher timeouts.
     while (sc.slowWatches && (scen.$watches || 0) < sc.slowWatches) {
       const fin = lane(slug).impl.find(m => m.kind === 'final')

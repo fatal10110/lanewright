@@ -56,6 +56,9 @@ export const lw = {
     line(c, 'gate', { lane: o.lane, pr: o.pr, head: o.head, gates: o.gates, broker: o.broker, wait: o.wait, early: o.early }),
   exec: (c: Base, o: { lane: string, executor: string, mode: string, taskFile: string }) =>
     line(c, 'exec', { lane: o.lane, executor: o.executor, mode: o.mode, taskFile: o.taskFile }),
+  // command: the placeholder the agent fills in, after `--`; review: the job runs in the review worktree.
+  jobStart: (c: Base, o: { lane: string, review?: boolean, command: string }) => `${line(c, 'job start', { lane: o.lane, review: o.review })} -- ${o.command}`,
+  jobWait: (c: Base, o: { id: string, wait: number }) => line(c, 'job wait', { id: o.id, wait: o.wait }),
   touched: (c: Base, o: { lane: string, head: string }) => line(c, 'touched', { lane: o.lane, head: o.head }),
   headCheck: (c: Base, o: { lane: string, approved: string, pr: string | number }) => line(c, 'head-check', { lane: o.lane, approved: o.approved, pr: o.pr }),
   localMerge: (c: Base, o: { lane: string, head: string, message: string }) => line(c, 'local-merge', { lane: o.lane, head: o.head, message: o.message }),

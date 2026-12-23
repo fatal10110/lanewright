@@ -366,6 +366,9 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
     worktree: (c, o) => line(c, "worktree", { lane: o.lane, branch: o.branch, review: o.review, remove: o.remove }),
     gate: (c, o) => line(c, "gate", { lane: o.lane, pr: o.pr, head: o.head, gates: o.gates, broker: o.broker, wait: o.wait, early: o.early }),
     exec: (c, o) => line(c, "exec", { lane: o.lane, executor: o.executor, mode: o.mode, taskFile: o.taskFile }),
+    // command: the placeholder the agent fills in, after `--`; review: the job runs in the review worktree.
+    jobStart: (c, o) => `${line(c, "job start", { lane: o.lane, review: o.review })} -- ${o.command}`,
+    jobWait: (c, o) => line(c, "job wait", { id: o.id, wait: o.wait }),
     touched: (c, o) => line(c, "touched", { lane: o.lane, head: o.head }),
     headCheck: (c, o) => line(c, "head-check", { lane: o.lane, approved: o.approved, pr: o.pr }),
     localMerge: (c, o) => line(c, "local-merge", { lane: o.lane, head: o.head, message: o.message }),
@@ -375,10 +378,12 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
   };
 
   // src/engine/prompts/common.ts
-  var TESTRULE = (c, L) => `CHECKS (HIGHEST PRIORITY; they override every skill and doc on what to run and when):
+  var LONG_COMMANDS = (c, L, review) => `- A command that may take longer than ${c.WAIT_SECS} s (a full check or test suite): never run it in a plain Bash call. Start it with \`${lw.jobStart(c, { lane: L.slug, review, command: "'<command>'" })}\` (it runs at the root of your worktree and prints an id at once), then run \`${lw.jobWait(c, { id: "<id>", wait: c.WAIT_SECS })}\` until it prints "done": true. Only "ok": true is a pass: a killed command has failed. While it says the command already runs as a job, wait for that id. Why: a call that lasts past the 5-minute prompt cache makes the next turn pay for your whole context again. Never shorten or skip a check to fit.`;
+  var TESTRULE = (c, L, review = false) => `CHECKS (HIGHEST PRIORITY; they override every skill and doc on what to run and when):
 ${fill(c, c.T.checks, L) || (c.LOCAL ? `- Run only the checks your change can affect while iterating, and the project's local gate before every commit you send for review. The run's gates check every head before it lands.
 - Report the checks you ran and their results in the lane worklog.` : `- Run only the checks your change can affect while iterating, and the project's local gate before every push. PR CI runs the full suite on every push.
 - Report in the PR body the checks you ran and their results.`)}
+${LONG_COMMANDS(c, L, review)}
 `;
   var HELPERS = (c, slug, role) => c.HELPER_NAMES.length ? `
 Cheap helper agents: you cannot spawn subagents, so a broker workflow runs them for you on cheaper models. One Bash call (timeout 600000):
@@ -398,9 +403,9 @@ ${fill(c, c.T.env, L)}
 - GitHub: the gh CLI with REST calls (\`gh api repos/${c.GH_REPO}/...\`), Bash timeout 300000, up to two retries on HTTP 401 or a network error. gh porcelain (gh pr view/list/ready/checks, gh issue view/list) goes through GraphQL, which some environments refuse with HTTP 403 "GraphQL is not available": use the REST calls named here. Issues: \`gh api repos/${c.GH_REPO}/issues/<issue> --jq '{number,title,state,body,labels:[.labels[].name]}' and gh api repos/${c.GH_REPO}/issues/<issue>/comments --jq '.[]|{user:.user.login,created_at,body}'\`. A PR: \`gh api repos/${c.GH_REPO}/pulls/<pr> --jq '{number,state,draft,head:.head.sha,body}'\`. Review threads (list, resolve): \`gh api graphql\` where it is allowed; where GraphQL is refused, gh api repos/${c.GH_REPO}/pulls/<pr>/ccr/review_threads and gh api -X POST repos/${c.GH_REPO}/pulls/<pr>/ccr/comments/<comment id>/resolve. Read each issue once per agent and keep what you need in your notes or worklog.
 - Cost model: every tool call re-sends your WHOLE context (often 100k+ tokens), so the number of calls matters far more than their size. Put every lookup you need right now into ONE call, and never spend a call on something another call can carry.
 - Output caps (every output stays in your context and is re-read on every later turn): searches always bounded by path and glob, with \`-m 5\` and \`| head -60\`; git diff of named files or \`--stat\` first; test output through \`| tail -40\`; read the whole unit the next step needs (a function, a section, a test) up to ${c.READ_CAP} lines, and fetch several ranges or files in ONE call (\`sed -n 'A,Bp;C,Dp' f\`, several files per Bash call, several Read calls in one turn); never page through a file one slice per turn; never print a generated file, a golden or a whole test file.
-- Batching: before you look anything up, list every lookup the next step needs and fetch them all in ONE call. Two single-lookup calls in a row is a mistake; so is a lookup the lane brief already answers.
+- Batching: before you look anything up, list every lookup the next step needs and fetch them all in ONE call (lookups, never waits). Two single-lookup calls in a row is a mistake; so is a lookup the lane brief already answers.
 - Editing: the Edit tool needs a Read of that file first (a cat/sed view does not count): Read the range, then Edit. For several mechanical edits at once a heredoc script in one call is fine.
-- Waiting: never use sleep loops; wait only through the ${c.MB} commands named in your instructions, each in one Bash call with timeout 600000.
+- Waiting: never use sleep loops; wait only through the ${c.MB} commands named in your instructions, each in one Bash call with timeout 600000. One wait per response, and nothing slow beside it: waits sent together run one after another and outlast the prompt cache. A wait that prints "running": true was one too many: send the next one alone.
 ${c.LOCAL ? "- This run is local: write nothing to GitHub (no comments, issues or closes). List follow-ups in your result and the worklog instead." : `- Follow-up issues: dedupe with \`gh api -X GET search/issues -f q='repo:${c.GH_REPO} is:issue <terms>' --jq '.items[]|{number,title,state}'\` and amend a matching issue instead of duplicating.`}
 - Where an issue offers several options, choose the one the project's rules or references settle, else the conservative one, and record it in ${c.DECISIONS}.
 ${c.LOCAL ? "" : `- PRs: one "Closes #n" line per fully resolved issue, "Part of #n" for a partial one.${c.T.pr ? " " + fill(c, c.T.pr, L) : ""}
@@ -1103,7 +1108,7 @@ ${ENV(c, L)}`;
     const owner = needsOwner(c, L);
     const gh = (text) => LOCAL ? "" : text;
     const early = c.EARLY_GATES ? localGates(c, L) : [];
-    return `${TESTRULE(c, L)}
+    return `${TESTRULE(c, L, true)}
 You are the long-lived review agent for lane "${L.slug}"${issuesText(L) ? ` (${issuesText(L)})` : ""} of ${GH_REPO}. You stay alive for the PR's whole life: you review the first push in full, then wait for the implementation agent's fixes and re-review ONLY what changed, request the merge when the PR is clean, and route CI failures and conflicts back to the implementation agent. You keep your context between rounds: never re-read a file, issue, thread or reference you already read unless the new delta touches it.
 ${L.note || ""}${tasksBlock(L)}${laneText(c, L)}
 Review worktree: ${RW}, detached. At the start of every round run ${lw.worktree(c, { lane: L.slug, review: true })} in a Bash call of its own (creates and sets it up the first time, then moves it to the current ${LOCAL ? BRANCH(c, L) : `origin/${BRANCH(c, L)}`}, and prints the head; while it prints setup.pending true, run it again). Remove it when you return: the same command with --remove.

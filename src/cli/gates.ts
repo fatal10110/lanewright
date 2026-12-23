@@ -25,7 +25,7 @@ import type { Obj } from './mailbox.ts'
 import { planLanes, runPlan } from './plan.ts'
 import { pidAlive, procStarted, shellQuote, spawnDetached } from './proc.ts'
 import { pyJson, pyRepr, pySplitlines, pyStr, pyTruthy } from './pycompat.ts'
-import { LockBudget, nowRounded, nowSecs, waitSecs } from './wait.ts'
+import { LockBudget, nowRounded, nowSecs, sharedWait } from './wait.ts'
 
 type GateResult = Obj & { state: string }
 type GateFn = (a: Args, ctx: Ctx, g: GateSpec, start: boolean) => Promise<GateResult>
@@ -362,7 +362,12 @@ export async function cmdGate(a: Args, ctx: Ctx): Promise<void> {
   }
   if (specs.some(onGitHub) && !pyTruthy(a.pr) && !isLocal(ctx, a.run)) throw new CliError('--pr is required for ci, threads and closing-refs gates')
   // The early run (--follow) is nobody's call: it lasts until its checks do.
-  const deadline = a.follow ? Infinity : nowSecs() + waitSecs(a.wait)
+  const turn = sharedWait(ctx, a.run, a.broker ? `broker.${String(a.broker)}` : `${String(a.lane)}.gate`, a.follow ? 0 : a.wait)
+  const deadline = a.follow ? Infinity : nowSecs() + turn.secs
+  const report = (res: Obj) => {
+    turn.end()
+    out(ctx, res.state === 'pending' ? { ...res, ...turn.note() } : res)
+  }
   // Its starter records it while holding the lock: wait for that before looking at the record.
   if (a.follow) await new LockBudget().with(gateLock(ctx, a.run), () => {})
   const driverFile = earlyDriver(join(laneDir(ctx, a.run, a.lane), 'gates'))
@@ -373,7 +378,7 @@ export async function cmdGate(a: Args, ctx: Ctx): Promise<void> {
     const stopped = a.follow && stopRequested(ctx, a.run)
     if (stopped || (a.follow && asObj(readJson(driverFile, {})).pid !== process.pid)) {
       // Its output goes to early.log: one object there too.
-      out(ctx, { state: 'pending', head: a.head, ...(stopped ? { stop: true } : { early: 'superseded' }) })
+      report({ state: 'pending', head: a.head, ...(stopped ? { stop: true } : { early: 'superseded' }) })
       return
     }
     keepBrokerAlive(ctx, a)
@@ -391,7 +396,7 @@ export async function cmdGate(a: Args, ctx: Ctx): Promise<void> {
         const r: GateResult = { ...r0, gate: g.name, kind: g.kind }
         results.push(r)
         if (r.state === 'fail' || r.state === 'base_red' || r.state === 'awaiting_owner' || r.state === 'error') {
-          out(ctx, { state: r.state, gate: g.name, kind: g.kind, head: a.head, result: r, gates: results })
+          report({ state: r.state, gate: g.name, kind: g.kind, head: a.head, result: r, gates: results })
           return
         }
         pending = pending || r.state === 'pending'
@@ -401,21 +406,21 @@ export async function cmdGate(a: Args, ctx: Ctx): Promise<void> {
       if (!isGhFailure(e)) throw e
       errors++
       if (errors >= 3) {
-        out(ctx, { state: 'error', head: a.head, error: e.message })
+        report({ state: 'error', head: a.head, error: e.message })
         return
       }
       pending = true
     }
     if (!pending) {
-      out(ctx, { state: 'pass', head: a.head, gates: results })
+      report({ state: 'pass', head: a.head, gates: results })
       return
     }
     if (stopRequested(ctx, a.run)) {
-      out(ctx, { state: 'pending', head: a.head, stop: true })
+      report({ state: 'pending', head: a.head, stop: true })
       return
     }
     if (nowSecs() >= deadline) {
-      out(ctx, { state: 'pending', head: a.head, gates: results })
+      report({ state: 'pending', head: a.head, gates: results })
       return
     }
     await sleep(Math.min(pollS, Math.max(deadline - nowSecs(), 0.05)) * 1000)
