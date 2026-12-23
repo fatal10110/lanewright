@@ -13,6 +13,7 @@ import { readJson, writeAtomic } from './fsx.ts'
 import { out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { runEnded } from './coord.ts'
+import { blockerStatus } from './plan.ts'
 import { allStates, asObj, unclaimed } from './mailbox.ts'
 import type { Obj } from './mailbox.ts'
 import { pyGet, pyJson, pySortKeys, pyStr } from './pycompat.ts'
@@ -30,10 +31,10 @@ interface Retry { id: string, notes: string }
 const str = (v: unknown): string => (v === null || v === undefined ? '' : pyStr(v))
 
 /** One lane's state as the watcher compares it; `waits` is what lw status prints for it ('' when none). */
-function snapshot(st: Obj, stateOf: ReadonlyMap<string, Obj>, retries: readonly Retry[]): Seen {
+function snapshot(ctx: Ctx, run: unknown, st: Obj, stateOf: ReadonlyMap<string, Obj>, retries: readonly Retry[]): Seen {
   const w = asObj(st.waits_on)
   const blocker = str(w.lane)
-  const waiting = blocker && !FINISHED.has(st.status as string) && !SATISFIED.has(stateOf.get(blocker)?.status as string)
+  const waiting = blocker && !FINISHED.has(st.status as string) && !SATISFIED.has(blockerStatus(ctx, run, stateOf, blocker))
   return {
     status: unclaimed(st) ? '' : str(pyGet(st, 'status', 'active')),
     pr: str(st.pr),
@@ -66,13 +67,13 @@ function mergeRetries(ctx: Ctx, run: unknown): Map<string, Retry[]> {
 }
 
 /** The changes since the cursor, and the cursor to store once they are reported. */
-function diff(states: ReadonlyArray<[string, Obj]>, cursor: Obj, retries: ReadonlyMap<string, readonly Retry[]>): { changes: Obj[], next: Obj } {
+function diff(ctx: Ctx, run: unknown, states: ReadonlyArray<[string, Obj]>, cursor: Obj, retries: ReadonlyMap<string, readonly Retry[]>): { changes: Obj[], next: Obj } {
   const stateOf = new Map(states)
   const changes: Obj[] = []
   const next: Obj = {}
   for (const [slug, st] of states) {
     const laneRetries = retries.get(slug) ?? []
-    const now = snapshot(st, stateOf, laneRetries)
+    const now = snapshot(ctx, run, st, stateOf, laneRetries)
     const was = asObj(cursor[slug])
     // A cursor from before this event has no `retries`: its answers are history, not news.
     const known = typeof was.retries === 'string' ? was.retries.split(',') : laneRetries.map((r) => r.id)
@@ -109,7 +110,7 @@ export async function cmdWatch(a: Args, ctx: Ctx): Promise<void> {
     const found = await budget.with(join(runDir(ctx, a.run), 'watch.lock'), () => {
       const states = allStates(ctx, a.run)
       const cursor = asObj(readJson(cursorFile, {}))
-      const { changes, next } = diff(states, cursor, mergeRetries(ctx, a.run))
+      const { changes, next } = diff(ctx, a.run, states, cursor, mergeRetries(ctx, a.run))
       // One event for the run per red spell (no lane slug can hold the cursor key's '@').
       const red = readBaseRed(ctx, a.run)
       if (red) {
