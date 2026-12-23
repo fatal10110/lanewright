@@ -1,7 +1,7 @@
 // An unmerged lane with a PR keeps holding its touches (#51), and the paths a lane changed count as
 // touched (#53): lw claim, lw status and lw touched.
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -236,4 +236,30 @@ test("a base fix does not wait on another run's lane that waits for the green ba
   c.plan([lane('b', { touches: ['src/a'], fixesBase: true })])
   writeJson(join(c.state, 'old', 'base-red.json'), { since: 1, base: 'main', sha: 'abc', checks: ['ci'], waiting: ['a'], checked_at: 1 })
   assert.equal(c.claim().lane, 'b')
+})
+
+// Two holders of different runs have no plan order: waiting on each other would stall both.
+test("a lane holding its own PR does not wait on another run's holder that is not running", (t) => {
+  const c = twoRuns(t)
+  c.plan([lane('a', { touches: ['docs'] }), lane('p', { touches: ['src/a'] })], 'old')
+  c.put('p', { status: 'ready', pr: 7, claim: { worker: 'w9', epoch: '0', done: true } }, 'old')
+  c.put('b', { status: 'stopped', pr: 9, claim: { worker: 'w9', epoch: '0', done: true } })
+  assert.equal(c.claim('w1', '--epoch', '1').lane, 'b')
+})
+
+test("a dep of a lane that waits on another run's running lane keeps the worker waiting", (t) => {
+  const c = twoRuns(t)
+  c.plan([lane('b', { touches: ['src/a'] }), lane('n', { deps: ['b'] })])
+  assert.deepEqual(c.claim(), { wait: true })
+})
+
+test("lw watch reports a wait on another run's lane, and none once that lane landed", (t) => {
+  const c = twoRuns(t)
+  c.claim()
+  const watch = () => c.cli(['watch', '--run', 'r', '--wait', '0']).changes ?? []
+  assert.deepEqual(watch(), [{ lane: 'b', event: 'waiting', status: 'pending', waits_on: 'old/a: touches src/a/x.ts ~ src/a' }])
+  c.cli(['state', '--run', 'old', '--lane', 'a', '--set', 'status=merged'])
+  // Without the cursor, so that a wait that still counted would be reported again.
+  rmSync(join(c.state, 'r', 'watch.json'))
+  assert.deepEqual(watch(), [])
 })
