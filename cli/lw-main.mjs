@@ -1442,7 +1442,9 @@ function laneErrors(l, mode, gateNames, cfg) {
   for (const k of ["implModel", "reviewModel"]) {
     if (Object.hasOwn(l, k) && !(typeof l[k] === "string" && pyStrip(l[k]))) errs.push(`${s}: ${k} must be a model name or alias`);
   }
-  if (Object.hasOwn(l, "fixesBase") && typeof l.fixesBase !== "boolean") errs.push(`${s}: fixesBase must be true or false`);
+  for (const k of ["fixesBase", "brief"]) {
+    if (Object.hasOwn(l, k) && typeof l[k] !== "boolean") errs.push(`${s}: ${k} must be true or false`);
+  }
   for (const k of ["implEffort", "reviewEffort"]) {
     if (Object.hasOwn(l, k) && !pyIn(l[k], EFFORTS)) errs.push(`${s}: ${k} must be low, medium, high, xhigh or max`);
   }

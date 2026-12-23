@@ -33,7 +33,8 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
   (one Workflow per track) works its lanes wave by wave, and every track meets at a barrier after
   each wave. Per lane (one PR), either way:
   1. a **brief** agent gathers the issues, references, code anchors and commands into
-     `lanes/<slug>/brief.md`, which goes into the implementation agent's prompt;
+     `lanes/<slug>/brief.md`, which goes into the implementation agent's prompt (a lane with
+     `brief: false` has no brief agent);
   2. the **implementation** agent implements and opens the PR, then fixes every review round,
      CI failure and conflict; it hands over to a fresh agent at checkpoints (after the first push,
      and whenever its context grows long), because cost is turns x context;
@@ -124,7 +125,8 @@ Plan-level, optional: `base` (an integration branch every lane branches from and
 lines for every agent). Per lane, optional: `labels` (matched by the profile's gate and text `when`
 rules), `gates` (extra gate names), `branch` (default: the profile's `branch` template),
 `implModel`, `reviewModel`, `implEffort`, `reviewEffort` (low|medium|high|xhigh|max; unset: the
-profile's first matching `laneModels` rule, else its `models`).
+profile's first matching `laneModels` rule, else its `models`), `brief` (`false`: no brief agent for
+this lane).
 
 Save the plan as `<state>/<run>/plan.json`, then `lw validate <plan.json>` and, for a graph,
 `lw graph <plan.json>` (levels, conflicts, each lane's models and efforts, a mermaid diagram). Show the user the plan before
@@ -218,7 +220,7 @@ Optional args: `slots` (2), `lanesPerTrack`, `maxRounds` (8), `reviewCiFixes` (t
 `waitSecs` (270, at most 570: seconds per wait the prompts ask for; under 300 keeps the agents' prompt cache warm, whether it lives 5 minutes or 1 hour; wins over the profile's), `waitCalls` (12 at 270 s: about 57 minutes of waits, at most 30), `takeCalls` (same default, at most 30), `agentLimit` (1000: the agents one Workflow may run, lowered only by tests of the broker's limit exit), `maxIdleMin` (240: minutes a lane may wait on its mailbox after
 the first push), `maxImplMin` (720: minutes before the first push), `restarts` (2), `maxCheckpoints` (6),
 `checkpointCalls` (60: tool calls after which an implementation agent hands over to a fresh one; both win over the profile's),
-`brief` (true), `probe` (true: probe the agent types before any work; pass false as described above), `retry` (slugs to run again; a merged lane is never rerun: a worker starts a lane only on `lw claim`'s grant for its own worker and epoch, `lw worktree` refuses a finished lane that was not retried, and no state write moves a lane off `merged` (only `lw landed` or a merge records it again). Drop the list when you relaunch to resume, or its unfinished lanes get another try), `models` and `agentTypes` (override the profile's).
+`brief` (true; false switches the brief off for every lane, a lane field `brief: false` for that lane), `probe` (true: probe the agent types before any work; pass false as described above), `retry` (slugs to run again; a merged lane is never rerun: a worker starts a lane only on `lw claim`'s grant for its own worker and epoch, `lw worktree` refuses a finished lane that was not retried, and no state write moves a lane off `merged` (only `lw landed` or a merge records it again). Drop the list when you relaunch to resume, or its unfinished lanes get another try), `models` and `agentTypes` (override the profile's).
 
 ## Step 4: monitor, stop, resume
 

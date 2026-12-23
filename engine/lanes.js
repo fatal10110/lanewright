@@ -1222,6 +1222,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     const fails = { impl: 0, review: 0 };
     let checkpoints = 0;
     let brief = null;
+    const briefOn = BRIEF && L.brief !== false;
     let pushed = !!(resuming && resuming.stage !== "impl");
     const live = { impl: null, review: null };
     const done = { impl: null, review: null };
@@ -1239,7 +1240,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       if (model) opts.model = model;
       const effort = role === "impl" ? lm.implEffort : lm.reviewEffort;
       if (effort) opts.effort = effort;
-      const prompt = role === "impl" ? implPrompt(ctx, L, resume, pushed ? null : brief, checkpoints < MAX_CHECKPOINTS) : reviewerPrompt(ctx, L, resume, roundLimit, BRIEF && !!(brief || resuming));
+      const prompt = role === "impl" ? implPrompt(ctx, L, resume, pushed ? null : brief, checkpoints < MAX_CHECKPOINTS) : reviewerPrompt(ctx, L, resume, roundLimit, briefOn && !!(brief || resuming));
       live[role] = agentAs(ctx, role, prompt, opts).catch((e) => {
         log(`${slug}: ${role} agent failed: ${String(e).slice(0, 200)}`);
         return null;
@@ -1269,7 +1270,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       const dr = await confirmedStep(ctx, { label: `drain:${slug}`, phase: "Coordinate", model: M.coord, who: slug, output: "lw state", field: "status", prompt: retryDrainPrompt(ctx, L), schema: STATE_SCHEMA, check: (e) => echoed(e, "status", (v) => v === "active") });
       if (!dr.confirmed) throw new Error(`${slug}: the retry drain agent twice returned without the output of lw state${missWhy(dr.end)}, so the messages of the earlier run may remain and the lane is not run; run the retry again`);
     }
-    if (BRIEF && !resuming) {
+    if (briefOn && !resuming) {
       const b = await agentAs(ctx, "brief", briefPrompt(ctx, L), { label: `brief:${slug}`, phase: "Implement", model: M.brief });
       if (typeof b === "string" && b.trim() === "STOP") {
         ctx.STOPPING = true;
