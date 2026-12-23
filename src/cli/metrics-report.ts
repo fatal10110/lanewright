@@ -23,12 +23,15 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { NAME_RE, SLUG_RE, fullmatch } from '../shared/names.ts'
 import { DELIVER_WRITES, HELPER_READS } from '../shared/protocol.ts'
+import { laneAdvisor, profileAdvisor } from '../shared/models.ts'
 import type { Args } from './args.ts'
 import { CliError } from './errors.ts'
 import { exists, listSorted, readJson, resolvePath } from './fsx.ts'
 import { out } from './io.ts'
 import type { Ctx } from './io.ts'
 import { METRICS_FILE } from './metrics.ts'
+import { advisorUnavailable, allStates } from './mailbox.ts'
+import { planLanes, runPlan } from './plan.ts'
 
 type Obj = Record<string, unknown>
 
@@ -747,7 +750,17 @@ function readEvents(state: string | null, run: string): Events | null {
   return ev
 }
 
-interface Options { weights: Weights, gap: number, rates: Map<string, Rates>, unusable: Map<string, string>, events: Events | null }
+/** A run's lanes whose profile rule asks for the advisor, and the lanes that recorded they had none. */
+interface Advised { lanes: string[], unavailable: Set<string> }
+
+/** Null without a state directory, an `advisor` rule in the profile or the run's plan. */
+function advised(ctx: Ctx, run: string, rules: unknown): Advised | null {
+  if (ctx.config.state === null || !profileAdvisor(rules)) return null
+  const lanes = planLanes(runPlan(ctx, run)).filter(isObj).filter((l) => laneAdvisor(l, rules)).map((l) => String(l.slug))
+  return lanes.length ? { lanes, unavailable: new Set(advisorUnavailable(allStates(ctx, run))) } : null
+}
+
+interface Options { weights: Weights, gap: number, rates: Map<string, Rates>, unusable: Map<string, string>, events: Events | null, advised: Advised | null }
 
 /** The report of one run: the agents of `agents` that belong to it. */
 function report(run: string, agents: Agent[], o: Options): Obj {
@@ -957,6 +970,18 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     models: modelRows,
   }
   res.cache_miss_causes = causes.result(priced)
+  if (o.advised) {
+    // expected: the advised lanes with an implementation agent here; consulted: those whose transcripts hold a call
+    const impl = mine.filter((a) => a.role === 'impl')
+    const expected = o.advised.lanes.filter((l) => impl.some((a) => a.lane === l))
+    const called = new Set(impl.filter((a) => a.responses.some((r) => r.extras.length > 0)).map((a) => a.lane))
+    res.advisor_lanes = {
+      expected: expected.length,
+      consulted: expected.filter((l) => called.has(l)).length,
+      unavailable: expected.filter((l) => o.advised!.unavailable.has(l)).length,
+      no_consult: expected.filter((l) => !called.has(l)),
+    }
+  }
   if (o.events) {
     const done = laneRows.filter((l) => (l.merge as Obj).merged)
     const sum = (k: string) => done.reduce((n, l) => n + Number(l[k] ?? 0), 0)
@@ -1059,8 +1084,9 @@ export async function cmdMetrics(a: Args, ctx: Ctx): Promise<void> {
   const unusable = unusableRates(pricing)
   const first = loadAgents(dir)
   const agents = first.agents
-  const base: Omit<Options, 'events'> = { weights, gap: Number(a.gap), rates, unusable }
-  const res = report(run, agents, { ...base, events: readEvents(state, run) })
+  const rules = isObj(profile) ? profile.laneModels : null
+  const base: Omit<Options, 'events' | 'advised'> = { weights, gap: Number(a.gap), rates, unusable }
+  const res = report(run, agents, { ...base, events: readEvents(state, run), advised: advised(ctx, run, rules) })
   res.transcripts = dir
   res.files = agents.length
   res.copies_left_out = first.copies
@@ -1071,7 +1097,7 @@ export async function cmdMetrics(a: Args, ctx: Ctx): Promise<void> {
     const dir2 = typeof a.compare_transcripts === 'string' && a.compare_transcripts ? resolvePath(a.compare_transcripts, ctx.cwd) : dir
     if (!exists(dir2)) throw new CliError(`lw metrics: no such directory: ${dir2}`)
     const other = dir2 === dir ? first : loadAgents(dir2)
-    const second = report(compare, other.agents, { ...base, events: readEvents(state, compare) })
+    const second = report(compare, other.agents, { ...base, events: readEvents(state, compare), advised: advised(ctx, compare, rules) })
     res.compare = { ...second, copies_left_out: other.copies, delta: delta(res, second) }
   }
   out(ctx, res)

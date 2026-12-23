@@ -68,7 +68,7 @@ const implAdvisorText = (c: RunConfig, L: any, resume: any) => (resume ? null : 
 export const IMPL_ADVISOR_STEP = (c: RunConfig, L: any, resume: any) => {
   const text = implAdvisorText(c, L, resume)
   return text
-    ? `\n- Advisor (a step of this phase): after you read the brief and the code you will change, and before your first edit, call the advisor tool once (a stronger model that reads your whole conversation; every call re-reads all of it, about as costly as ten ordinary turns). If no advisor tool is available to you, skip it. Record the outcome as one line in ${LANE_DIR(c, L.slug)}/worklog.md: \`advisor: consulted\` or \`advisor: not available\`. Call it a second time only when you are stuck (an error that keeps coming back, results that do not fit), never before the first push or before declaring done. ${text}`
+    ? `\n- Advisor (a step of this phase): after you read the brief and the code you will change, and before your first edit, call the advisor tool once (a stronger model that reads your whole conversation; every call re-reads all of it, about as costly as ten ordinary turns). If no advisor tool is available to you, skip it. Record the outcome as one line in ${LANE_DIR(c, L.slug)}/worklog.md: \`advisor: consulted\` or \`advisor: not available\`, and record it for the run: ${lw.state(c, { lane: L.slug, set: ['advisor=consulted'] })} (\`advisor=unavailable\` when you have no advisor tool). Call it a second time only when you are stuck (an error that keeps coming back, results that do not fit), never before the first push or before declaring done. ${text}`
     : ''
 }
 export const IMPL_ADVISOR = (c: RunConfig, L: any, resume: any) =>
