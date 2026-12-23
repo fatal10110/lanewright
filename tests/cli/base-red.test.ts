@@ -135,7 +135,7 @@ test('a held merge request is served again once the base is green', (t) => {
   assert.equal(c.gate().result.stale_base, undefined)
 })
 
-test('a merge request left unanswered by a lane that does not wait is served again', (t) => {
+test('a merge request left unanswered by a lane that does not wait is answered retry', (t) => {
   const c = new RedCase(t)
   const take = (...extra: string[]) => c.cli(['take', '--run', 'r', '--broker', 'merge', '--epoch', 'e1', '--wait', '0', ...extra])
   take('--requeue')
@@ -145,7 +145,9 @@ test('a merge request left unanswered by a lane that does not wait is served aga
   c.checks(TIP, { unit: 'failure', lint: 'success' })
   c.checks(HEAD, { unit: 'failure', lint: 'failure' })
   assert.equal(c.gate().state, 'fail')
-  assert.deepEqual(take('--ack', id).events.map((e: Json) => e.id), [id])
+  assert.deepEqual(take('--ack', id).events, [])
+  const answer = JSON.parse(c.cli(['answer-wait', '--run', 'r', '--id', id, '--wait', '0']).answer)
+  assert.deepEqual([answer.status, answer.notes], ['retry', 'merge agent did not answer'])
 })
 
 test('a commit status that waited is not asked to be rerun', (t) => {

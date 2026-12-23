@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { basename, join } from 'node:path'
 import { TERMINAL_STATUSES } from '../shared/status.ts'
-import { ID_RE, NAME_RE, SLUG_RE, fullmatch } from '../shared/names.ts'
+import { ID_RE, MERGE_RETRY_NOTES, NAME_RE, SLUG_RE, fullmatch } from '../shared/names.ts'
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
 import { readBaseRed, refreshBaseRed } from './basered.ts'
@@ -199,17 +199,24 @@ function waitsForBase(ctx: Ctx, run: unknown, rid: string): boolean {
  * run `take`, receive events and still report none (a merge request then sits taken and unanswered
  * while its lane waits). The workflow passes the ids it did receive with --ack; every other id an
  * earlier take delivered, and that has no answer yet, goes back to new/ so this take serves it again.
- * So does a received merge request with no answer, unless its lane waits for a green base: the merger
- * is serial, so no merge agent is working on it when it takes again.
+ * A received merge request with no answer gets a retry answer, unless its lane waits for a green base
+ * or the workflow asks for it again (retaken): the merger is serial, so no merge agent is working on it
+ * when it takes again. The requester's cap on merge requests bounds the retries.
  */
-function requeueUnacked(ctx: Ctx, run: unknown, broker: unknown, acked: ReadonlySet<string>): number {
+function requeueUnacked(ctx: Ctx, run: unknown, broker: unknown, acked: ReadonlySet<string>, retaken: ReadonlySet<string>): number {
   const ledger = deliveryLedger(ctx, run, broker)
   let n = 0
   const ids = readJson(ledger, [])
   for (const rid of Array.isArray(ids) ? ids : []) {
     if (!fullmatch(ID_RE, rid) || exists(answerPath(ctx, run, rid))) continue
-    // The merge agent's base_red alone does not hold a request: the ci gate must have recorded the wait.
-    if (acked.has(rid) && !(broker === 'merge' && !waitsForBase(ctx, run, rid))) continue
+    if (acked.has(rid)) {
+      // The merge agent's base_red alone does not hold a request: the ci gate must have recorded the wait.
+      // Served again, the same agent would answer the same way without end.
+      if (broker === 'merge' && !retaken.has(rid) && exists(join(reqDir(ctx, run, 'taken'), `${rid}.json`)) && !waitsForBase(ctx, run, rid)) {
+        writeAtomic(answerPath(ctx, run, rid), pyJson({ status: 'retry', merge_sha: '', file: '', head: '', notes: MERGE_RETRY_NOTES[0] }))
+      }
+      continue
+    }
     if (requeueId(ctx, run, rid)) n++
   }
   writeAtomic(ledger, '[]')
@@ -255,7 +262,7 @@ export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
     writeAtomic(ledger, '[]')
     rmSync(retiredPath(ctx, a.run, a.broker as string), { force: true })
   } else if (a.ack !== null && a.ack !== undefined) {
-    requeued = requeueUnacked(ctx, a.run, a.broker, new Set(idList(a.ack)))
+    requeued = requeueUnacked(ctx, a.run, a.broker, new Set(idList(a.ack)), new Set(idList(a.requeue_ids)))
   }
   // Requests the workflow received but could not answer (its deliver agent failed): served again.
   for (const rid of idList(a.requeue_ids)) {

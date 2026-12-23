@@ -1973,13 +1973,18 @@ function waitsForBase(ctx, run, rid) {
   const from = asObj(readJson(join7(reqDir(ctx, run, "taken"), `${rid}.json`), null)).from;
   return readBaseRed(ctx, run)?.waiting.includes(String(from).split("/")[0]) ?? false;
 }
-function requeueUnacked(ctx, run, broker, acked) {
+function requeueUnacked(ctx, run, broker, acked, retaken) {
   const ledger = deliveryLedger(ctx, run, broker);
   let n = 0;
   const ids = readJson(ledger, []);
   for (const rid of Array.isArray(ids) ? ids : []) {
     if (!fullmatch(ID_RE, rid) || exists(answerPath(ctx, run, rid))) continue;
-    if (acked.has(rid) && !(broker === "merge" && !waitsForBase(ctx, run, rid))) continue;
+    if (acked.has(rid)) {
+      if (broker === "merge" && !retaken.has(rid) && exists(join7(reqDir(ctx, run, "taken"), `${rid}.json`)) && !waitsForBase(ctx, run, rid)) {
+        writeAtomic(answerPath(ctx, run, rid), pyJson({ status: "retry", merge_sha: "", file: "", head: "", notes: MERGE_RETRY_NOTES[0] }));
+      }
+      continue;
+    }
     if (requeueId(ctx, run, rid)) n++;
   }
   writeAtomic(ledger, "[]");
@@ -2016,7 +2021,7 @@ async function cmdTake(a, ctx) {
     writeAtomic(ledger, "[]");
     rmSync3(retiredPath(ctx, a.run, a.broker), { force: true });
   } else if (a.ack !== null && a.ack !== void 0) {
-    requeued = requeueUnacked(ctx, a.run, a.broker, new Set(idList(a.ack)));
+    requeued = requeueUnacked(ctx, a.run, a.broker, new Set(idList(a.ack)), new Set(idList(a.requeue_ids)));
   }
   for (const rid of idList(a.requeue_ids)) {
     if (fullmatch(ID_RE, rid) && !exists(answerPath(ctx, a.run, rid)) && requeueId(ctx, a.run, rid)) requeued++;
