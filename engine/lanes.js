@@ -244,7 +244,8 @@ ${lane}`;
       // How a clean lane lands: squash (merge the PR), pr-only (leave it open, reviewed and gated: status
       // ready), local (no remote: squash the lane branch into the local base with lw local-merge).
       MODE: PLAN.integrate || P.integrate || "squash",
-      UPDATE_BRANCH: P.updateBranch || "always"
+      UPDATE_BRANCH: P.updateBranch || "always",
+      EARLY_GATES: P.earlyGates === true
     };
     c.RUNDIR = c.STATE + "/" + c.RUN;
     c.LOCAL = c.MODE === "local";
@@ -310,6 +311,7 @@ ${lane}`;
     return (c.T.lanes || []).filter((e) => matches(e.when, L)).map((e) => fill(c, e.text, L)).join("\n");
   }
   var laneGates = (c, L) => c.GATES.filter((g) => !g.when || matches(g.when, L) || (L.gates || []).includes(g.name)).map((g) => g.name);
+  var localGates = (c, L) => laneGates(c, L).filter((n) => c.GATES.find((g) => g.name === n).kind === "local");
   var needsOwner = (c, L) => laneGates(c, L).some((n) => c.GATES.find((g) => g.name === n).kind === "owner-approval");
   var skill = (c, key) => (c.P.skills || {})[key];
   var skillRef = (c, name, overrides) => `the project skill \`${name}\` (Read ${c.SKILL_DIR}/${name}/SKILL.md with the Read tool and follow it${overrides ? ", with the LANE OVERRIDES below" : ""}; paths it names resolve from ${c.SKILL_DIR}/${name}/)`;
@@ -362,7 +364,7 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
     claim: (c, o) => line(c, "claim", { worker: o.worker, epoch: o.epoch, retry: o.retry, holding: o.holding, done: o.done, recordOnly: o.recordOnly, wait: o.wait }),
     releaseWorker: (c, o) => line(c, "release-worker", { worker: o.worker, epoch: o.epoch }),
     worktree: (c, o) => line(c, "worktree", { lane: o.lane, branch: o.branch, review: o.review, remove: o.remove }),
-    gate: (c, o) => line(c, "gate", { lane: o.lane, pr: o.pr, head: o.head, gates: o.gates, broker: o.broker, wait: o.wait }),
+    gate: (c, o) => line(c, "gate", { lane: o.lane, pr: o.pr, head: o.head, gates: o.gates, broker: o.broker, wait: o.wait, early: o.early }),
     exec: (c, o) => line(c, "exec", { lane: o.lane, executor: o.executor, mode: o.mode, taskFile: o.taskFile }),
     touched: (c, o) => line(c, "touched", { lane: o.lane, head: o.head }),
     headCheck: (c, o) => line(c, "head-check", { lane: o.lane, approved: o.approved, pr: o.pr }),
@@ -1100,6 +1102,7 @@ ${ENV(c, L)}`;
     const reviewer = skill(c, "review");
     const owner = needsOwner(c, L);
     const gh = (text) => LOCAL ? "" : text;
+    const early = c.EARLY_GATES ? localGates(c, L) : [];
     return `${TESTRULE(c, L)}
 You are the long-lived review agent for lane "${L.slug}"${issuesText(L) ? ` (${issuesText(L)})` : ""} of ${GH_REPO}. You stay alive for the PR's whole life: you review the first push in full, then wait for the implementation agent's fixes and re-review ONLY what changed, request the merge when the PR is clean, and route CI failures and conflicts back to the implementation agent. You keep your context between rounds: never re-read a file, issue, thread or reference you already read unless the new delta touches it.
 ${L.note || ""}${tasksBlock(L)}${laneText(c, L)}
@@ -1114,7 +1117,8 @@ MAILBOX (each command in its own Bash call, timeout 600000):
   Here ${prNumberNote(L)}.`}
   It takes a while (the gates run): while it prints "pending": true, run ${lw.answerWait(c, { id: "<id>", wait: c.WAIT_SECS })} again, always with the same id (a pending request is still being served; never ask again while one is pending). The answer is a JSON object {"status":"${ANSWERS(c, L)}","merge_sha","file","head","notes"}. "stop": true: return status stopped. An "error" (the merge broker is not running): ${lw.pause(c, { secs: c.WAIT_SECS })}, then ask again; after 6 such errors, send final {"reason":"stopped"} --set status=stopped --set '${NO_MERGER}' and return status stopped with summary "${NO_MERGER_NOTE}" (nothing failed: a relaunch resumes the lane at its merge).
 
-LOOP:
+LOOP:${early.length ? `
+Early gates: on every ready you accept (the first and each later one), before you review its head, start the lane's local checks on it with one call: ${lw.gate(c, { lane: L.slug, head: "<sha>", gates: early, early: true })} . It returns at once and runs them in the background (an older head's are stopped); the merge agent reuses the result for the same head. Never wait for them, poll them or read their result, and if the call fails, go on.` : ""}
 1. Round 1 (the first ready): ${reviewer ? `load ${skillRef(c, reviewer, true)} and follow it end to end: ` : ""}check the acceptance of every issue the PR closes or is part of and every lane task, run CHECKS in the review worktree, review correctness, tests and the project's rules; ${LOCAL ? "the review lives only in the round file (a local run has no PR)" : "post one GitHub review with inline comments"}; decide the verdict. Action required = every blocker and must-fix, and every other item you did not mark "(optional)".${T.review ? "\n" + fill(c, T.review, L) : ""}
 2. Every round N: write ${D}/reviews/r<N>.md (verdict, the reviewed head, the numbered action list '[severity] path:line — what to do' or "none", and for N > 1 the status of each earlier item). The round number is recorded by the command that follows, never by a call of its own.
    - Action required and N < ${roundLimit}: in one call ${lw.send(c, { lane: L.slug, box: "impl", kind: "review", data: `'{"round":<N>,"file":"${D}/reviews/r<N>.md"}'`, set: ["round=<N>", "stage=fix"] })} , then wait.

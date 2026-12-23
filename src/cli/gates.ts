@@ -12,12 +12,12 @@ import { baseChecks, noteBaseRed } from './basered.ts'
 import { brokerAlive, reqDir } from './brokers.ts'
 import { ciPollSecs, pollSecs } from './config.ts'
 import { CliError } from './errors.ts'
-import { exists, readJson, writeAtomic } from './fsx.ts'
-import { stopGate, stopGates } from './gatestop.ts'
+import { exists, globSorted, listSorted, readJson, writeAtomic } from './fsx.ts'
+import { earlyDriver, stopGate, stopGates } from './gatestop.ts'
 import { branchOf, cleanUpdate, fetchOrigin, git, isLocal, laneState, runBase, runGates, worktreesRoot } from './git.ts'
 import { checkSummary, closingRefs, defuse, ghRepo, isGhFailure, keepBrokerAlive, mergeTexts, openIssue, unresolvedThreads } from './github.ts'
 import type { IssueRef } from './github.ts'
-import { check, laneDir, out, stopRequested } from './io.ts'
+import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { laneIssues } from './landed.ts'
 import { asObj, isObj, updateState } from './mailbox.ts'
@@ -183,28 +183,67 @@ async function gateLocal(a: Args, ctx: Ctx, g: GateSpec, start: boolean): Promis
   const resF = join(d, `${key}.json`)
   const logF = join(d, `${key}.log`)
   const pidF = join(d, `${key}.pid`)
-  // The leader first, then the result: a check writes its result before it ends, so one that ends
-  // between the two reads is seen with its result, never as dead without one (and started again).
-  const info = asObj(readJson(pidF, {}))
-  const running = pidAlive(info.pid, info.started)
-  const res = readJson(resF, null)
-  if (res !== null) {
-    const r = asObj(res)
-    if (r.rc === 0) return { state: 'pass' }
-    const tail = readLines(logF).slice(-80)
-    const ci = join(laneDir(ctx, a.run, lane), 'ci')
-    mkdirSync(ci, { recursive: true })
-    const f = join(ci, `gate-${key}.md`)
-    const rc = Object.hasOwn(r, 'rc') ? pyStr(r.rc) : 'None'
-    writeAtomic(f, `# Gate ${pyStr(g.name)} failed at ${head}\n\nCommand: \`${pyStr(g.run)}\` (exit ${rc})\n\n\`\`\`\n${tail.join('\n')}\n\`\`\`\n`)
-    return { state: 'fail', rc: r.rc ?? null, file: f }
+  const known = (): GateResult | null => {
+    // The leader first, then the result: a check writes its result before it ends, so one that ends
+    // between the two reads is seen with its result, never as dead without one (and started again).
+    const info = asObj(readJson(pidF, {}))
+    const running = pidAlive(info.pid, info.started)
+    const res = readJson(resF, null)
+    if (res !== null) {
+      const r = asObj(res)
+      if (r.rc === 0) return { state: 'pass' }
+      const tail = readLines(logF).slice(-80)
+      const ci = join(laneDir(ctx, a.run, lane), 'ci')
+      mkdirSync(ci, { recursive: true })
+      const f = join(ci, `gate-${key}.md`)
+      const rc = Object.hasOwn(r, 'rc') ? pyStr(r.rc) : 'None'
+      writeAtomic(f, `# Gate ${pyStr(g.name)} failed at ${head}\n\nCommand: \`${pyStr(g.run)}\` (exit ${rc})\n\n\`\`\`\n${tail.join('\n')}\n\`\`\`\n`)
+      return { state: 'fail', rc: r.rc ?? null, file: f }
+    }
+    return running ? { state: 'pending', running: g.name } : null
   }
-  if (running) return { state: 'pending', running: g.name }
+  const seen = known()
+  if (seen) return seen
   if (!start) return { state: 'pending', queued: g.name }
-  // Every local gate of the lane shares the gate worktree, and cmdGate starts them one at a time:
-  // whatever still runs there belongs to an older head. Stop all of it first (its whole session,
-  // whatever process group a command moved to), so two checks never share files.
-  await stopGates(d)
+  const begin = async (): Promise<GateResult> => {
+    // Every local gate of the lane shares the gate worktree, and cmdGate starts them one at a time:
+    // whatever still runs there belongs to an older head. Stop all of it first (its whole session,
+    // whatever process group a command moved to), so two checks never share files.
+    await stopGates(d)
+    if (ctx.config.earlyGates && lanesChecking(ctx, a.run, lane) >= ctx.config.localGateSlots) return { state: 'pending', queued: g.name }
+    startCheck(a, ctx, g, { resF, logF, pidF })
+    return { state: 'pending', started: g.name }
+  }
+  if (!ctx.config.earlyGates) return begin()
+  // The merge agent and the lane's early run may both be here, and the slots are the whole run's.
+  return new LockBudget().with(gateLock(ctx, a.run), async () => {
+    const again = known()
+    if (again) return again
+    const driver = asObj(readJson(earlyDriver(d), {}))
+    // A newer head took over while this early run waited for the lock: it starts nothing.
+    if (a.follow && driver.pid !== process.pid) return { state: 'pending', queued: g.name }
+    // An early run for another head would start its checks over this one's: it ends here.
+    if (driver.head !== undefined && driver.head !== head) await stopGate(earlyDriver(d))
+    return begin()
+  })
+}
+
+const gateLock = (ctx: Ctx, run: unknown): string => join(runDir(ctx, run), 'gate-slots.lock')
+
+/** How many other lanes of the run have a local check running (its process alive, no result yet). */
+function lanesChecking(ctx: Ctx, run: unknown, own: string): number {
+  const lanes = join(runDir(ctx, run), 'lanes')
+  return listSorted(lanes).filter((lane) => lane !== own && globSorted(join(lanes, lane, 'gates'), '*.pid').some((f) => {
+    const info = asObj(readJson(f, {}))
+    return pidAlive(info.pid, info.started) && !exists(`${f.slice(0, -'.pid'.length)}.json`)
+  })).length
+}
+
+/** Check the head out in the lane's gate worktree and start one local gate there, detached. */
+function startCheck(a: Args, ctx: Ctx, g: GateSpec, files: { resF: string, logF: string, pidF: string }): void {
+  const lane = a.lane as string
+  const head = a.head as string
+  const { resF, logF, pidF } = files
   const go = ctx.config.needRepo()
   const path = join(worktreesRoot(ctx), gateWorktreeName(lane))
   if (!isLocal(ctx, a.run)) {
@@ -224,7 +263,6 @@ async function gateLocal(a: Args, ctx: Ctx, g: GateSpec, start: boolean): Promis
   const timeoutMin = Object.hasOwn(g, 'timeoutMin') ? Number(g.timeoutMin) : 30
   const proc = spawnDetached(gateScript(setup, String(g.run), timeoutMin, resF), { cwd: path, logFile: logF, env: ctx.env })
   writeAtomic(pidF, pyJson({ pid: proc.pid, started: procStarted(proc.pid), head, ts: nowSecs() }))
-  return { state: 'pending', started: g.name }
 }
 
 /**
@@ -276,6 +314,29 @@ export const GATE_FNS: Readonly<Record<string, GateFn>> = {
 const onGitHub = (g: GateSpec) => g.kind === 'ci' || g.kind === 'threads' || g.kind === CLOSING_GATE
 
 /**
+ * lw gate --early: a detached `lw gate --follow` runs the lane's local gates on this head, one at a
+ * time and as slots free up, and this call returns at once. An older head's run and checks stop first.
+ */
+async function startEarly(a: Args, ctx: Ctx, specs: readonly GateSpec[]): Promise<void> {
+  if (!ctx.config.earlyGates) throw new CliError('--early needs profile earlyGates')
+  if (specs.some((g) => g.kind !== 'local')) throw new CliError('--early takes local gates only')
+  const d = join(laneDir(ctx, a.run, a.lane), 'gates')
+  mkdirSync(d, { recursive: true })
+  const started = await new LockBudget().with(gateLock(ctx, a.run), async () => {
+    const old = asObj(readJson(earlyDriver(d), {}))
+    if (old.head === a.head && pidAlive(old.pid, old.started)) return false
+    await stopGate(earlyDriver(d))
+    await stopGates(d, a.head)
+    const cmd = [process.execPath, ctx.cliPath, '--state', String(ctx.config.state), 'gate', '--run', String(a.run), '--lane', String(a.lane),
+      '--head', String(a.head), '--gates', specs.map((g) => pyStr(g.name)).join(','), '--follow']
+    const proc = spawnDetached(`exec ${cmd.map(shellQuote).join(' ')}`, { cwd: runDir(ctx, a.run), logFile: join(d, 'early.log'), env: ctx.env })
+    writeAtomic(earlyDriver(d), pyJson({ pid: proc.pid, started: procStarted(proc.pid), head: a.head, ts: nowSecs() }))
+    return true
+  })
+  out(ctx, { state: 'pending', head: a.head, early: started ? 'started' : 'running' })
+}
+
+/**
  * Run the named gates on a head until they all pass, one fails, or --wait runs out.
  *
  * state: pass (all passed) | fail (the first failing gate, in order) | base_red (ci failed only on
@@ -288,6 +349,7 @@ export async function cmdGate(a: Args, ctx: Ctx): Promise<void> {
   if (!SHA_RE.test(typeof a.head === 'string' ? a.head : '')) throw new CliError('--head must be a commit sha (hex)')
   const specs = names.map((n) => gateSpec(ctx, a.run, n))
   if (isLocal(ctx, a.run) && specs.some(onGitHub)) throw new CliError('ci, threads and closing-refs gates need GitHub PRs; this run is local')
+  if (a.early) return startEarly(a, ctx, specs)
   if (a.rerun) {
     for (const g of specs) {
       if (g.kind === 'local') {
@@ -299,11 +361,16 @@ export async function cmdGate(a: Args, ctx: Ctx): Promise<void> {
     }
   }
   if (specs.some(onGitHub) && !pyTruthy(a.pr) && !isLocal(ctx, a.run)) throw new CliError('--pr is required for ci, threads and closing-refs gates')
-  const deadline = nowSecs() + waitSecs(a.wait)
+  // The early run (--follow) is nobody's call: it lasts until its checks do.
+  const deadline = a.follow ? Infinity : nowSecs() + waitSecs(a.wait)
+  // Its starter records it while holding the lock: wait for that before looking at the record.
+  if (a.follow) await new LockBudget().with(gateLock(ctx, a.run), () => {})
+  const driverFile = earlyDriver(join(laneDir(ctx, a.run, a.lane), 'gates'))
   const slow = specs.some(onGitHub)
   const pollS = slow ? ciPollSecs(ctx.env) : pollSecs(ctx.env)
   let errors = 0
   for (;;) {
+    if (a.follow && (stopRequested(ctx, a.run) || asObj(readJson(driverFile, {})).pid !== process.pid)) return
     keepBrokerAlive(ctx, a)
     const results: Obj[] = []
     let pending = false

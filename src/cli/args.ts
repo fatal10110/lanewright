@@ -284,6 +284,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: 'gate', help: "run a lane's gates on a head", args: [lane, { name: '--head', required: true }, { name: '--pr', type: 'int' },
     { name: '--gates', required: true, help: 'comma-separated gate names from the profile, checked in order' },
     { name: '--rerun', type: 'flag', help: 'forget the finished result of local gates on this head and run them again' }, wait(),
+    { name: '--early', type: 'flag', help: 'with profile earlyGates: start these local gates on the head in the background and return at once' },
+    { name: '--follow', type: 'flag', help: 'internal: the background run --early starts; no deadline, ends when a newer head takes over' },
     { name: '--broker', choices: BROKERS, help: "refresh that broker's alive marker while waiting" }] },
   { name: 'touched', help: "record the paths a lane's head changed since the base", args: [lane,
     { name: '--head', required: true, help: 'the pushed head' }] },

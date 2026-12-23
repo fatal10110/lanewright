@@ -76,6 +76,10 @@ export class Config {
   ciGraceSecs = DEFAULT_CI_GRACE
   /** The run event log (metrics.ts) is on. */
   metrics = false
+  /** The review agent starts a lane's local gates on every head it reviews (lw gate --early). */
+  earlyGates = false
+  /** With earlyGates: how many lanes' local gates run at once. */
+  localGateSlots = 1
   helperTypes: string[] = []
   integrate: unknown = 'squash'
   /** The profile's gates as written; null: the default for the run's mode. */
@@ -118,6 +122,9 @@ export class Config {
     const g = p.ciGraceSecs
     c.ciGraceSecs = typeof g === 'number' && g >= 0 ? g : DEFAULT_CI_GRACE
     c.metrics = p.metrics === true
+    c.earlyGates = p.earlyGates === true
+    const slots = p.localGateSlots
+    c.localGateSlots = typeof slots === 'number' && Number.isInteger(slots) && slots >= 1 ? slots : 1
     const helpers = p.helpers
     c.helperTypes = helpers && typeof helpers === 'object' && !Array.isArray(helpers) ? pySorted(Object.keys(helpers)) : []
     c.integrate = get('integrate', 'squash')

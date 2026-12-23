@@ -43,6 +43,8 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `ciGraceSecs` | 300 | seconds the `ci` gate waits for the first check to start on a head, counted from the first time the gate saw that head (kept per lane and head under the lane's `gates/`, so it survives between `lw gate` calls); a number, 0 or more, 0 for no grace period. See the `ci` row under Gates |
 | `integrate` | `squash` | how a clean lane lands: `squash` (merge its PR), `pr-only` (leave the PR open, reviewed and gated), `local` (no remote: squash the lane branch into a local branch); a plan's `integrate` wins for its run |
 | `updateBranch` | `always` | when the merge agent updates a PR branch that is behind its base: `always` (whenever it is behind), or `required` (only when GitHub requires it). See [Updating a branch that is behind](#updating-a-branch-that-is-behind) |
+| `earlyGates` | `false` | `true`: the review agent starts a lane's `local` gates on every head it reviews, so the merge agent usually finds them finished. See [Early local gates](#early-local-gates) |
+| `localGateSlots` | 1 | with `earlyGates`: how many lanes' local gates run at once, run-wide; a whole number of at least 1. A lane waiting for a slot reports `queued` |
 | `gates` | unset: `["ci"]`, or `[]` for a local run | what must pass on a lane's head before it lands (below); unset, each run gets its own mode's default |
 | `worktreeSetup` | none | shell command run in a newly created lane worktree and review worktree (install dependencies, seed builds). It runs detached, so an interrupted agent call does not cut it off; a setup that failed or never finished runs again on the next `lw worktree` call |
 | `recoverCommands` | `[]` | shell commands `lw recover` prints (it never runs them) for the main session to run before it starts the Workflows again, e.g. start a database container; a list of non-empty strings |
@@ -224,9 +226,10 @@ report made before the split used 1.25 for both, so they do not compare with the
 1-hour writes; `--w-cache-write-1h 1.25` gives the old count.
 
 `lw metrics` joins the run's event log (profile `metrics`) with the lane timeline, adding keys and
-changing none: each `lanes[]` row gets `merge` `{merged, pr, rounds, wall_secs, pr_to_merge_secs}`
+changing none: each `lanes[]` row gets `merge` `{merged, pr, rounds, wall_secs, pr_to_merge_secs, request_to_merge_secs}`
 (`wall_secs`: the lane's first agent response to the `status` change to `merged`; `pr_to_merge_secs`:
-the first `pr` set to that change; null when the lane has not merged or the log lacks the line), and
+the first `pr` set to that change; `request_to_merge_secs`: the lane's first merge request, or the owner's
+approval where the lane waited for one, to that change; null when the lane has not merged or the log lacks the line), and
 the report gets `merge_summary` (`merged_prs`, `rounds`, `rounds_per_merged_pr`,
 `weighted_per_merged_pr`, and `cost_per_merged_pr` with `pricing`). `--compare` adds
 `delta.models` and `delta.table`: one row per total, role and model with `first`, `second` and
@@ -387,6 +390,24 @@ not up to date. It answers `conflict` for a branch that conflicts with the base.
   merging". Where the base requires it, the update is needed anyway and `required` changes nothing.
 - A flaky test suite makes every update dearer: each restarted CI run is another chance to fail, and
   a failure costs the lane a fix step and another merge request.
+
+## Early local gates
+
+A `local` gate starts when the merge agent runs `lw gate`, and the merger serves one lane at a time,
+so a long check is what every later merge waits for. With `earlyGates: true` the review agent runs
+`lw gate --early` for the lane's `local` gates on each head it reviews. That call returns at once; a
+background run checks the head while the review goes on, one gate at a time, and the merge agent's
+unchanged gate step finds the result for the same head, or waits for it.
+
+- A new head (a fix round, or a branch update in the merge step) stops the older head's check and
+  starts its own. Early gates pay off most with `updateBranch: "required"`, where the merge step
+  rarely makes a new head.
+- At most `localGateSlots` lanes' local gates run at once. The others report `queued`; an early run
+  starts its check when a slot frees up. The merge agent's gates count against the same slots and
+  have no priority over another lane's early check.
+- The check runs while the review agent runs its own checks in the review worktree: commands that
+  share a port, a database or another resource outside the worktree must cope with that.
+- `lw metrics` shows `request_to_merge_secs` per merged lane (needs profile `metrics`).
 
 ## Integration branches and local runs
 

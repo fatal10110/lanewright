@@ -52,8 +52,8 @@ export const lw = {
   releaseWorker: (c: Base, o: { worker: string, epoch: string }) => line(c, 'release-worker', { worker: o.worker, epoch: o.epoch }),
   worktree: (c: Base, o: { lane: string, branch?: string, review?: boolean, remove?: boolean }) =>
     line(c, 'worktree', { lane: o.lane, branch: o.branch, review: o.review, remove: o.remove }),
-  gate: (c: Base, o: { lane: string, pr?: string | number, head: string, gates: readonly string[], broker: string, wait: number }) =>
-    line(c, 'gate', { lane: o.lane, pr: o.pr, head: o.head, gates: o.gates, broker: o.broker, wait: o.wait }),
+  gate: (c: Base, o: { lane: string, pr?: string | number, head: string, gates: readonly string[], broker?: string, wait?: number, early?: boolean }) =>
+    line(c, 'gate', { lane: o.lane, pr: o.pr, head: o.head, gates: o.gates, broker: o.broker, wait: o.wait, early: o.early }),
   exec: (c: Base, o: { lane: string, executor: string, mode: string, taskFile: string }) =>
     line(c, 'exec', { lane: o.lane, executor: o.executor, mode: o.mode, taskFile: o.taskFile }),
   touched: (c: Base, o: { lane: string, head: string }) => line(c, 'touched', { lane: o.lane, head: o.head }),

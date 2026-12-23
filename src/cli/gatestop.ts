@@ -31,11 +31,19 @@ export async function stopGate(pidFile: string): Promise<void> {
  * Stop every check a gate directory has a .pid file for. Its own pid file too: a check whose
  * leader died without a result (killed alone) may have left its command running there.
  */
-export async function stopGates(gatesDir: string): Promise<void> {
-  for (const old of globSorted(gatesDir, '*.pid')) await stopGate(old)
+export async function stopGates(gatesDir: string, keepHead?: unknown): Promise<void> {
+  for (const old of globSorted(gatesDir, '*.pid')) {
+    if (keepHead === undefined || asObj(readJson(old, {})).head !== keepHead) await stopGate(old)
+  }
 }
+
+/** The background run of `lw gate --early` (same fields as a .pid file, under a name stopGates skips). */
+export const earlyDriver = (gatesDir: string): string => join(gatesDir, 'early.driver')
 
 /** Stop every local gate check of a lane (its gate worktree is going away). */
 export async function stopLaneGates(ctx: Ctx, run: unknown, lane: string): Promise<void> {
-  await stopGates(join(laneDir(ctx, run, lane), 'gates'))
+  const d = join(laneDir(ctx, run, lane), 'gates')
+  // The driver first, so it starts nothing after its checks are stopped.
+  await stopGate(earlyDriver(d))
+  await stopGates(d)
 }

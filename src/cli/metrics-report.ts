@@ -25,7 +25,7 @@ import { NAME_RE, SLUG_RE, fullmatch } from '../shared/names.ts'
 import { DELIVER_WRITES, HELPER_READS } from '../shared/protocol.ts'
 import type { Args } from './args.ts'
 import { CliError } from './errors.ts'
-import { exists, readJson, resolvePath } from './fsx.ts'
+import { exists, listSorted, readJson, resolvePath } from './fsx.ts'
 import { out } from './io.ts'
 import type { Ctx } from './io.ts'
 import { METRICS_FILE } from './metrics.ts'
@@ -676,6 +676,25 @@ interface Events {
   lanes: Map<string, Timeline>
   /** Per lane: when its pr was first set, when it merged, and its `pr` number. */
   marks: Map<string, { pr: number | null, prTs: number | null, mergedTs: number | null }>
+  /** Per lane: its first merge request, and the first one the owner's approval queued. */
+  asked: Map<string, { first: number, owner: number | null }>
+}
+
+/** When each lane first asked for its merge, from the run's request files (served ones stay in taken/). */
+function mergeRequests(dir: string): Events['asked'] {
+  const asked: Events['asked'] = new Map()
+  for (const box of ['new', 'taken']) {
+    for (const name of listSorted(join(dir, 'requests', box)).filter((x) => x.endsWith('.json'))) {
+      const req = readJson(join(dir, 'requests', box, name), null)
+      if (!isObj(req) || req.type !== 'merge' || typeof req.ts !== 'number' || typeof req.from !== 'string') continue
+      const [lane, role] = req.from.split('/') as [string, string | undefined]
+      const a = asked.get(lane) ?? { first: req.ts, owner: null }
+      a.first = Math.min(a.first, req.ts)
+      if (role === 'owner') a.owner = Math.min(a.owner ?? req.ts, req.ts)
+      asked.set(lane, a)
+    }
+  }
+  return asked
 }
 
 /** The run's event log, or null when it has none (profile `metrics` off). */
@@ -683,7 +702,7 @@ function readEvents(state: string | null, run: string): Events | null {
   if (state === null) return null
   const file = join(state, run, METRICS_FILE)
   if (!exists(file)) return null
-  const ev: Events = { calls: 0, stateChanges: 0, byCmd: new Map(), lanes: new Map(), marks: new Map() }
+  const ev: Events = { calls: 0, stateChanges: 0, byCmd: new Map(), lanes: new Map(), marks: new Map(), asked: mergeRequests(join(state, run)) }
   const cur = new Map<string, { stage: string, round: string }>()
   let text = ''
   try {
@@ -904,12 +923,16 @@ function report(run: string, agents: Agent[], o: Options): Obj {
       const rounds = tl.reduce((m, x) => Math.max(m, Number(x.round) || 0), 0)
       const t0 = firstTs.get(lane)
       const merged = mk?.mergedTs != null
+      // A lane that waited for its owner: from the approval, not from the gate check before it.
+      const ask = o.events.asked.get(lane)
+      const askedTs = ask ? ask.owner ?? ask.first : null
       r.merge = {
         merged,
         pr: mk?.pr ?? null,
         rounds,
         wall_secs: merged && t0 !== undefined ? round(mk!.mergedTs! - t0, 1) : null,
         pr_to_merge_secs: merged && mk!.prTs != null ? round(mk!.mergedTs! - mk!.prTs, 1) : null,
+        request_to_merge_secs: merged && askedTs != null ? round(mk!.mergedTs! - askedTs, 1) : null,
       }
       r.by_stage = Object.fromEntries([...t.stage.entries()].map(([k, v]) => [k, round(v, 2)]))
       r.by_round = Object.fromEntries([...t.round.entries()].map(([k, v]) => [k, round(v, 2)]))
