@@ -3971,15 +3971,21 @@ function filesOf(input, command) {
   }
   return [...out2];
 }
-function callsOf2(rec) {
+function stampOf(rec) {
+  const t = typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) / 1e3 : NaN;
+  return Number.isFinite(t) ? t : null;
+}
+function blocksOf(rec) {
   const c = isObj3(rec.message) ? rec.message.content : void 0;
-  if (!Array.isArray(c)) return [];
+  return Array.isArray(c) ? c.filter(isObj3) : [];
+}
+function callsOf2(rec) {
   const found = [];
-  for (const b of c) {
-    if (!isObj3(b) || b.type !== "tool_use") continue;
+  for (const b of blocksOf(rec)) {
+    if (b.type !== "tool_use") continue;
     const input = isObj3(b.input) ? b.input : {};
     const command = typeof input.command === "string" ? input.command : null;
-    found.push({ name: typeof b.name === "string" ? b.name : "", command, files: filesOf(input, command) });
+    found.push({ id: typeof b.id === "string" ? b.id : "", name: typeof b.name === "string" ? b.name : "", command, files: filesOf(input, command), at: stampOf(rec), end: null });
   }
   return found;
 }
@@ -3994,8 +4000,8 @@ function parseResponse(rec, ts) {
     for (const it of u.iterations) {
       if (!isObj3(it)) continue;
       if (it.type === "message") {
-        const w = writesOf(it).cacheWrite;
-        requests.push({ context: num(it.input_tokens) + num(it.cache_read_input_tokens) + w, cacheWrite: w });
+        const w = writesOf(it);
+        requests.push({ context: num(it.input_tokens) + num(it.cache_read_input_tokens) + w.cacheWrite, ...w });
         continue;
       }
       extras.push({
@@ -4028,6 +4034,7 @@ function readAgent(file, metaPath) {
   const responses = [];
   const seen = /* @__PURE__ */ new Map();
   const prompts = [];
+  const results = /* @__PURE__ */ new Map();
   let attribution = "";
   let text = "";
   try {
@@ -4046,6 +4053,10 @@ function readAgent(file, metaPath) {
     if (!attribution && typeof rec.attributionAgent === "string") attribution = rec.attributionAgent;
     if (rec.type === "user") {
       if (prompts.length < 5) prompts.push(promptText(rec));
+      const at = stampOf(rec);
+      if (at !== null) {
+        for (const b of blocksOf(rec)) if (b.type === "tool_result" && typeof b.tool_use_id === "string") results.set(b.tool_use_id, at);
+      }
       continue;
     }
     if (rec.type !== "assistant" || !isObj3(rec.message)) continue;
@@ -4055,11 +4066,11 @@ function readAgent(file, metaPath) {
       first.calls.push(...callsOf2(rec));
       continue;
     }
-    const t = typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) / 1e3 : NaN;
-    const resp = parseResponse(rec, Number.isFinite(t) ? t : null);
+    const resp = parseResponse(rec, stampOf(rec));
     if (typeof id === "string" && id) seen.set(id, resp);
     responses.push(resp);
   }
+  for (const r of responses) for (const c of r.calls) c.end = results.get(c.id) ?? null;
   const prompt = prompts.join("\n");
   const type = typeof m.agentType === "string" && m.agentType ? m.agentType : attribution;
   return { file, size: text.length, role: roleOf(type), lane: laneOf(label, prompt), run: runOf(prompt), responses };
@@ -4079,6 +4090,97 @@ function loadAgents(dir) {
   });
   return { agents, copies: files.length - agents.length };
 }
+function commandParts(cmd) {
+  return shellParts(cmd) ?? cmd.split(/&&|\|\||[;|\n]/).map((p) => p.trim().split(/\s+/)).filter((w) => w[0] !== "");
+}
+function programWords(w) {
+  let i = 0;
+  while (i < w.length) {
+    if (/^[A-Za-z_]\w*=/.test(w[i]) || ["env", "time", "nohup"].includes(w[i])) i++;
+    else if (w[i] === "timeout") {
+      i++;
+      while (w[i]?.startsWith("-")) i++;
+      i++;
+    } else break;
+  }
+  return w.slice(i);
+}
+function lwVerb(cmd) {
+  let verb = null;
+  for (const part of commandParts(cmd)) {
+    const w = programWords(part);
+    if (w.length === 0 || ["cd", "echo", "head", "tail", "jq"].includes(w[0])) continue;
+    let i = basename5(w[0]) === "node" ? 1 : 0;
+    if (!/^lw(-main)?(\.mjs)?$/.test(basename5(w[i] ?? ""))) return null;
+    i++;
+    while (w[i]?.startsWith("-")) i += w[i] === "--state" ? 2 : 1;
+    if (!/^[a-z][a-z-]*$/.test(w[i] ?? "")) return null;
+    verb = w[i];
+  }
+  return verb;
+}
+function shortForm(cmd) {
+  const parts = commandParts(cmd).map(programWords).filter((w2) => w2.length > 0);
+  const w = parts.find((p) => !["cd", "pushd", "echo", "export", "source", "set"].includes(p[0])) ?? parts[0];
+  if (!w) return cmd.slice(0, 80);
+  const script = /^(node|python3?|bash|sh)$/.test(basename5(w[0])) ? w.slice(1).find((a) => !a.startsWith("-") && /\/|\.\w+$/.test(a)) : void 0;
+  return (script ?? w[0]).slice(0, 80);
+}
+var Miss = class {
+  misses = 0;
+  waited = 0;
+  rewritten = 0;
+  cost = 0;
+};
+var LONGEST = 5;
+var Causes = class {
+  other = 0;
+  unmatched = 0;
+  total = new Miss();
+  byCmd = /* @__PURE__ */ new Map();
+  own = new Miss();
+  byProgram = /* @__PURE__ */ new Map();
+  longest = [];
+  /** One miss after a wait; `call` is the tool call whose result came last before it, if any. */
+  add(a, call, rewritten, cost) {
+    const secs2 = call && call.at !== null && call.end !== null ? Math.max(0, call.end - call.at) : 0;
+    const at = (m, k) => {
+      let g = m.get(k);
+      if (!g) m.set(k, g = new Miss());
+      return g;
+    };
+    const groups = [this.total];
+    if (!call) this.unmatched++;
+    else {
+      const verb = call.command === null ? null : lwVerb(call.command);
+      if (verb !== null) groups.push(at(this.byCmd, verb));
+      else {
+        const command = call.command ?? call.name;
+        groups.push(this.own, at(this.byProgram, call.command === null ? call.name : shortForm(call.command)));
+        this.longest.push({ lane: a.lane, role: a.role, secs: round(secs2, 1), command: command.slice(0, 80) });
+      }
+    }
+    for (const g of groups) {
+      g.misses++;
+      g.waited += secs2;
+      g.rewritten += rewritten;
+      g.cost += cost;
+    }
+  }
+  result(priced) {
+    const spent = (m) => ({ rewritten: m.rewritten, ...priced ? { cost: round(m.cost, 4) } : {} });
+    const group = (m) => ({ misses: m.misses, wait_secs: round(m.waited, 1), ...spent(m) });
+    const groups = (m) => Object.fromEntries([...m.entries()].sort((x, y) => x[0] < y[0] ? -1 : 1).map(([k, g]) => [k, group(g)]));
+    return {
+      after_wait: this.total.misses,
+      other: this.other,
+      unmatched: this.unmatched,
+      ...spent(this.total),
+      by_cmd: groups(this.byCmd),
+      own_command: { ...group(this.own), by_program: groups(this.byProgram), longest: [...this.longest].sort((x, y) => y.secs - x.secs).slice(0, LONGEST) }
+    };
+  }
+};
 var Tally = class {
   agents = 0;
   turns = 0;
@@ -4113,7 +4215,7 @@ function readEvents(state, run) {
   if (state === null) return null;
   const file = join18(state, run, METRICS_FILE);
   if (!exists(file)) return null;
-  const ev = { calls: 0, stateChanges: 0, byCmd: /* @__PURE__ */ new Map(), lanes: /* @__PURE__ */ new Map(), log: [], marks: /* @__PURE__ */ new Map() };
+  const ev = { calls: 0, stateChanges: 0, byCmd: /* @__PURE__ */ new Map(), lanes: /* @__PURE__ */ new Map(), marks: /* @__PURE__ */ new Map() };
   const cur = /* @__PURE__ */ new Map();
   let text = "";
   try {
@@ -4152,11 +4254,9 @@ function readEvents(state, run) {
       if (rec.outcome === "timeout") c.timeouts++;
       ev.byCmd.set(rec.cmd, c);
       ev.calls++;
-      ev.log.push({ ts: rec.ts, cmd: rec.cmd, lane: typeof rec.lane === "string" ? rec.lane : null, role: typeof rec.role === "string" ? rec.role : null, took: num(rec.took) });
     }
   }
   for (const tl of ev.lanes.values()) tl.sort((a, b) => a.ts - b.ts);
-  ev.log.sort((a, b) => a.ts - b.ts);
   return ev;
 }
 function report(run, agents, o) {
@@ -4173,7 +4273,7 @@ function report(run, agents, o) {
   };
   const priced = o.rates.size > 0 || o.unusable.size > 0;
   const firstTs = /* @__PURE__ */ new Map();
-  const causes = { waited: 0, other: 0, unmatched: 0, byCmd: /* @__PURE__ */ new Map() };
+  const causes = new Causes();
   for (const a of mine) {
     const groups = [total, at(roles, a.role)];
     if (a.lane !== null) groups.push(at(lanes, a.lane));
@@ -4182,8 +4282,9 @@ function report(run, agents, o) {
     let prev = null;
     let prevReadOnly = false;
     let prevFiles = [];
+    let prevCalls = [];
     for (const r of a.responses) {
-      const first = r.requests[0] ?? { context: r.input + r.cacheRead + r.cacheWrite, cacheWrite: r.cacheWrite };
+      const first = r.requests[0] ?? { context: r.input + r.cacheRead + r.cacheWrite, cacheWrite: r.cacheWrite, cacheWrite1h: r.cacheWrite1h };
       const context = r.requests.length > 0 ? r.requests[r.requests.length - 1].context : first.context;
       const w = weigh(o.weights, r);
       const rate = o.rates.get(r.model);
@@ -4271,17 +4372,12 @@ function report(run, agents, o) {
       const cold = prev !== null && first.cacheWrite > first.context / 2;
       if (cold && !miss) causes.other++;
       if (miss && r.ts !== null) {
-        causes.waited++;
-        const lo = prev ?? -Infinity;
-        const log = o.events ? o.events.log.filter((e2) => e2.lane === a.lane && e2.ts > lo && e2.ts <= r.ts) : [];
-        const e = [...log].reverse().find((x) => x.role === a.role) ?? log[log.length - 1];
-        if (e) {
-          const c = causes.byCmd.get(e.cmd) ?? { misses: 0, waited: 0 };
-          c.misses++;
-          c.waited += e.took;
-          causes.byCmd.set(e.cmd, c);
-        } else if (o.events) causes.unmatched++;
+        let call;
+        for (const c of prevCalls) if (c.end !== null && c.end <= r.ts && (!call || c.end >= call.end)) call = c;
+        const written = { input: 0, cacheRead: 0, cacheWrite: first.cacheWrite, cacheWrite1h: first.cacheWrite1h, output: 0 };
+        causes.add(a, call, first.cacheWrite, rate ? costOf(rate, written) - costOf(rate, { ...written, cacheRead: first.cacheWrite, cacheWrite: 0, cacheWrite1h: 0 }) : 0);
       }
+      prevCalls = r.calls;
       if (r.ts !== null) prev = r.ts;
     }
   }
@@ -4363,14 +4459,7 @@ function report(run, agents, o) {
     lanes: laneRows,
     models: modelRows
   };
-  res.cache_miss_causes = {
-    after_wait: causes.waited,
-    other: causes.other,
-    ...o.events ? {
-      unmatched: causes.unmatched,
-      by_cmd: Object.fromEntries([...causes.byCmd.entries()].sort((x, y) => x[0] < y[0] ? -1 : 1).map(([k, c]) => [k, { misses: c.misses, wait_secs: round(c.waited, 1) }]))
-    } : {}
-  };
+  res.cache_miss_causes = causes.result(priced);
   if (o.events) {
     const done = laneRows.filter((l) => l.merge.merged);
     const sum = (k) => done.reduce((n, l) => n + Number(l[k] ?? 0), 0);

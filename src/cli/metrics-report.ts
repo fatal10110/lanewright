@@ -5,7 +5,8 @@
 // thinking tokens, the back-to-back read-only single-call turns that could have been one turn
 // (`batchable`, and `batchable.same_file`: those that read a file the previous turn read), and a cost when the profile prices the models (`pricing`). The model names are
 // printed as the data holds them. The event log (`metrics.jsonl`, profile `metrics`) is joined when
-// the run has one: weighted tokens per lane stage and review round, and the calls per command.
+// the run has one: weighted tokens per lane stage and review round, and the calls per command. The
+// cause of each cache miss after a wait (`cache_miss_causes`) comes from the agent's own transcript.
 //
 // A directory can hold several copies of one agent's transcript (a session's files copied elsewhere,
 // e.g. under `remote-control/`): an agent is its file name, read once, from its most complete copy.
@@ -113,11 +114,16 @@ interface Resp {
   output: number
   thinking: number
   /** Each `message` iteration's context and cache write, in order: a response that called the advisor has several. */
-  requests: { context: number, cacheWrite: number }[]
+  requests: Request[]
   extras: Extra[]
-  /** The tool calls of the response (`tool_use` blocks of every record that carries its id): the tool and, for a shell tool, its command. */
-  calls: { name: string, command: string | null, files: string[] }[]
+  /** The tool calls of the response (`tool_use` blocks of every record that carries its id). */
+  calls: Call[]
 }
+
+interface Request { context: number, cacheWrite: number, cacheWrite1h: number }
+
+/** One tool call: the tool and, for a shell tool, its command; when it was made (its record) and when its result came (seconds, null when unknown). */
+interface Call { id: string, name: string, command: string | null, files: string[], at: number | null, end: number | null }
 
 interface Agent { file: string, size: number, role: string, lane: string | null, run: string | null, responses: Resp[] }
 
@@ -381,16 +387,26 @@ export function filesOf(input: Obj, command: string | null): string[] {
   return [...out]
 }
 
-/** The `tool_use` blocks of one record. */
-function callsOf(rec: Obj): Resp['calls'] {
+/** A record's `timestamp` in seconds, or null when it has none. */
+function stampOf(rec: Obj): number | null {
+  const t = typeof rec.timestamp === 'string' ? Date.parse(rec.timestamp) / 1000 : NaN
+  return Number.isFinite(t) ? t : null
+}
+
+/** The content blocks of a record's message (none for a plain-text one). */
+function blocksOf(rec: Obj): Obj[] {
   const c = isObj(rec.message) ? rec.message.content : undefined
-  if (!Array.isArray(c)) return []
-  const found: Resp['calls'] = []
-  for (const b of c) {
-    if (!isObj(b) || b.type !== 'tool_use') continue
+  return Array.isArray(c) ? c.filter(isObj) : []
+}
+
+/** The `tool_use` blocks of one record. */
+function callsOf(rec: Obj): Call[] {
+  const found: Call[] = []
+  for (const b of blocksOf(rec)) {
+    if (b.type !== 'tool_use') continue
     const input = isObj(b.input) ? b.input : {}
     const command = typeof input.command === 'string' ? input.command : null
-    found.push({ name: typeof b.name === 'string' ? b.name : '', command, files: filesOf(input, command) })
+    found.push({ id: typeof b.id === 'string' ? b.id : '', name: typeof b.name === 'string' ? b.name : '', command, files: filesOf(input, command), at: stampOf(rec), end: null })
   }
   return found
 }
@@ -401,13 +417,13 @@ function parseResponse(rec: Obj, ts: number | null): Resp {
   const model = typeof msg.model === 'string' ? msg.model : 'unknown'
   const details = isObj(u.output_tokens_details) ? u.output_tokens_details : {}
   const extras: Extra[] = []
-  const requests: { context: number, cacheWrite: number }[] = []
+  const requests: Request[] = []
   if (Array.isArray(u.iterations)) {
     for (const it of u.iterations) {
       if (!isObj(it)) continue
       if (it.type === 'message') {
-        const w = writesOf(it).cacheWrite
-        requests.push({ context: num(it.input_tokens) + num(it.cache_read_input_tokens) + w, cacheWrite: w })
+        const w = writesOf(it)
+        requests.push({ context: num(it.input_tokens) + num(it.cache_read_input_tokens) + w.cacheWrite, ...w })
         continue
       }
       extras.push({
@@ -435,6 +451,7 @@ function readAgent(file: string, metaPath: string): Agent {
   const responses: Resp[] = []
   const seen = new Map<string, Resp>()
   const prompts: string[] = []
+  const results = new Map<string, number>()
   let attribution = ''
   let text = ''
   try {
@@ -454,6 +471,10 @@ function readAgent(file: string, metaPath: string): Agent {
     if (!attribution && typeof rec.attributionAgent === 'string') attribution = rec.attributionAgent
     if (rec.type === 'user') {
       if (prompts.length < 5) prompts.push(promptText(rec))
+      const at = stampOf(rec)
+      if (at !== null) {
+        for (const b of blocksOf(rec)) if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') results.set(b.tool_use_id, at)
+      }
       continue
     }
     if (rec.type !== 'assistant' || !isObj(rec.message)) continue
@@ -464,11 +485,11 @@ function readAgent(file: string, metaPath: string): Agent {
       first.calls.push(...callsOf(rec))
       continue
     }
-    const t = typeof rec.timestamp === 'string' ? Date.parse(rec.timestamp) / 1000 : NaN
-    const resp = parseResponse(rec, Number.isFinite(t) ? t : null)
+    const resp = parseResponse(rec, stampOf(rec))
     if (typeof id === 'string' && id) seen.set(id, resp)
     responses.push(resp)
   }
+  for (const r of responses) for (const c of r.calls) c.end = results.get(c.id) ?? null
   const prompt = prompts.join('\n')
   // the meta's agentType first; a meta without one (or none) falls back to the records' attributionAgent
   const type = typeof m.agentType === 'string' && m.agentType ? m.agentType : attribution
@@ -494,6 +515,118 @@ function loadAgents(dir: string): { agents: Agent[], copies: number } {
     return same.map(read).reduce((best, c) => (c.responses.length - best.responses.length || c.size - best.size) > 0 ? c : best)
   })
   return { agents, copies: files.length - agents.length }
+}
+
+/** A command line as its parts' words; one `shellParts` will not judge (a heredoc, `$(...)`, a redirect to a file) is split roughly. */
+function commandParts(cmd: string): string[][] {
+  return shellParts(cmd) ?? cmd.split(/&&|\|\||[;|\n]/).map((p) => p.trim().split(/\s+/)).filter((w) => w[0] !== '')
+}
+
+/** A part's words from its program on: leading `VAR=x` assignments and the wrappers `env`, `time`, `nohup` and `timeout <n>` dropped. */
+function programWords(w: string[]): string[] {
+  let i = 0
+  while (i < w.length) {
+    if (/^[A-Za-z_]\w*=/.test(w[i]!) || ['env', 'time', 'nohup'].includes(w[i]!)) i++
+    else if (w[i] === 'timeout') {
+      i++
+      while (w[i]?.startsWith('-')) i++
+      i++
+    } else break
+  }
+  return w.slice(i)
+}
+
+/**
+ * The `lw` subcommand a command line waited on, or null when it is not an `lw` call: every part, apart
+ * from `cd`, `echo` and output filters, runs `lw` (`[node] .../lw.mjs [--state <dir>] <verb>`); of
+ * several, the last. A command that also runs something else (a test run before `lw send`) is not one.
+ */
+function lwVerb(cmd: string): string | null {
+  let verb: string | null = null
+  for (const part of commandParts(cmd)) {
+    const w = programWords(part)
+    if (w.length === 0 || ['cd', 'echo', 'head', 'tail', 'jq'].includes(w[0]!)) continue
+    let i = basename(w[0]!) === 'node' ? 1 : 0
+    if (!/^lw(-main)?(\.mjs)?$/.test(basename(w[i] ?? ''))) return null
+    i++
+    while (w[i]?.startsWith('-')) i += w[i] === '--state' ? 2 : 1
+    if (!/^[a-z][a-z-]*$/.test(w[i] ?? '')) return null
+    verb = w[i]!
+  }
+  return verb
+}
+
+/** The short form own commands are grouped by: the first program that is not `cd` or the like, or the script an interpreter runs. */
+function shortForm(cmd: string): string {
+  const parts = commandParts(cmd).map(programWords).filter((w) => w.length > 0)
+  const w = parts.find((p) => !['cd', 'pushd', 'echo', 'export', 'source', 'set'].includes(p[0]!)) ?? parts[0]
+  if (!w) return cmd.slice(0, 80)
+  const script = /^(node|python3?|bash|sh)$/.test(basename(w[0]!)) ? w.slice(1).find((a) => !a.startsWith('-') && /\/|\.\w+$/.test(a)) : undefined
+  return (script ?? w[0]!).slice(0, 80)
+}
+
+/** The misses of one cause: their count, the wall time of the calls before them, the tokens written again and what that cost over reading them. */
+class Miss {
+  misses = 0
+  waited = 0
+  rewritten = 0
+  cost = 0
+}
+
+/** The longest own commands the report lists. */
+const LONGEST = 5
+
+/** What `cache_miss_causes` collects over the agents. */
+class Causes {
+  other = 0
+  unmatched = 0
+  total = new Miss()
+  byCmd = new Map<string, Miss>()
+  own = new Miss()
+  byProgram = new Map<string, Miss>()
+  longest: { lane: string | null, role: string, secs: number, command: string }[] = []
+
+  /** One miss after a wait; `call` is the tool call whose result came last before it, if any. */
+  add(a: Agent, call: Call | undefined, rewritten: number, cost: number): void {
+    const secs = call && call.at !== null && call.end !== null ? Math.max(0, call.end - call.at) : 0
+    const at = (m: Map<string, Miss>, k: string) => {
+      let g = m.get(k)
+      if (!g) m.set(k, g = new Miss())
+      return g
+    }
+    const groups = [this.total]
+    if (!call) this.unmatched++
+    else {
+      const verb = call.command === null ? null : lwVerb(call.command)
+      if (verb !== null) groups.push(at(this.byCmd, verb))
+      else {
+        // a tool that is not a shell is its own name
+        const command = call.command ?? call.name
+        groups.push(this.own, at(this.byProgram, call.command === null ? call.name : shortForm(call.command)))
+        this.longest.push({ lane: a.lane, role: a.role, secs: round(secs, 1), command: command.slice(0, 80) })
+      }
+    }
+    for (const g of groups) {
+      g.misses++
+      g.waited += secs
+      g.rewritten += rewritten
+      g.cost += cost
+    }
+  }
+
+  result(priced: boolean): Obj {
+    const spent = (m: Miss): Obj => ({ rewritten: m.rewritten, ...(priced ? { cost: round(m.cost, 4) } : {}) })
+    const group = (m: Miss): Obj => ({ misses: m.misses, wait_secs: round(m.waited, 1), ...spent(m) })
+    const groups = (m: Map<string, Miss>) => Object.fromEntries([...m.entries()].sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([k, g]) => [k, group(g)]))
+    return {
+      after_wait: this.total.misses,
+      other: this.other,
+      unmatched: this.unmatched,
+      ...spent(this.total),
+      by_cmd: groups(this.byCmd),
+      own_command: { ...group(this.own), by_program: groups(this.byProgram), longest: [...this.longest].sort((x, y) => y.secs - x.secs).slice(0, LONGEST) },
+    }
+  }
 }
 
 /** The tokens and counts of a group of agents; `row()` turns them into the printed object. */
@@ -541,8 +674,6 @@ interface Events {
   stateChanges: number
   byCmd: Map<string, { calls: number, took: number, timeouts: number }>
   lanes: Map<string, Timeline>
-  /** Every call line with a lane, by end time. */
-  log: { ts: number, cmd: string, lane: string | null, role: string | null, took: number }[]
   /** Per lane: when its pr was first set, when it merged, and its `pr` number. */
   marks: Map<string, { pr: number | null, prTs: number | null, mergedTs: number | null }>
 }
@@ -552,7 +683,7 @@ function readEvents(state: string | null, run: string): Events | null {
   if (state === null) return null
   const file = join(state, run, METRICS_FILE)
   if (!exists(file)) return null
-  const ev: Events = { calls: 0, stateChanges: 0, byCmd: new Map(), lanes: new Map(), log: [], marks: new Map() }
+  const ev: Events = { calls: 0, stateChanges: 0, byCmd: new Map(), lanes: new Map(), marks: new Map() }
   const cur = new Map<string, { stage: string, round: string }>()
   let text = ''
   try {
@@ -591,11 +722,9 @@ function readEvents(state: string | null, run: string): Events | null {
       if (rec.outcome === 'timeout') c.timeouts++
       ev.byCmd.set(rec.cmd, c)
       ev.calls++
-      ev.log.push({ ts: rec.ts, cmd: rec.cmd, lane: typeof rec.lane === 'string' ? rec.lane : null, role: typeof rec.role === 'string' ? rec.role : null, took: num(rec.took) })
     }
   }
   for (const tl of ev.lanes.values()) tl.sort((a, b) => a.ts - b.ts)
-  ev.log.sort((a, b) => a.ts - b.ts)
   return ev
 }
 
@@ -616,7 +745,7 @@ function report(run: string, agents: Agent[], o: Options): Obj {
   }
   const priced = o.rates.size > 0 || o.unusable.size > 0
   const firstTs = new Map<string, number>()
-  const causes = { waited: 0, other: 0, unmatched: 0, byCmd: new Map<string, { misses: number, waited: number }>() }
+  const causes = new Causes()
   for (const a of mine) {
     const groups = [total, at(roles, a.role)]
     if (a.lane !== null) groups.push(at(lanes, a.lane))
@@ -625,11 +754,12 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     let prev: number | null = null
     let prevReadOnly = false
     let prevFiles: string[] = []
+    let prevCalls: Call[] = []
     for (const r of a.responses) {
       // The top level `usage` of a response that called the advisor is the sum of its `message`
       // iterations, so its context is that of the last request (the response's final context), and
       // the cache-miss test looks at the first request (the one that follows the wait).
-      const first = r.requests[0] ?? { context: r.input + r.cacheRead + r.cacheWrite, cacheWrite: r.cacheWrite }
+      const first = r.requests[0] ?? { context: r.input + r.cacheRead + r.cacheWrite, cacheWrite: r.cacheWrite, cacheWrite1h: r.cacheWrite1h }
       const context = r.requests.length > 0 ? r.requests[r.requests.length - 1].context : first.context
       const w = weigh(o.weights, r)
       const rate = o.rates.get(r.model)
@@ -721,19 +851,14 @@ function report(run: string, agents: Agent[], o: Options): Obj {
       const cold = prev !== null && first.cacheWrite > first.context / 2
       if (cold && !miss) causes.other++
       if (miss && r.ts !== null) {
-        causes.waited++
-        // The calls that ended in the wait (after the agent's previous response, up to this one), of
-        // its lane (a laneless agent: laneless calls); the last of its own role first, else the last.
-        const lo = prev ?? -Infinity
-        const log = o.events ? o.events.log.filter((e) => e.lane === a.lane && e.ts > lo && e.ts <= r.ts!) : []
-        const e = [...log].reverse().find((x) => x.role === a.role) ?? log[log.length - 1]
-        if (e) {
-          const c = causes.byCmd.get(e.cmd) ?? { misses: 0, waited: 0 }
-          c.misses++
-          c.waited += e.took
-          causes.byCmd.set(e.cmd, c)
-        } else if (o.events) causes.unmatched++
+        // the previous response's call whose result came last before this one: what the agent was waiting on
+        let call: Call | undefined
+        for (const c of prevCalls) if (c.end !== null && c.end <= r.ts && (!call || c.end >= call.end!)) call = c
+        // what the miss cost: the rewritten tokens at the write price instead of the read price
+        const written = { input: 0, cacheRead: 0, cacheWrite: first.cacheWrite, cacheWrite1h: first.cacheWrite1h, output: 0 }
+        causes.add(a, call, first.cacheWrite, rate ? costOf(rate, written) - costOf(rate, { ...written, cacheRead: first.cacheWrite, cacheWrite: 0, cacheWrite1h: 0 }) : 0)
       }
+      prevCalls = r.calls
       if (r.ts !== null) prev = r.ts
     }
   }
@@ -808,14 +933,7 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     lanes: laneRows,
     models: modelRows,
   }
-  res.cache_miss_causes = {
-    after_wait: causes.waited,
-    other: causes.other,
-    ...(o.events ? {
-      unmatched: causes.unmatched,
-      by_cmd: Object.fromEntries([...causes.byCmd.entries()].sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([k, c]) => [k, { misses: c.misses, wait_secs: round(c.waited, 1) }])),
-    } : {}),
-  }
+  res.cache_miss_causes = causes.result(priced)
   if (o.events) {
     const done = laneRows.filter((l) => (l.merge as Obj).merged)
     const sum = (k: string) => done.reduce((n, l) => n + Number(l[k] ?? 0), 0)

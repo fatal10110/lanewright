@@ -227,12 +227,23 @@ changing none: each `lanes[]` row gets `merge` `{merged, pr, rounds, wall_secs, 
 (`wall_secs`: the lane's first agent response to the `status` change to `merged`; `pr_to_merge_secs`:
 the first `pr` set to that change; null when the lane has not merged or the log lacks the line), and
 the report gets `merge_summary` (`merged_prs`, `rounds`, `rounds_per_merged_pr`,
-`weighted_per_merged_pr`, and `cost_per_merged_pr` with `pricing`). `cache_miss_causes` is always
-there: `after_wait` (misses after a wait above `--gap`) and `other` (a cache-write-heavy response
-that did not follow such a wait); with the log it adds `by_cmd` (the last `lw` call of the lane
-that ended in the wait before each miss, of its lane or, for an agent with no lane, a call with none (`take`, `claim`, `watch`): `{misses, wait_secs}`, `wait_secs` the total of the matched calls' `took` over those misses) and `unmatched`. `--compare` adds
+`weighted_per_merged_pr`, and `cost_per_merged_pr` with `pricing`). `--compare` adds
 `delta.models` and `delta.table`: one row per total, role and model with `first`, `second` and
 `delta` of turns, weighted, share and cost.
+
+`cache_miss_causes` says what the agents were waiting on when their prompt cache expired. It is
+read from each agent's own transcript, with or without the event log. A miss after a wait is a
+response more than `--gap` seconds after the agent's previous one that wrote more than half of its
+context to the cache; its cause is the tool call of that previous response whose result came last.
+
+| Key | Meaning | What to change |
+| --- | --- | --- |
+| `after_wait` | the misses after a wait | the sum of the three keys below them: `by_cmd`, `own_command`, `unmatched` |
+| `rewritten`, `cost` | the tokens those misses wrote again (the first request's cache write) and, with `pricing`, what that cost over reading them: the tokens at the write price (5-minute or 1-hour, as written) minus the read price. Every group below has its own | the groups with the most are worth fixing first |
+| `by_cmd` | misses after the agent's own `lw` call, by subcommand: `{misses, wait_secs, rewritten, cost}`; `wait_secs` is the wall time of those calls. A command counts as `lw` when all it runs is `lw` (`cd`, `echo` and output filters aside) | `recv` and the other waits: lower `waitSecs` below the cache lifetime (under 300 where it is 5 minutes) |
+| `own_command` | misses after any other tool call of the agent (a check, a test suite, a build; a tool that is not a shell counts under its name): the same four numbers, `by_program` with them per first program or script path, and `longest`, the longest few as `{lane, role, secs, command}` (the first 80 characters) | shorten the command (run the checks closest to the change) or run it detached and wait for it in slices under `waitSecs` |
+| `unmatched` | misses with no tool call result of the previous response before them (the agent was idle, or sent a message in the meantime) | nothing to change in a command |
+| `other` | cache-write-heavy responses that did not follow a wait above `--gap`; not part of `after_wait`, `rewritten` or `cost` | raise or lower `--gap` to match the cache lifetime of the run (`cache_write_5m`, `cache_write_1h`) |
 
 An agent is counted once, however often its transcript is under `--transcripts` (a copy of a
 session's files, e.g. under `remote-control/`): transcripts with the same file name (the agent id)
