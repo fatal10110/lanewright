@@ -239,7 +239,8 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--gap', type: 'float', default: 300, help: 'seconds between two responses above which the later one follows a wait' },
     { name: '--w-input', type: 'float', default: 1, help: 'weight of an input token' },
     { name: '--w-cache-read', type: 'float', default: 0.1, help: 'weight of a cache read token (a token weight for the weighted count, not a price; prices come from the profile pricing)' },
-    { name: '--w-cache-write', type: 'float', default: 1.25, help: 'weight of a cache write token' },
+    { name: '--w-cache-write', type: 'float', default: 1.25, help: 'weight of a 5-minute cache write token' },
+    { name: '--w-cache-write-1h', type: 'float', default: 2, help: 'weight of a 1-hour cache write token' },
     { name: '--w-output', type: 'float', default: 5, help: 'weight of an output token' }] },
   { name: 'watch', help: 'wait for the next change of a run (a lane ended, its first PR, a wait on a holder, a merge agent that did not answer, the run end)', args: [wait()] },
   { name: 'ask', help: 'ask a helper agent through the helper broker', args: [

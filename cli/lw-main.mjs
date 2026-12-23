@@ -469,7 +469,8 @@ var COMMANDS = [
     { name: "--gap", type: "float", default: 300, help: "seconds between two responses above which the later one follows a wait" },
     { name: "--w-input", type: "float", default: 1, help: "weight of an input token" },
     { name: "--w-cache-read", type: "float", default: 0.1, help: "weight of a cache read token (a token weight for the weighted count, not a price; prices come from the profile pricing)" },
-    { name: "--w-cache-write", type: "float", default: 1.25, help: "weight of a cache write token" },
+    { name: "--w-cache-write", type: "float", default: 1.25, help: "weight of a 5-minute cache write token" },
+    { name: "--w-cache-write-1h", type: "float", default: 2, help: "weight of a 1-hour cache write token" },
     { name: "--w-output", type: "float", default: 5, help: "weight of an output token" }
   ] },
   { name: "watch", help: "wait for the next change of a run (a lane ended, its first PR, a wait on a holder, a merge agent that did not answer, the run end)", args: [wait()] },
@@ -3750,7 +3751,14 @@ function ratesOf(pricing) {
   if (!isObj3(pricing)) return res;
   for (const [model, r] of Object.entries(pricing)) {
     if (!isObj3(r) || typeof r.input !== "number" || typeof r.output !== "number" || typeof r.cacheRead !== "number") continue;
-    res.set(model, { input: r.input, output: r.output, cacheRead: r.cacheRead, cacheWrite: typeof r.cacheWrite === "number" ? r.cacheWrite : r.input * 1.25 });
+    const write = typeof r.cacheWrite === "number" ? r.cacheWrite : null;
+    res.set(model, {
+      input: r.input,
+      output: r.output,
+      cacheRead: r.cacheRead,
+      cacheWrite: write ?? r.input * 1.25,
+      cacheWrite1h: typeof r.cacheWrite1h === "number" ? r.cacheWrite1h : write ?? r.input * 2
+    });
   }
   return res;
 }
@@ -3767,14 +3775,19 @@ function unusableRates(pricing) {
 }
 function pricingError(pricing) {
   if (pricing === null || pricing === void 0) return null;
-  const what = 'pricing maps a model name to its prices per million tokens: {"input": n, "output": n, "cacheRead": n} and optionally "cacheWrite" (default 1.25 times input), numbers of at least 0';
+  const what = 'pricing maps a model name to its prices per million tokens: {"input": n, "output": n, "cacheRead": n} and optionally "cacheWrite" (5-minute cache write, default 1.25 times input) and "cacheWrite1h" (1-hour cache write, default "cacheWrite" when set, else 2 times input), numbers of at least 0';
   if (!isObj3(pricing)) return what;
   for (const r of Object.values(pricing)) {
-    if (!isObj3(r) || !Object.keys(r).every((k) => ["input", "output", "cacheRead", "cacheWrite"].includes(k))) return what;
+    if (!isObj3(r) || !Object.keys(r).every((k) => ["input", "output", "cacheRead", "cacheWrite", "cacheWrite1h"].includes(k))) return what;
     if (!["input", "output", "cacheRead"].every((k) => typeof r[k] === "number")) return what;
     if (!Object.values(r).every((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)) return what;
   }
   return null;
+}
+function writesOf(u) {
+  const split = isObj3(u.cache_creation) ? u.cache_creation : {};
+  const hour = num(split.ephemeral_1h_input_tokens);
+  return { cacheWrite: num(split.ephemeral_5m_input_tokens) + hour || num(u.cache_creation_input_tokens), cacheWrite1h: hour };
 }
 function agentFiles(dir) {
   const found = [];
@@ -3981,7 +3994,7 @@ function parseResponse(rec, ts) {
     for (const it of u.iterations) {
       if (!isObj3(it)) continue;
       if (it.type === "message") {
-        const w = num(it.cache_creation_input_tokens);
+        const w = writesOf(it).cacheWrite;
         requests.push({ context: num(it.input_tokens) + num(it.cache_read_input_tokens) + w, cacheWrite: w });
         continue;
       }
@@ -3989,7 +4002,7 @@ function parseResponse(rec, ts) {
         model: typeof it.model === "string" ? it.model : model,
         input: num(it.input_tokens),
         cacheRead: num(it.cache_read_input_tokens),
-        cacheWrite: num(it.cache_creation_input_tokens),
+        ...writesOf(it),
         output: num(it.output_tokens)
       });
     }
@@ -3999,7 +4012,7 @@ function parseResponse(rec, ts) {
     model,
     input: num(u.input_tokens),
     cacheRead: num(u.cache_read_input_tokens),
-    cacheWrite: num(u.cache_creation_input_tokens),
+    ...writesOf(u),
     output: num(u.output_tokens),
     thinking: num(details.thinking_tokens),
     requests,
@@ -4074,6 +4087,7 @@ var Tally = class {
   input = 0;
   cacheRead = 0;
   cacheWrite = 0;
+  cacheWrite1h = 0;
   output = 0;
   thinking = 0;
   weighted = 0;
@@ -4092,8 +4106,8 @@ var Tally = class {
   stage = /* @__PURE__ */ new Map();
   round = /* @__PURE__ */ new Map();
 };
-var weigh = (w, x) => w.input * x.input + w.cacheRead * x.cacheRead + w.cacheWrite * x.cacheWrite + w.output * x.output;
-var costOf = (r, x) => (r.input * x.input + r.cacheRead * x.cacheRead + r.cacheWrite * x.cacheWrite + r.output * x.output) / 1e6;
+var weigh = (w, x) => w.input * x.input + w.cacheRead * x.cacheRead + w.cacheWrite * (x.cacheWrite - x.cacheWrite1h) + w.cacheWrite1h * x.cacheWrite1h + w.output * x.output;
+var costOf = (r, x) => weigh(r, x) / 1e6;
 var round = (n, places) => Math.round(n * 10 ** places) / 10 ** places;
 function readEvents(state, run) {
   if (state === null) return null;
@@ -4197,6 +4211,7 @@ function report(run, agents, o) {
       mt.input += r.input;
       mt.cacheRead += r.cacheRead;
       mt.cacheWrite += r.cacheWrite;
+      mt.cacheWrite1h += r.cacheWrite1h;
       mt.output += r.output;
       mt.weighted += w;
       mt.cost += cost;
@@ -4210,6 +4225,7 @@ function report(run, agents, o) {
         et.input += x.input;
         et.cacheRead += x.cacheRead;
         et.cacheWrite += x.cacheWrite;
+        et.cacheWrite1h += x.cacheWrite1h;
         et.output += x.output;
         et.weighted += xw;
         et.cost += xc;
@@ -4229,6 +4245,7 @@ function report(run, agents, o) {
         g.input += r.input;
         g.cacheRead += r.cacheRead;
         g.cacheWrite += r.cacheWrite;
+        g.cacheWrite1h += r.cacheWrite1h;
         g.output += r.output;
         g.thinking += r.thinking;
         g.weighted += weighted;
@@ -4278,6 +4295,8 @@ function report(run, agents, o) {
       input: t.input,
       cache_read: t.cacheRead,
       cache_write: t.cacheWrite,
+      cache_write_5m: t.cacheWrite - t.cacheWrite1h,
+      cache_write_1h: t.cacheWrite1h,
       output: t.output,
       thinking: t.thinking,
       weighted: round(t.weighted, 2)
@@ -4328,6 +4347,8 @@ function report(run, agents, o) {
       input: r.input,
       cache_read: r.cache_read,
       cache_write: r.cache_write,
+      cache_write_5m: r.cache_write_5m,
+      cache_write_1h: r.cache_write_1h,
       output: r.output,
       weighted: r.weighted,
       ...priced ? { cost: r.cost } : {}
@@ -4449,7 +4470,7 @@ async function cmdMetrics(a, ctx) {
   if (compare !== null && !fullmatch(NAME_RE, compare)) throw new CliError(`lw metrics: --compare ${JSON.stringify(compare)} is not a run id`);
   const dir = resolvePath(String(a.transcripts), ctx.cwd);
   if (!exists(dir)) throw new CliError(`lw metrics: no such directory: ${dir}`);
-  const weights = { input: Number(a.w_input), cacheRead: Number(a.w_cache_read), cacheWrite: Number(a.w_cache_write), output: Number(a.w_output) };
+  const weights = { input: Number(a.w_input), cacheRead: Number(a.w_cache_read), cacheWrite: Number(a.w_cache_write), cacheWrite1h: Number(a.w_cache_write_1h), output: Number(a.w_output) };
   if (Object.values(weights).some((v) => !Number.isFinite(v) || v < 0)) throw new CliError("lw metrics: the weights must be numbers of at least 0");
   const state = ctx.config.state;
   const profile = state === null ? null : readJson(join18(state, "profile.json"), null);
@@ -4464,7 +4485,7 @@ async function cmdMetrics(a, ctx) {
   res.files = agents.length;
   res.copies_left_out = first.copies;
   res.skipped = { other_runs: agents.filter((x) => x.run !== null && x.run !== run).length, no_run: agents.filter((x) => x.run === null).length };
-  res.weights = { input: weights.input, cache_read: weights.cacheRead, cache_write: weights.cacheWrite, output: weights.output };
+  res.weights = { input: weights.input, cache_read: weights.cacheRead, cache_write: weights.cacheWrite, cache_write_1h: weights.cacheWrite1h, output: weights.output };
   res.gap_secs = base.gap;
   if (compare !== null) {
     const dir2 = typeof a.compare_transcripts === "string" && a.compare_transcripts ? resolvePath(a.compare_transcripts, ctx.cwd) : dir;

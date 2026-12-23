@@ -123,7 +123,7 @@ export function buildConfig(args: any, log: Runtime['log']): RunConfig {
   const GRAPH = Array.isArray(PLAN.lanes)
   const SLOTS = A.slots || 2
   // Seconds per wait the prompts ask for (recv, take, claim, barrier, gate, answer-wait). Subagents'
-  // prompt cache lives 5 minutes, so a wait under 300 s keeps it warm; the arg wins over the profile.
+  // prompt cache lives 5 minutes or 1 hour, so a wait under 300 s keeps it warm; the arg wins over the profile.
   const WAIT_SECS = waitSeconds(A.waitSecs) ?? waitSeconds(P.waitSecs) ?? 270
   // One coordination or take agent polls for about 57 minutes (6 waits of 570 s, 12 of 270 s).
   const POLLS = Math.max(1, Math.floor(3420 / WAIT_SECS))

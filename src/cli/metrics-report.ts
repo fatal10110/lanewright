@@ -34,23 +34,30 @@ type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
 
-/** The weights of the weighted token count: what one token of each kind counts as. */
-export interface Weights { input: number, cacheRead: number, cacheWrite: number, output: number }
+/** The weights of the weighted token count: what one token of each kind counts as (`cacheWrite` a 5-minute cache write, `cacheWrite1h` a 1-hour one). */
+export interface Weights { input: number, cacheRead: number, cacheWrite: number, cacheWrite1h: number, output: number }
 
 /** A model's prices per million tokens. */
-export interface Rates { input: number, output: number, cacheRead: number, cacheWrite: number }
+export interface Rates { input: number, output: number, cacheRead: number, cacheWrite: number, cacheWrite1h: number }
 
 /**
  * The profile's `pricing` as rates per model name. An entry needs `input`, `output` and `cacheRead`;
- * `cacheWrite` left out is 1.25 times `input`. An entry that lacks a number of those is no rate (see
- * `unusableRates`): a cache-read price assumed from the input price would be wrong for some models.
+ * `cacheWrite` (a 5-minute cache write) left out is 1.25 times `input`; `cacheWrite1h` (a 1-hour one)
+ * left out is `cacheWrite` when that is set (an entry written before the split keeps its cost), else 2
+ * times `input`. An entry that lacks a number of the first three is no rate (see `unusableRates`): a
+ * cache-read price assumed from the input price would be wrong for some models.
  */
 export function ratesOf(pricing: unknown): Map<string, Rates> {
   const res = new Map<string, Rates>()
   if (!isObj(pricing)) return res
   for (const [model, r] of Object.entries(pricing)) {
     if (!isObj(r) || typeof r.input !== 'number' || typeof r.output !== 'number' || typeof r.cacheRead !== 'number') continue
-    res.set(model, { input: r.input, output: r.output, cacheRead: r.cacheRead, cacheWrite: typeof r.cacheWrite === 'number' ? r.cacheWrite : r.input * 1.25 })
+    const write = typeof r.cacheWrite === 'number' ? r.cacheWrite : null
+    res.set(model, {
+      input: r.input, output: r.output, cacheRead: r.cacheRead,
+      cacheWrite: write ?? r.input * 1.25,
+      cacheWrite1h: typeof r.cacheWrite1h === 'number' ? r.cacheWrite1h : write ?? r.input * 2,
+    })
   }
   return res
 }
@@ -68,21 +75,31 @@ export function unusableRates(pricing: unknown): Map<string, string> {
   return res
 }
 
-/** What `lw profile` checks of the `pricing` field: model name to `{input, output, cacheRead[, cacheWrite]}`, numbers of at least 0. */
+/** What `lw profile` checks of the `pricing` field: model name to `{input, output, cacheRead[, cacheWrite][, cacheWrite1h]}`, numbers of at least 0. */
 export function pricingError(pricing: unknown): string | null {
   if (pricing === null || pricing === undefined) return null
-  const what = 'pricing maps a model name to its prices per million tokens: {"input": n, "output": n, "cacheRead": n} and optionally "cacheWrite" (default 1.25 times input), numbers of at least 0'
+  const what = 'pricing maps a model name to its prices per million tokens: {"input": n, "output": n, "cacheRead": n} and optionally "cacheWrite" (5-minute cache write, default 1.25 times input) and "cacheWrite1h" (1-hour cache write, default "cacheWrite" when set, else 2 times input), numbers of at least 0'
   if (!isObj(pricing)) return what
   for (const r of Object.values(pricing)) {
-    if (!isObj(r) || !Object.keys(r).every((k) => ['input', 'output', 'cacheRead', 'cacheWrite'].includes(k))) return what
+    if (!isObj(r) || !Object.keys(r).every((k) => ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h'].includes(k))) return what
     if (!['input', 'output', 'cacheRead'].every((k) => typeof r[k] === 'number')) return what
     if (!Object.values(r).every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0)) return what
   }
   return null
 }
 
+/** The tokens of one request by kind; `cacheWrite` is all of the cache write, `cacheWrite1h` its 1-hour part (the rest is 5-minute). */
+interface Tokens { input: number, cacheRead: number, cacheWrite: number, cacheWrite1h: number, output: number }
+
+/** The cache write of a `usage` or an iteration. A record without the split by lifetime counts its total as 5-minute. */
+function writesOf(u: Obj): { cacheWrite: number, cacheWrite1h: number } {
+  const split = isObj(u.cache_creation) ? u.cache_creation : {}
+  const hour = num(split.ephemeral_1h_input_tokens)
+  return { cacheWrite: num(split.ephemeral_5m_input_tokens) + hour || num(u.cache_creation_input_tokens), cacheWrite1h: hour }
+}
+
 /** One iteration of a response that is not its own message: an advisor call. */
-interface Extra { model: string, input: number, cacheRead: number, cacheWrite: number, output: number }
+interface Extra extends Tokens { model: string }
 
 /** One response, counted once. */
 interface Resp {
@@ -92,6 +109,7 @@ interface Resp {
   input: number
   cacheRead: number
   cacheWrite: number
+  cacheWrite1h: number
   output: number
   thinking: number
   /** Each `message` iteration's context and cache write, in order: a response that called the advisor has several. */
@@ -388,7 +406,7 @@ function parseResponse(rec: Obj, ts: number | null): Resp {
     for (const it of u.iterations) {
       if (!isObj(it)) continue
       if (it.type === 'message') {
-        const w = num(it.cache_creation_input_tokens)
+        const w = writesOf(it).cacheWrite
         requests.push({ context: num(it.input_tokens) + num(it.cache_read_input_tokens) + w, cacheWrite: w })
         continue
       }
@@ -396,13 +414,13 @@ function parseResponse(rec: Obj, ts: number | null): Resp {
         model: typeof it.model === 'string' ? it.model : model,
         input: num(it.input_tokens),
         cacheRead: num(it.cache_read_input_tokens),
-        cacheWrite: num(it.cache_creation_input_tokens),
+        ...writesOf(it),
         output: num(it.output_tokens),
       })
     }
   }
   return {
-    ts, model, input: num(u.input_tokens), cacheRead: num(u.cache_read_input_tokens), cacheWrite: num(u.cache_creation_input_tokens),
+    ts, model, input: num(u.input_tokens), cacheRead: num(u.cache_read_input_tokens), ...writesOf(u),
     output: num(u.output_tokens), thinking: num(details.thinking_tokens), requests, extras, calls: callsOf(rec),
   }
 }
@@ -487,6 +505,7 @@ class Tally {
   input = 0
   cacheRead = 0
   cacheWrite = 0
+  cacheWrite1h = 0
   output = 0
   thinking = 0
   weighted = 0
@@ -506,11 +525,11 @@ class Tally {
   round = new Map<string, number>()
 }
 
-const weigh = (w: Weights, x: { input: number, cacheRead: number, cacheWrite: number, output: number }) =>
-  w.input * x.input + w.cacheRead * x.cacheRead + w.cacheWrite * x.cacheWrite + w.output * x.output
+const weigh = (w: Weights, x: Tokens) =>
+  w.input * x.input + w.cacheRead * x.cacheRead + w.cacheWrite * (x.cacheWrite - x.cacheWrite1h) + w.cacheWrite1h * x.cacheWrite1h + w.output * x.output
 
-const costOf = (r: Rates, x: { input: number, cacheRead: number, cacheWrite: number, output: number }) =>
-  (r.input * x.input + r.cacheRead * x.cacheRead + r.cacheWrite * x.cacheWrite + r.output * x.output) / 1e6
+// prices have the same names as weights, so a cost is the weighted sum at a model's rates, per million
+const costOf = (r: Rates, x: Tokens) => weigh(r, x) / 1e6
 
 const round = (n: number, places: number) => Math.round(n * 10 ** places) / 10 ** places
 
@@ -641,6 +660,7 @@ function report(run: string, agents: Agent[], o: Options): Obj {
       mt.input += r.input
       mt.cacheRead += r.cacheRead
       mt.cacheWrite += r.cacheWrite
+      mt.cacheWrite1h += r.cacheWrite1h
       mt.output += r.output
       mt.weighted += w
       mt.cost += cost
@@ -654,6 +674,7 @@ function report(run: string, agents: Agent[], o: Options): Obj {
         et.input += x.input
         et.cacheRead += x.cacheRead
         et.cacheWrite += x.cacheWrite
+        et.cacheWrite1h += x.cacheWrite1h
         et.output += x.output
         et.weighted += xw
         et.cost += xc
@@ -673,6 +694,7 @@ function report(run: string, agents: Agent[], o: Options): Obj {
         g.input += r.input
         g.cacheRead += r.cacheRead
         g.cacheWrite += r.cacheWrite
+        g.cacheWrite1h += r.cacheWrite1h
         g.output += r.output
         g.thinking += r.thinking
         g.weighted += weighted
@@ -725,6 +747,8 @@ function report(run: string, agents: Agent[], o: Options): Obj {
       input: t.input,
       cache_read: t.cacheRead,
       cache_write: t.cacheWrite,
+      cache_write_5m: t.cacheWrite - t.cacheWrite1h,
+      cache_write_1h: t.cacheWrite1h,
       output: t.output,
       thinking: t.thinking,
       weighted: round(t.weighted, 2),
@@ -770,7 +794,8 @@ function report(run: string, agents: Agent[], o: Options): Obj {
   const modelRows = [...models.entries()].sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([model, t]) => {
     const r = row(t)
     return {
-      model, responses: t.turns, ...(t.advisorCalls > 0 ? { advisor_calls: t.advisorCalls } : {}), input: r.input, cache_read: r.cache_read, cache_write: r.cache_write, output: r.output,
+      model, responses: t.turns, ...(t.advisorCalls > 0 ? { advisor_calls: t.advisorCalls } : {}), input: r.input, cache_read: r.cache_read, cache_write: r.cache_write,
+      cache_write_5m: r.cache_write_5m, cache_write_1h: r.cache_write_1h, output: r.output,
       weighted: r.weighted, ...(priced ? { cost: r.cost } : {}),
     }
   })
@@ -884,7 +909,7 @@ export async function cmdMetrics(a: Args, ctx: Ctx): Promise<void> {
   if (compare !== null && !fullmatch(NAME_RE, compare)) throw new CliError(`lw metrics: --compare ${JSON.stringify(compare)} is not a run id`)
   const dir = resolvePath(String(a.transcripts), ctx.cwd)
   if (!exists(dir)) throw new CliError(`lw metrics: no such directory: ${dir}`)
-  const weights: Weights = { input: Number(a.w_input), cacheRead: Number(a.w_cache_read), cacheWrite: Number(a.w_cache_write), output: Number(a.w_output) }
+  const weights: Weights = { input: Number(a.w_input), cacheRead: Number(a.w_cache_read), cacheWrite: Number(a.w_cache_write), cacheWrite1h: Number(a.w_cache_write_1h), output: Number(a.w_output) }
   if (Object.values(weights).some((v) => !Number.isFinite(v) || v < 0)) throw new CliError('lw metrics: the weights must be numbers of at least 0')
   const state = ctx.config.state
   const profile = state === null ? null : readJson(join(state, 'profile.json'), null)
@@ -899,7 +924,7 @@ export async function cmdMetrics(a: Args, ctx: Ctx): Promise<void> {
   res.files = agents.length
   res.copies_left_out = first.copies
   res.skipped = { other_runs: agents.filter((x) => x.run !== null && x.run !== run).length, no_run: agents.filter((x) => x.run === null).length }
-  res.weights = { input: weights.input, cache_read: weights.cacheRead, cache_write: weights.cacheWrite, output: weights.output }
+  res.weights = { input: weights.input, cache_read: weights.cacheRead, cache_write: weights.cacheWrite, cache_write_1h: weights.cacheWrite1h, output: weights.output }
   res.gap_secs = base.gap
   if (compare !== null) {
     const dir2 = typeof a.compare_transcripts === 'string' && a.compare_transcripts ? resolvePath(a.compare_transcripts, ctx.cwd) : dir
