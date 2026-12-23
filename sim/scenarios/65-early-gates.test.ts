@@ -21,7 +21,7 @@ test('65. Early gates: the review agent of a lane with local gates starts them o
   const on = await prompts({ earlyGates: true })
   const call = / gate --run sim --lane ui --head <sha> --gates verify,e2e --early\b/
   assert.match(on.ui, call, 'one call, the local gates only')
-  assert.ok(on.ui.includes('on every ready you accept (the first and each later one)'), 'every reviewed head, fix rounds included')
+  assert.ok(on.ui.includes('on every head you review or take to merge (each ready you accept, and a head_moved head)'), 'every reviewed head, fix rounds included')
   assert.doesNotMatch(on.plain, /--early/, 'no local gate, no early call')
   assert.doesNotMatch(off.ui, /--early|Early gates/)
   assert.equal(on.plain, off.plain)

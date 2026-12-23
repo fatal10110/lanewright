@@ -370,7 +370,12 @@ export async function cmdGate(a: Args, ctx: Ctx): Promise<void> {
   const pollS = slow ? ciPollSecs(ctx.env) : pollSecs(ctx.env)
   let errors = 0
   for (;;) {
-    if (a.follow && (stopRequested(ctx, a.run) || asObj(readJson(driverFile, {})).pid !== process.pid)) return
+    const stopped = a.follow && stopRequested(ctx, a.run)
+    if (stopped || (a.follow && asObj(readJson(driverFile, {})).pid !== process.pid)) {
+      // Its output goes to early.log: one object there too.
+      out(ctx, { state: 'pending', head: a.head, ...(stopped ? { stop: true } : { early: 'superseded' }) })
+      return
+    }
     keepBrokerAlive(ctx, a)
     const results: Obj[] = []
     let pending = false

@@ -145,6 +145,13 @@ test('two slots run two lanes at once; removing a lane ends its early run', asyn
   assert.ok(!alive(driver))
 })
 
+test('a follow run that is not the recorded driver starts nothing and still prints one object', (t) => {
+  const c = new EarlyCase(t)
+  c.project({ earlyGates: true, gates: ['ci', local('verify', 'exit 1')] })
+  const { head } = c.lane('a')
+  assert.deepEqual(c.gate('a', head, 'verify', '--follow'), { state: 'pending', head, early: 'superseded' })
+})
+
 test('--early needs earlyGates and local gates', (t) => {
   const c = new EarlyCase(t)
   c.project({ gates: [local('verify', 'true')] })
