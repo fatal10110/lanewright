@@ -296,7 +296,7 @@ back to the lane. A gate is a name (`"ci"`) or an object:
 
 | Kind | Passes when | On failure |
 | --- | --- | --- |
-| `ci` | every check run on the head finished green and `requiredChecks` are present. A head with no check run and no commit status stays `pending` for `ciGraceSecs` (a check that is merely slow to appear is waited for); after that it passes when `requiredChecks` is empty (a repo with no CI) and otherwise fails with `notes` "no CI started" and `missing` the required names. A head that has any run is never cut short by the grace period: a required check still absent beside other runs stays `pending` | flake rerun, else a `ci/c<N>.md` file to the implementation agent; "no CI started" has no failing job, so the merge agent answers `retry` with notes (`ci outage`) |
+| `ci` | every check run on the head finished green and `requiredChecks` are present. A head with no check run and no commit status stays `pending` for `ciGraceSecs` (a check that is merely slow to appear is waited for); after that it passes when `requiredChecks` is empty (a repo with no CI) and otherwise fails with `notes` "no CI started" and `missing` the required names. A head that has any run is never cut short by the grace period: a required check still absent beside other runs stays `pending` | every failed check red on the base too: `base_red`, the lane waits ([Red base branch](#red-base-branch)); else flake rerun, else a `ci/c<N>.md` file to the implementation agent; "no CI started" has no failing job, so the merge agent answers `retry` with notes (`ci outage`) |
 | `threads` | the PR has no unresolved review thread (GraphQL, or the REST route where GraphQL is refused: any gh error whose whole message names GraphQL) | `threads_open`: the reviewer triages them as its next round |
 | `local` | `run` exits 0 in a detached `gate-<lane>` worktree at the head, after `setup` (default `worktreeSetup`), within `timeoutMin` minutes (default 30; fractions allowed, 0 for no deadline; past it the check's process group gets SIGTERM and the gate fails with exit 124, no GNU `timeout` needed); runs in the background, once per head, and a lane's local gates run one at a time since they share the worktree (a newer head stops everything still running for an older one; `--rerun` forgets a finished result) | the log tail as a `ci/` file to the implementation agent |
 | `owner-approval` | the owner approved this PR head (`lw owner-approve`), or the head is a clean branch update of it (`lw head-check`) | `awaiting_owner` |
@@ -348,6 +348,26 @@ lane's own requests never merge it, and only the session the owner talks to runs
 on the owner's own words. The CLI itself cannot tell who runs it, so an agent that ignored its
 instructions could still call it; keep that in mind before using owner approval as a security
 boundary.
+
+### Red base branch
+
+When a `ci` gate check fails, `lw gate` looks the same check up on the base branch's latest finished
+run (the newest of the last 10 base commits where it finished; cancelled and skipped runs are looked
+past). No finished run means not red.
+
+- Every failed check red on the base too: the gate's state is `base_red`. The merge agent answers
+  nothing: the lane keeps its approval and its merge request stays open, with no new CI round, fix or
+  `ci_failed`. A head that also fails other checks goes on as a failure, with `base_red` naming the
+  shared ones.
+- While the base is red, `lw claim` grants no new lane (a lane that already has a worktree is still
+  resumed), except a lane the plan marks `"fixesBase": true`, the base's fix. That lane goes first,
+  does not wait on the `hot` or `touches` of the held lanes, and its own failures are never
+  `base_red`. It needs a free worker slot: when held lanes fill every slot, fix the base by hand.
+- `lw watch` reports the red base once per spell (event `base_red`) and `lw status` lists it under
+  `base_red` (`base`, `commit`, `checks`, `waiting`).
+- `lw claim` and the merger's `lw take` look again. Once the checks are green on the base, the held
+  requests are served again: a branch behind the base is updated first; one that is not gets its
+  old failed jobs rerun.
 
 ## Integration branches and local runs
 
@@ -414,7 +434,7 @@ lane prompts `{{slug}}`, `{{branch}}`, `{{worktree}}`, `{{review_worktree}}`, `{
 | `implement` | extra lines for the implementation phase (PR body template, changelog rules, …) |
 | `review` | extra lines for review round 1 (what to check, severities) |
 | `conflict` | how to resolve conflicts in generated files |
-| `merge` | extra lines for the merge agent's CI step (flake policy, required labels) |
+| `merge` | extra lines for the merge agent's CI step (flake policy, required labels). The built-in rule: a failure is a flake only with an open flaky-test issue, or when a run of one base commit both passed and failed the test; failing on the base too is not a flake ([Red base branch](#red-base-branch)) |
 | `pr` | PR title and body rules |
 | `implOverrides`, `reviewOverrides` | where the project's skills say something a lane must not do (ask the user, branch by hand) |
 | `stopTools` | project tools that also print STOP for a stopping run: they call `node <cli> --state <state> stopcheck <path>`, with `cli` and `state` from the resolved profile (`cli` ends in `.mjs`; a tool that still runs the removed Python CLI fails: update it) |

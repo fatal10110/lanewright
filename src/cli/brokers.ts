@@ -11,6 +11,7 @@ import { TERMINAL_STATUSES } from '../shared/status.ts'
 import { ID_RE, NAME_RE, SLUG_RE, fullmatch } from '../shared/names.ts'
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
+import { readBaseRed, refreshBaseRed } from './basered.ts'
 import { CliError } from './errors.ts'
 import { exists, listSorted, readJson, otherBoot, readStdin, touchAlive, writeAtomic } from './fsx.ts'
 import { check, out, runDir, stopRequested } from './io.ts'
@@ -167,7 +168,9 @@ function requeueOrphans(ctx: Ctx, run: unknown, types: readonly string[]): numbe
     const lane = from.split('/')[0]!
     const st = fullmatch(SLUG_RE, lane) ? asObj(readJson(join(runDir(ctx, run), 'lanes', lane, 'state.json'), {})) : {}
     const ts = typeof ev.ts === 'number' ? ev.ts : 0
-    if (nowSecs() - ts > TAKEN_MAX_SEC || TERMINAL_STATUSES.has(st.status as string)) {
+    // A request held for a red base is as old as the base is red.
+    const held = readBaseRed(ctx, run)?.waiting.includes(lane) ?? false
+    if ((!held && nowSecs() - ts > TAKEN_MAX_SEC) || TERMINAL_STATUSES.has(st.status as string)) {
       // Too old to re-run, or its lane had ended. Close it with an answer so a requester that is
       // still (or again) waiting on this id asks afresh instead of waiting forever.
       writeAtomic(answerPath(ctx, run, ev.id), droppedAnswer(ev.type))
@@ -257,6 +260,8 @@ export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
     touchAlive(alive)
     const events: Obj[] = []
     let helperWaits = false
+    // A base that is green again queues the merge requests held for it.
+    if (a.broker === 'merge') await refreshBaseRed(ctx, a.run)
     const fresh = reqDir(ctx, a.run, 'new')
     for (const name of listSorted(fresh).filter((x) => x.endsWith('.json'))) {
       const p = join(fresh, name)

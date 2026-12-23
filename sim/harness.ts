@@ -129,7 +129,12 @@ export function world(cap: number, scen: any) {
           continue
         }
       }
-      const out = merge()
+      let out = merge()
+      // base_red: the merger holds the request (no answer, no new round) until the base is green.
+      while (out === 'base_red') {
+        while (scen.$baseRed) await tick()
+        out = merge()
+      }
       // reviewNoFinal: the review agent merges but its final never reaches the impl box; the engine's does.
       // An owner lane's review agent knows merged only from its prompt's rule for it (a PR merged outside the run).
       if (out === 'merged' && prompt.includes(OWNER_LANDS) && !prompt.includes(MERGED_OUTSIDE)) {
@@ -369,7 +374,11 @@ export function world(cap: number, scen: any) {
     const waits: string[] = []
     const waiting = new Set<string>() // lanes pending on an overlap, or on deps that wait on one
     const depPending: any[] = []
-    for (const l of lanes) {
+    // A red base (scen.$baseRed, or from the grant number scen.$redAfter on): no new lane but the base
+    // fix, which goes first; it turns green after scen.$redClaims claims that saw it red.
+    if (scen.$redAfter !== undefined && Object.keys(claimed).length >= scen.$redAfter) { scen.$baseRed = true; delete scen.$redAfter }
+    let heldByBase = 0
+    for (const l of scen.$baseRed ? [...lanes].sort((x, y) => Number(!!y.fixesBase) - Number(!!x.fixesBase)) : lanes) {
       const deps: string[] = l.deps || []
       const recovered = st(l.slug) === 'skipped' && !deps.some(dead)
       if (claimed[l.slug] || ['merged', 'no_change', 'skipped', 'unresolved', 'failed', 'awaiting_owner', 'ready', 'merge_blocked'].includes(st(l.slug)) && !(scen.$retry || []).includes(l.slug) && !recovered) continue
@@ -377,6 +386,7 @@ export function world(cap: number, scen: any) {
       if (!deps.every(d => ['merged', 'no_change'].includes(st(d)))) { depPending.push(l); continue }
       const blocker = [...running, ...lanes.filter(h => h !== l && holds(h) && !(holds(l) && lanes.indexOf(l) < lanes.indexOf(h)))].find(r => overlap(l, r))
       if (blocker) { waits.push(`${l.slug} waits on ${blocker.slug}`); waiting.add(l.slug); continue }
+      if (scen.$baseRed && !l.fixesBase) { heldByBase++; continue }
       claimed[l.slug] = 'run'
       claimedBy[l.slug] = prompt.match(/ --worker (\S+)/)![1]
       const prev = state[l.slug]
@@ -390,7 +400,8 @@ export function world(cap: number, scen: any) {
       // A dep that ended stopped in this epoch (claimed, done) is resumed only by a relaunch (#136).
       if (open.every((d: string) => waiting.has(d) || (st(d) === 'stopped' && claimed[d] === 'done'))) { waiting.add(l.slug); waits.push(`${l.slug} waits on ${open.join(', ')} (dep)`) }
     }
-    if (!running.length && lanes.filter(l => !claimed[l.slug] && !st(l.slug)).length <= waits.length) return { done: true, skipped, ...(waits.length ? { waiting_on: waits } : {}) }
+    if (heldByBase && scen.$redClaims !== undefined && --scen.$redClaims <= 0) scen.$baseRed = false
+    if (!heldByBase && !running.length && lanes.filter(l => !claimed[l.slug] && !st(l.slug)).length <= waits.length) return { done: true, skipped, ...(waits.length ? { waiting_on: waits } : {}) }
     await tick(3)
     return { wait: true, skipped }
   }

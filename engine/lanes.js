@@ -523,7 +523,7 @@ ${NO_ADVISOR(ctx)}`;
   var MERGE_SCHEMA = {
     type: "object",
     properties: {
-      status: { type: "string", enum: ["merged", "ready", "conflict", "ci_failed", "threads_open", "awaiting_owner", "head_moved", "merge_blocked", "retry"] },
+      status: { type: "string", enum: ["merged", "ready", "conflict", "ci_failed", "threads_open", "awaiting_owner", "head_moved", "merge_blocked", "retry", "base_red"] },
       answered: { type: "boolean", description: "true once the answer file was written" },
       merge_sha: { type: "string" },
       notes: { type: "string" }
@@ -770,7 +770,8 @@ This request came from the owner's approval (${slug}/owner): no lane agent waits
    - kind local: a local check failed. If its file (result.file) shows an infrastructure failure (the setup failed, a timeout, a missing tool) and you have not rerun it yet, run the gate command once more with --rerun added. Otherwise answer ci_failed with file = result.file and head = the head.
    - kind threads: answer threads_open with notes = each open thread's where and url.${LOCAL ? "" : `
    - kind ${CLOSING_GATE}: merging would close an issue the lane must leave open: answer threads_open with notes = result.notes.`}
-   - kind ci: list the failing jobs and read their logs (gh run view <run-id> -R ${GH_REPO} --log-failed | tail -n 200). It is a flake only if the failing test has an open flaky-test issue (gh api -X GET search/issues -f q='repo:${GH_REPO} is:issue is:open flaky <TestName>') or it fails the same way on the latest ${BASE} CI run; then rerun the failed jobs once (gh run rerun <run-id> -R ${GH_REPO} --failed), comment the test name on that issue (or file one), and run the gates again. Otherwise write ${D}/ci/c<next number>.md (create the directory if needed) with the head sha, each failing check, the failing test names and about 40 log lines per failure, and answer ci_failed with file = that path and head = the sha. Checks that never start or fail for GitHub Actions infrastructure reasons (cancelled, queued > 30 min, runner errors) twice in a row: answer retry with notes "ci outage".${T.merge ? "\n   " + fill(c, T.merge, L) : ""}` : "Gates: this lane has none; go on.";
+   - kind ci, state base_red (the failed checks are red on ${BASE} too): do not run the answer command, rerun nothing and write no file; return status base_red, answered false, notes = result.notes. The request stays open and is served again once ${BASE} is green.
+   - kind ci, state fail: list the failing jobs and read their logs (gh run view <run-id> -R ${GH_REPO} --log-failed | tail -n 200). It is a flake only if the failing test has an open flaky-test issue (gh api -X GET search/issues -f q='repo:${GH_REPO} is:issue is:open flaky <TestName>') or a run of one ${BASE} commit both passed and failed it (failing on ${BASE} too is not a flake); then rerun the failed jobs once (gh run rerun <run-id> -R ${GH_REPO} --failed), comment the test name on that issue (or file one), and run the gates again. Otherwise write ${D}/ci/c<next number>.md (create the directory if needed) with the head sha, each failing check, the failing test names and about 40 log lines per failure, and answer ci_failed with file = that path and head = the sha. Checks listed in result.base_red fail on ${BASE} too: say so in that file. result.stale_base: those checks ran while ${BASE} was red and it is green again: first rerun their failed jobs once (gh run rerun <run-id> -R ${GH_REPO} --failed) and run the gates again, with no issue and no file. Checks that never start or fail for GitHub Actions infrastructure reasons (cancelled, queued > 30 min, runner errors) twice in a row: answer retry with notes "ci outage".${T.merge ? "\n   " + fill(c, T.merge, L) : ""}` : "Gates: this lane has none; go on.";
     const about = [`branch ${branch}`].concat(issuesText(L) ? [issuesText(L)] : []).join(", ");
     const prField = LOCAL ? "" : ` In the steps below, ${prNumberNote(L)}: that "pr" field.`;
     const closeIssues = `confirm every "Closes" issue is closed (gh api repos/${GH_REPO}/issues/<issue> --jq .state; close any that did not auto-close, commenting the merge SHA)`;
@@ -897,7 +898,8 @@ Return lines [] and retired set to the "retired" value of the JSON it printed. I
           log(`merger: merge agent for ${slug} failed: ${String(e).slice(0, 200)}`);
           return null;
         });
-        if (m && !m.answered && PASSTHROUGH_STATUSES.includes(m.status)) {
+        if (m && !m.answered && m.status === "base_red") {
+        } else if (m && !m.answered && PASSTHROUGH_STATUSES.includes(m.status)) {
           let head = "";
           try {
             head = String(JSON.parse(String(ev.question)).head || "");

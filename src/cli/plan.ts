@@ -10,6 +10,8 @@ import { EFFORTS, laneExecutors, resolveLaneModels } from '../shared/models.ts'
 import { BRANCH_RE, INTEGRATE_MODES, NAME_RE, SLUG_RE, claimGrant, fullmatch, laneBranch, normalizeGates } from '../shared/names.ts'
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
+import { refreshBaseRed } from './basered.ts'
+import type { BaseRed } from './basered.ts'
 import type { Config } from './config.ts'
 import { CliError } from './errors.ts'
 import { exists, listSorted, readJson } from './fsx.ts'
@@ -65,6 +67,7 @@ export function laneErrors(l: unknown, mode: unknown, gateNames: ReadonlySet<unk
   for (const k of ['implModel', 'reviewModel']) {
     if (Object.hasOwn(l, k) && !(typeof l[k] === 'string' && pyStrip(l[k] as string))) errs.push(`${s}: ${k} must be a model name or alias`)
   }
+  if (Object.hasOwn(l, 'fixesBase') && typeof l.fixesBase !== 'boolean') errs.push(`${s}: fixesBase must be true or false`)
   for (const k of ['implEffort', 'reviewEffort']) {
     if (Object.hasOwn(l, k) && !pyIn(l[k], EFFORTS)) errs.push(`${s}: ${k} must be low, medium, high, xhigh or max`)
   }
@@ -440,7 +443,7 @@ function claimAnswer(a: Args, s: string, l: Obj | undefined, prev: Obj, retried:
  * the first lane that is ready. Returns the answer, or null to wait.
  */
 async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string>, holding: ReadonlySet<string>,
-  budget: LockBudget): Promise<Obj | null> {
+  budget: LockBudget, red: BaseRed | null): Promise<Obj | null> {
   const lanes = planLanes(plan).map(asObj)
   const by = new Map<string, Obj>()
   for (const l of lanes) by.set(l.slug as string, l)
@@ -513,7 +516,9 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
     await updateState(ctx, a.run, s, { waits_on: w }, budget)
     states.set(s, { ...state(s), waits_on: w })
   }
-  for (const l of lanes) {
+  // While the base is red its fix goes first.
+  const fixes = (l: Obj) => l.fixesBase === true
+  for (const l of red ? [...lanes].sort((x, y) => Number(fixes(y)) - Number(fixes(x))) : lanes) {
     const s = l.slug as string
     const st = status(s)
     const ds = pyGet(l, 'deps', []) as string[]
@@ -543,7 +548,8 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
     // each other: the one earlier in the plan goes first.
     const blockers = [...running, ...[...by.keys()].filter((h) => h !== s && holds(h) && !(holds(s) && order.get(s)! < order.get(h)!))]
     let wait: Obj | null = null
-    for (const b of blockers) {
+    // The lanes waiting for a green base cannot land before its fix: the fix does not wait on them.
+    for (const b of red && fixes(l) ? blockers.filter((h) => !red.waiting.includes(h)) : blockers) {
       const why = conflict(span(s), span(b))
       if (why) {
         wait = { lane: b, why }
@@ -555,7 +561,8 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
       pending.push(s)
       continue
     }
-    if (draining() && !pyTruthy(state(s).worktree)) {
+    // A red base: no new lane but its fix (a lane with a worktree is resumed, not new).
+    if ((draining() || (red && !fixes(l))) && !pyTruthy(state(s).worktree)) {
       pending.push(s)
       continue
     }
@@ -624,7 +631,8 @@ export async function cmdClaim(a: Args, ctx: Ctx): Promise<void> {
       out(ctx, { stop: true })
       return
     }
-    const res = await budget.with(claimLock, () => claimOnce(a, ctx, plan, retry, holding, budget))
+    const red = await refreshBaseRed(ctx, a.run)
+    const res = await budget.with(claimLock, () => claimOnce(a, ctx, plan, retry, holding, budget, red))
     if (res) {
       out(ctx, res)
       return

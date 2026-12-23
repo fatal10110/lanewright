@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { MERGE_RETRY_NOTES } from '../shared/names.ts'
 import { FINISHED, SATISFIED } from '../shared/status.ts'
 import type { Args } from './args.ts'
+import { readBaseRed } from './basered.ts'
 import { readJson, writeAtomic } from './fsx.ts'
 import { out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
@@ -96,7 +97,8 @@ function diff(states: ReadonlyArray<[string, Obj]>, cursor: Obj, retries: Readon
 /**
  * Wait up to --wait seconds for a lane to reach a status other than active/claimed, an active lane to
  * get its first PR, a lane to wait on an unmerged holder (lw status's waits_on), a merge request answered retry because
- * its merge agent did not answer or failed (event merge_retry; an active lane's status does not change), or the run to end;
+ * its merge agent did not answer or failed (event merge_retry; an active lane's status does not change), the base branch
+ * to turn red (event base_red, once per spell, no lane), or the run to end;
  * print {changes, ended, timeout} once. The first call reports every lane already past active.
  */
 export async function cmdWatch(a: Args, ctx: Ctx): Promise<void> {
@@ -108,6 +110,12 @@ export async function cmdWatch(a: Args, ctx: Ctx): Promise<void> {
       const states = allStates(ctx, a.run)
       const cursor = asObj(readJson(cursorFile, {}))
       const { changes, next } = diff(states, cursor, mergeRetries(ctx, a.run))
+      // One event for the run per red spell (no lane slug can hold the cursor key's '@').
+      const red = readBaseRed(ctx, a.run)
+      if (red) {
+        next['@base_red'] = red.since
+        if (cursor['@base_red'] !== red.since) changes.unshift({ event: 'base_red', base: red.base, commit: red.sha, checks: red.checks, waiting: red.waiting })
+      }
       const ended = runEnded(ctx, a.run, new Map(states))
       // Store every difference, not only the reported ones: a lane that went back to active (or whose
       // wait cleared) must be reported when it comes back to the same status.
