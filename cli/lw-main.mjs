@@ -3246,13 +3246,15 @@ function unreadNotes(ld, box) {
   if (!exists(bd)) return [];
   return pendingMessages(bd, readJson(join15(bd, ".cursor"), 0)).filter((m) => m.kind === "note");
 }
-function takeNotes(ctx, run, lane2) {
+async function takeNotes(ctx, run, lane2, budget) {
   const ld = laneDir(ctx, run, lane2);
-  return unreadNotes(ld, "impl").map((m) => {
-    const p = join15(ld, "box", "impl", seqName(m.seq));
+  if (!unreadNotes(ld, "impl").length) return [];
+  const bd = join15(ld, "box", "impl");
+  return budget.with(join15(bd, ".seq.lock"), () => unreadNotes(ld, "impl").map((m) => {
+    const p = join15(bd, seqName(m.seq));
     renameSync4(p, p.replace(/\.json$/, ".drained"));
     return asObj(m.data);
-  });
+  }));
 }
 async function cmdNote(a, ctx) {
   const given = [a.text, a.file].filter((v) => v !== null && v !== void 0);
@@ -3289,7 +3291,7 @@ async function cmdSend(a, ctx) {
   const bd = boxDir(ctx, a.run, a.lane, a.box);
   const data = await parseData(a.data, () => readStdin());
   if (a.box === "review" && a.kind === "ready") {
-    const notes = takeNotes(ctx, a.run, a.lane);
+    const notes = await takeNotes(ctx, a.run, a.lane, budget);
     if (notes.length) {
       out(ctx, { held: true, reason: "nothing was sent: handle these operator notes, then run the same line again", notes });
       return;

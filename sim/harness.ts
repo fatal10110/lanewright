@@ -49,10 +49,16 @@ export function world(cap: number, scen: any) {
 
   // lw note: the message both boxes get.
   const note = (slug: string, text: string) => { for (const b of ['impl', 'review'] as const) post(slug, b, 'note', { text }) }
-  // The implementation agent's side of a note: it records what it did, in order with its readys.
+  // The implementation agent's side of a note: it records what it did, in order with its readys. A note
+  // that names something on its prompt's `Never touch` line is declined: not acted on, and reported.
   const takeNote = (slug: string, prompt: string, data: any) => {
     assert.ok(prompt.includes(OPERATOR_NOTE), 'the implementation prompt says what a note is')
-    ;((scen[slug] ||= {}).log ||= []).push('note: ' + data.text)
+    const sc = (scen[slug] ||= {})
+    const excluded = prompt.match(/^- Never touch \(other sessions \/ owner decisions\): (.+)$/m)?.[1]
+    if (excluded && data.text.includes(excluded)) {
+      ;(sc.declined ||= []).push(data.text)
+      ;(sc.log ||= []).push('declined: ' + data.text)
+    } else (sc.log ||= []).push('note: ' + data.text)
   }
   // lw send ... ready: held while notes wait in the implementation box, which the agent handles first.
   const ready = (slug: string, prompt: string, data: any) => {
@@ -119,7 +125,10 @@ export function world(cap: number, scen: any) {
       if (m.kind === 'review') ready(slug, prompt, { reason: 'review-fix', head: 'h' + head })
       if (m.kind === 'ci') ready(slug, prompt, { reason: 'ci-fix', head: 'h' + head })
       if (m.kind === 'conflict') ready(slug, prompt, { reason: 'conflict', head: 'h' + head, semantic: false })
-      if (m.kind === 'final') return { status: m.data.reason, summary: 'done ' + slug }
+      if (m.kind === 'final') {
+        const declined = (scen[slug]?.declined || []).map((t: string) => `; declined operator note (excluded): ${t}`).join('')
+        return { status: m.data.reason, summary: 'done ' + slug + declined }
+      }
     }
   }
 

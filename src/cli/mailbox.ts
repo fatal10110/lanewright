@@ -120,13 +120,16 @@ function unreadNotes(ld: string, box: string): Obj[] {
 }
 
 /** Take the implementation box's unread notes (they count as read); the other messages stay queued. */
-function takeNotes(ctx: Ctx, run: unknown, lane: unknown): Obj[] {
+async function takeNotes(ctx: Ctx, run: unknown, lane: unknown, budget: LockBudget): Promise<Obj[]> {
   const ld = laneDir(ctx, run, lane)
-  return unreadNotes(ld, 'impl').map((m) => {
-    const p = join(ld, 'box', 'impl', seqName(m.seq))
+  // No box is created for a lane that has no note. Under the box's lock, so a drain cannot take one too.
+  if (!unreadNotes(ld, 'impl').length) return []
+  const bd = join(ld, 'box', 'impl')
+  return budget.with(join(bd, '.seq.lock'), () => unreadNotes(ld, 'impl').map((m) => {
+    const p = join(bd, seqName(m.seq))
     renameSync(p, p.replace(/\.json$/, '.drained'))
     return asObj(m.data)
-  })
+  }))
 }
 
 /**
@@ -171,7 +174,7 @@ export async function cmdSend(a: Args, ctx: Ctx): Promise<void> {
   const data = await parseData(a.data as string | null, () => readStdin())
   // A ready waits for the implementation agent's unread notes: it gets them instead, and sends again.
   if (a.box === 'review' && a.kind === 'ready') {
-    const notes = takeNotes(ctx, a.run, a.lane)
+    const notes = await takeNotes(ctx, a.run, a.lane, budget)
     if (notes.length) {
       out(ctx, { held: true, reason: 'nothing was sent: handle these operator notes, then run the same line again', notes })
       return

@@ -36,4 +36,6 @@ test("67. An operator note (lw note) reaches both lane agents: before the first 
     assert.match(prompt, /Never touch \(other sessions \/ owner decisions\): the billing module/)
   }
   assert.match(c.a.prompts[0], /a declined part also goes in your result summary/)
+  assert.deepEqual(c.a.log, ['declined: change the billing module too', 'ready: initial', 'ready: review-fix'])
+  assert.match(p3.res[0].summary, /declined operator note \(excluded\): change the billing module too/)
 })
