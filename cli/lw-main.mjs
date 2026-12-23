@@ -928,7 +928,7 @@ function refuseNewWork(ctx, run) {
 // src/cli/agents.ts
 import { readFileSync as readFileSync7, mkdirSync as mkdirSync10 } from "node:fs";
 import { createHash } from "node:crypto";
-import { basename as basename4, dirname as dirname5, join as join16 } from "node:path";
+import { basename as basename4, dirname as dirname6, join as join16 } from "node:path";
 
 // src/cli/io.ts
 import { mkdirSync as mkdirSync2 } from "node:fs";
@@ -966,7 +966,7 @@ function out(ctx, obj) {
 
 // src/cli/mailbox.ts
 import { mkdirSync as mkdirSync9, readFileSync as readFileSync6, renameSync as renameSync4 } from "node:fs";
-import { basename as basename3, dirname as dirname4, join as join15, resolve as resolve2 } from "node:path";
+import { basename as basename3, dirname as dirname5, join as join15, resolve as resolve2 } from "node:path";
 
 // src/shared/status.ts
 var TERMINAL_STATUSES = /* @__PURE__ */ new Set([
@@ -998,7 +998,7 @@ import { basename as basename2, join as join9 } from "node:path";
 
 // src/cli/coord.ts
 import { mkdirSync as mkdirSync5, rmSync as rmSync2, unlinkSync } from "node:fs";
-import { dirname as dirname3, join as join8, sep as sep2 } from "node:path";
+import { dirname as dirname4, join as join8, sep as sep2 } from "node:path";
 import { setTimeout as sleep4 } from "node:timers/promises";
 
 // src/cli/jobstop.ts
@@ -1184,7 +1184,7 @@ async function stopRunJobs(ctx, run) {
 
 // src/cli/plan.ts
 import { readFileSync as readFileSync3, rmSync, statSync } from "node:fs";
-import { join as join7 } from "node:path";
+import { dirname as dirname3, join as join7 } from "node:path";
 
 // src/shared/models.ts
 var LANE_MODEL_FIELDS = ["implModel", "implEffort", "reviewModel", "reviewEffort"];
@@ -1705,6 +1705,33 @@ function laneStates(ctx, run) {
   }
   return res;
 }
+function otherRunLanes(ctx, run) {
+  const root = dirname3(runDir(ctx, run));
+  const res = [];
+  for (const other of listSorted(root)) {
+    if (other === run || !fullmatch(NAME_RE, other)) continue;
+    if (!exists(join7(root, other, "plan.json")) || exists(join7(root, other, "STOP"))) continue;
+    const lanes = planLanes(runPlan(ctx, other)).filter(isObj).filter((l) => fullmatch(SLUG_RE, l.slug));
+    const states = laneStates(ctx, other);
+    const waitingForBase = readBaseRed(ctx, other)?.waiting ?? [];
+    const held = [];
+    for (const l of lanes) {
+      const slug = l.slug;
+      const st = states.get(slug) ?? {};
+      const status = pyTruthy(st.status) ? st.status : "";
+      const running2 = pyTruthy(st.claim) && !pyTruthy(asObj(st.claim).done) && !FINISHED.has(status);
+      if (!running2 && (SATISFIED.has(status) || !(pyTruthy(st.pr) || pyTruthy(st.head)))) continue;
+      held.push({ name: `${other}/${slug}`, span: withTouched(l, st), running: running2, waitsForBase: waitingForBase.includes(slug) });
+    }
+    if (held.some((h) => h.running)) res.push(...held);
+  }
+  return res;
+}
+function blockerStatus(ctx, run, stateOf, blocker) {
+  const [other, slug] = blocker.split("/");
+  const st = slug === void 0 ? stateOf.get(blocker) : asObj(readJson(join7(dirname3(runDir(ctx, run)), check(other, NAME_RE, "run id"), "lanes", check(slug, SLUG_RE, "lane slug"), "state.json"), {}));
+  return st?.status;
+}
 async function cmdReleaseWorker(a, ctx) {
   check(a.worker, NAME_RE, "worker");
   refuseNewWork(ctx, a.run);
@@ -1754,6 +1781,8 @@ async function claimOnce(a, ctx, plan, retry, holding, budget, red) {
   const order = new Map([...by.keys()].map((s, i) => [s, i]));
   const span = (s) => withTouched(by.get(s), state(s));
   const holds = (s) => !SATISFIED.has(status(s)) && !running2.includes(s) && (pyTruthy(state(s).pr) || pyTruthy(state(s).head));
+  const others = otherRunLanes(ctx, a.run);
+  const onOtherRun = /* @__PURE__ */ new Set();
   const memoDead = /* @__PURE__ */ new Map();
   const memoHeld = /* @__PURE__ */ new Map();
   const dead = (d) => {
@@ -1824,12 +1853,20 @@ async function claimOnce(a, ctx, plan, retry, holding, budget, red) {
       pending.push(s);
       continue;
     }
-    const blockers = [...running2, ...[...by.keys()].filter((h) => h !== s && holds(h) && !(holds(s) && order.get(s) < order.get(h)))];
+    const local = [...running2, ...[...by.keys()].filter((h) => h !== s && holds(h) && !(holds(s) && order.get(s) < order.get(h)))];
+    const foreign = others.filter((o) => (o.running || !holds(s)) && !(fixes(l) && o.waitsForBase));
+    const blockers = [
+      ...local.slice(0, running2.length).map((h) => ({ name: h, span: () => span(h), otherRun: false })),
+      ...foreign.filter((o) => o.running).map((o) => ({ name: o.name, span: () => o.span, otherRun: true })),
+      ...local.slice(running2.length).map((h) => ({ name: h, span: () => span(h), otherRun: false })),
+      ...foreign.filter((o) => !o.running).map((o) => ({ name: o.name, span: () => o.span, otherRun: false }))
+    ];
     let wait3 = null;
-    for (const b of red && fixes(l) ? blockers.filter((h) => !red.waiting.includes(h)) : blockers) {
-      const why = conflict(span(s), span(b));
+    for (const b of red && fixes(l) ? blockers.filter((h) => !red.waiting.includes(h.name)) : blockers) {
+      const why = conflict(span(s), b.span());
       if (why) {
-        wait3 = { lane: b, why };
+        wait3 = { lane: b.name, why };
+        if (b.otherRun) onOtherRun.add(s);
         break;
       }
     }
@@ -1857,7 +1894,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget, red) {
     if (v === void 0) {
       memoWaiting.set(s, false);
       const ds = depWaits.get(s);
-      v = waits.has(s) || ds !== void 0 && pending.includes(s) && ds.every((d) => pending.includes(d) && waiting(d) || stoppedHere(d));
+      v = waits.has(s) && !onOtherRun.has(s) || ds !== void 0 && pending.includes(s) && ds.every((d) => pending.includes(d) && waiting(d) || stoppedHere(d));
       memoWaiting.set(s, v);
     }
     return v;
@@ -1878,6 +1915,7 @@ async function cmdClaim(a, ctx) {
   const retry = new Set(String(a.retry ?? "").split(",").filter((x) => x));
   const holding = new Set(String(a.holding ?? "").split(",").filter((x) => x && x !== "-"));
   const claimLock = join7(runDir(ctx, a.run), ".claim.lock");
+  const stateLock = join7(dirname3(runDir(ctx, a.run)), ".claims.lock");
   await budget.with(claimLock, () => recordDone(a, ctx, budget));
   if (a.record_only) {
     out(ctx, { recorded: true });
@@ -1891,7 +1929,7 @@ async function cmdClaim(a, ctx) {
       return;
     }
     const red = await refreshBaseRed(ctx, a.run);
-    const res = await budget.with(claimLock, () => claimOnce(a, ctx, plan, retry, holding, budget, red));
+    const res = await budget.with(stateLock, () => budget.with(claimLock, () => claimOnce(a, ctx, plan, retry, holding, budget, red)));
     if (res) {
       out(ctx, res);
       return;
@@ -2042,13 +2080,13 @@ function stopBanner(state, paths, cwd = process.cwd()) {
   if (!stopping.length) return "";
   const want = paths.filter((p) => p).map((p) => resolvePath(p, cwd));
   for (const stop of stopping) {
-    const runDir2 = dirname3(stop);
+    const runDir2 = dirname4(stop);
     for (const st of globSorted(runDir2, "lanes/*/state.json")) {
       const data = readJson(st, {});
       const wt = data !== null && typeof data === "object" && !Array.isArray(data) ? data.worktree : null;
       if (!wt || typeof wt !== "string") continue;
-      const lane2 = dirname3(st).split(sep2).pop();
-      for (const cand of [wt, join8(dirname3(wt), reviewWorktreeName(lane2))]) {
+      const lane2 = dirname4(st).split(sep2).pop();
+      for (const cand of [wt, join8(dirname4(wt), reviewWorktreeName(lane2))]) {
         const c = resolvePath(cand, cwd);
         if (want.some((w) => w === c || w.startsWith(c + sep2))) {
           const run = runDir2.split(sep2).pop();
@@ -3372,7 +3410,7 @@ function allStates(ctx, run) {
   const res = [];
   for (const sd of globSorted(join15(runDir(ctx, run), "lanes"), "*/state.json")) {
     const st = readJson(sd, null);
-    if (pyTruthy(st)) res.push([basename3(dirname4(sd)), asObj(st)]);
+    if (pyTruthy(st)) res.push([basename3(dirname5(sd)), asObj(st)]);
   }
   return res;
 }
@@ -3395,7 +3433,7 @@ async function cmdStatus(a, ctx) {
   for (const [slug, st] of states) {
     const w = asObj(st.waits_on);
     const blocker = String(w.lane ?? "");
-    if (blocker && !FINISHED.has(st.status) && !SATISFIED.has(stateOf.get(blocker)?.status)) {
+    if (blocker && !FINISHED.has(st.status) && !SATISFIED.has(blockerStatus(ctx, a.run, stateOf, blocker))) {
       waitsOn[slug] = `${blocker}: ${pyStr(w.why ?? "")}`;
     }
     const l = by.get(slug);
@@ -3411,7 +3449,7 @@ async function cmdStatus(a, ctx) {
   if (Object.keys(retired).length) res.retired_brokers = retired;
   const unread = {};
   for (const nd of globSorted(join15(runDir(ctx, a.run), "lanes"), "*/notes")) {
-    const ld = dirname4(nd);
+    const ld = dirname5(nd);
     const boxes = /* @__PURE__ */ new Map();
     for (const box of NOTE_BOXES) {
       for (const msg of unreadNotes(ld, box)) {
@@ -3428,7 +3466,7 @@ async function cmdStatus(a, ctx) {
 }
 
 // src/cli/agents.ts
-var pluginAgents = (cliPath) => join16(dirname5(dirname5(cliPath)), "agents");
+var pluginAgents = (cliPath) => join16(dirname6(dirname6(cliPath)), "agents");
 function agentFront(text) {
   const m = /^---\n([\s\S]*?)\n---/.exec(text);
   const res = {};
@@ -5076,7 +5114,7 @@ async function cmdMetrics(a, ctx) {
 
 // src/cli/profile.ts
 import { mkdirSync as mkdirSync14, readFileSync as readFileSync12 } from "node:fs";
-import { basename as basename6, dirname as dirname6, isAbsolute as isAbsolute2, join as join23 } from "node:path";
+import { basename as basename6, dirname as dirname7, isAbsolute as isAbsolute2, join as join23 } from "node:path";
 var isObj4 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function readText2(path) {
   try {
@@ -5088,8 +5126,8 @@ function readText2(path) {
 var stripNewlines = (s) => s.replace(/^\n+|\n+$/g, "");
 function resolveProfile(file2, cliPath, cwd = process.cwd()) {
   const f = resolvePath(file2, cwd);
-  const dir = dirname6(f);
-  const proj = basename6(dir) === ".lanewright" ? dirname6(dir) : dir;
+  const dir = dirname7(f);
+  const proj = basename6(dir) === ".lanewright" ? dirname7(dir) : dir;
   let raw;
   try {
     raw = JSON.parse(readText2(f));
@@ -5327,10 +5365,10 @@ import { existsSync as existsSync2, readdirSync as readdirSync7, readFileSync as
 import { join as join24 } from "node:path";
 var RUNNING = /* @__PURE__ */ new Set(["active", "claimed"]);
 var str = (v) => v === null || v === void 0 ? "" : pyStr(v);
-function snapshot(st, stateOf, retries) {
+function snapshot(ctx, run, st, stateOf, retries) {
   const w = asObj(st.waits_on);
   const blocker = str(w.lane);
-  const waiting = blocker && !FINISHED.has(st.status) && !SATISFIED.has(stateOf.get(blocker)?.status);
+  const waiting = blocker && !FINISHED.has(st.status) && !SATISFIED.has(blockerStatus(ctx, run, stateOf, blocker));
   return {
     status: unclaimed(st) ? "" : str(pyGet(st, "status", "active")),
     pr: str(st.pr),
@@ -5361,13 +5399,13 @@ function mergeRetries(ctx, run) {
   }
   return by;
 }
-function diff(states, cursor, retries) {
+function diff(ctx, run, states, cursor, retries) {
   const stateOf = new Map(states);
   const changes = [];
   const next = {};
   for (const [slug, st] of states) {
     const laneRetries = retries.get(slug) ?? [];
-    const now = snapshot(st, stateOf, laneRetries);
+    const now = snapshot(ctx, run, st, stateOf, laneRetries);
     const was = asObj(cursor[slug]);
     const known = typeof was.retries === "string" ? was.retries.split(",") : laneRetries.map((r) => r.id);
     const fresh = laneRetries.filter((r) => !known.includes(r.id));
@@ -5395,7 +5433,7 @@ async function cmdWatch(a, ctx) {
     const found = await budget.with(join24(runDir(ctx, a.run), "watch.lock"), () => {
       const states = allStates(ctx, a.run);
       const cursor = asObj(readJson(cursorFile, {}));
-      const { changes, next } = diff(states, cursor, mergeRetries(ctx, a.run));
+      const { changes, next } = diff(ctx, a.run, states, cursor, mergeRetries(ctx, a.run));
       const red = readBaseRed(ctx, a.run);
       if (red) {
         next["@base_red"] = red.since;

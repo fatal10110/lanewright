@@ -22,18 +22,23 @@ class HoldCase extends Case {
     this.env.LW_POLL = '0.05'
   }
 
-  plan(lanes: unknown[]) {
-    writeJson(join(this.state, 'r', 'plan.json'), { lanes })
+  plan(lanes: unknown[], run = 'r') {
+    mkdirSync(join(this.state, run), { recursive: true })
+    writeJson(join(this.state, run, 'plan.json'), { lanes })
   }
 
   claim(worker = 'w1', ...extra: string[]): Json {
-    return this.cli(['claim', '--run', 'r', '--worker', worker, '--wait', '0', ...extra])
+    return this.claimIn('r', worker, ...extra)
+  }
+
+  claimIn(run: string, worker = 'w1', ...extra: string[]): Json {
+    return this.cli(['claim', '--run', run, '--worker', worker, '--wait', '0', ...extra])
   }
 
   /** Write a lane's state as the other commands leave it. */
-  put(slug: string, st: Record<string, unknown>) {
-    mkdirSync(join(this.state, 'r', 'lanes', slug), { recursive: true })
-    writeJson(join(this.state, 'r', 'lanes', slug, 'state.json'), { lane: slug, ...st })
+  put(slug: string, st: Record<string, unknown>, run = 'r') {
+    mkdirSync(join(this.state, run, 'lanes', slug), { recursive: true })
+    writeJson(join(this.state, run, 'lanes', slug, 'state.json'), { lane: slug, ...st })
   }
 
   st(slug: string): Json {
@@ -178,4 +183,57 @@ test('a lane behind a dep that ended stopped in this epoch waits: the claim ends
     'b and c are neither skipped nor claimed forever')
   assert.equal(c.st('b').status, undefined, 'b stays pending')
   assert.equal(c.claim('w1', '--epoch', '2').lane, 'a', 'a relaunch resumes the stopped lane')
+})
+
+/** Run `old` with lane `a` claimed (so under way) and run `r` with lane `b` on the same files. */
+function twoRuns(t: TestContext): HoldCase {
+  const c = new HoldCase(t)
+  c.plan([lane('a', { touches: ['src/a'] })], 'old')
+  c.plan([lane('b', { touches: ['src/a/x.ts'] })])
+  assert.equal(c.claimIn('old').lane, 'a')
+  return c
+}
+
+test('a lane overlapping the running lane of another run waits, and is granted once that lane landed', (t) => {
+  const c = twoRuns(t)
+  assert.deepEqual(c.claim(), { wait: true }, 'not done: the worker stays while the other lane runs')
+  assert.deepEqual(c.cli(['status', '--run', 'r']).waits_on, { b: 'old/a: touches src/a/x.ts ~ src/a' })
+  c.cli(['state', '--run', 'old', '--lane', 'a', '--set', 'status=merged'])
+  assert.equal(c.cli(['status', '--run', 'r']).waits_on, undefined, 'a landed holder is no longer reported')
+  assert.equal(c.claim().lane, 'b')
+})
+
+test('the block works both ways, and a lane that overlaps nothing is granted', (t) => {
+  const c = twoRuns(t)
+  c.plan([lane('b', { touches: ['src/a'] }), lane('d', { touches: ['docs'] })])
+  assert.equal(c.claim().lane, 'd')
+  c.plan([lane('a', { touches: ['src/a'] }), lane('e', { touches: ['docs'] })], 'old')
+  assert.deepEqual(c.claimIn('old', 'w2'), { wait: true })
+  assert.deepEqual(c.cli(['status', '--run', 'old']).waits_on, { e: 'r/d: touches docs ~ docs' })
+})
+
+test("another run's unlanded PR holds while that run is under way, and this epoch ends on it", (t) => {
+  const c = twoRuns(t)
+  c.plan([lane('a', { touches: ['docs'] }), lane('p', { touches: ['src/a'] })], 'old')
+  c.put('p', { status: 'ready', pr: 7, claim: { worker: 'w9', epoch: '0', done: true } }, 'old')
+  assert.deepEqual(c.claim(), { done: true, skipped: [], waiting_owner: [], waiting_on: ['b waits on old/p: touches src/a/x.ts ~ src/a'] })
+})
+
+test('a run with a STOP or nothing under way holds nothing', (t) => {
+  const c = twoRuns(t)
+  writeFileSync(join(c.state, 'old', 'STOP'), '')
+  assert.equal(c.claim().lane, 'b', 'stopped')
+
+  const d = new HoldCase(t)
+  d.plan([lane('a', { touches: ['src/a'] })], 'old')
+  d.put('a', { status: 'merge_blocked', pr: 7, claim: { worker: 'w9', epoch: '0', done: true } }, 'old')
+  d.plan([lane('b', { touches: ['src/a'] })])
+  assert.equal(d.claim().lane, 'b', 'ended')
+})
+
+test("a base fix does not wait on another run's lane that waits for the green base", (t) => {
+  const c = twoRuns(t)
+  c.plan([lane('b', { touches: ['src/a'], fixesBase: true })])
+  writeJson(join(c.state, 'old', 'base-red.json'), { since: 1, base: 'main', sha: 'abc', checks: ['ci'], waiting: ['a'], checked_at: 1 })
+  assert.equal(c.claim().lane, 'b')
 })

@@ -4,13 +4,13 @@
 // Slugs may look numeric (`101`), so every slug-keyed table is a Map: a plain object would list
 // such keys first and change which cycle or level order is reported.
 import { readFileSync, rmSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DEAD, FINISHED, SATISFIED, TERMINAL_STATUSES, WAITING } from '../shared/status.ts'
 import { EFFORTS, laneExecutors, resolveLaneModels } from '../shared/models.ts'
 import { BRANCH_RE, INTEGRATE_MODES, NAME_RE, SLUG_RE, claimGrant, fullmatch, laneBranch, normalizeGates } from '../shared/names.ts'
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
-import { refreshBaseRed } from './basered.ts'
+import { readBaseRed, refreshBaseRed } from './basered.ts'
 import type { BaseRed } from './basered.ts'
 import type { Config } from './config.ts'
 import { CliError } from './errors.ts'
@@ -390,6 +390,48 @@ function laneStates(ctx: Ctx, run: unknown): Map<string, Obj> {
   return res
 }
 
+/** A lane of another run that a claim respects; `name` is `<run>/<slug>`, `span` its plan entry with its touched paths. */
+interface Foreign { name: string, span: Obj, running: boolean, waitsForBase: boolean }
+
+/**
+ * The lanes of the other runs in this state directory that hold files now (#168): the running ones
+ * and those with an unlanded PR or head, of every run that has a running lane and no STOP. A run
+ * with nothing running holds nothing, so an ended or abandoned run never blocks a later one. Reads
+ * only.
+ */
+function otherRunLanes(ctx: Ctx, run: unknown): Foreign[] {
+  const root = dirname(runDir(ctx, run))
+  const res: Foreign[] = []
+  for (const other of listSorted(root)) {
+    if (other === run || !fullmatch(NAME_RE, other)) continue
+    if (!exists(join(root, other, 'plan.json')) || exists(join(root, other, 'STOP'))) continue
+    const lanes = planLanes(runPlan(ctx, other)).filter(isObj).filter((l) => fullmatch(SLUG_RE, l.slug))
+    const states = laneStates(ctx, other)
+    const waitingForBase = readBaseRed(ctx, other)?.waiting ?? []
+    const held: Foreign[] = []
+    for (const l of lanes) {
+      const slug = l.slug as string
+      const st = states.get(slug) ?? {}
+      const status = pyTruthy(st.status) ? st.status as string : ''
+      // Any epoch: the other run's epochs say nothing about this one's.
+      const running = pyTruthy(st.claim) && !pyTruthy(asObj(st.claim).done) && !FINISHED.has(status)
+      if (!running && (SATISFIED.has(status) || !(pyTruthy(st.pr) || pyTruthy(st.head)))) continue
+      held.push({ name: `${other}/${slug}`, span: withTouched(l, st), running, waitsForBase: waitingForBase.includes(slug) })
+    }
+    if (held.some((h) => h.running)) res.push(...held)
+  }
+  return res
+}
+
+/** The saved status of the lane a `waits_on` names: a slug of this run, or `<run>/<slug>` of another. */
+export function blockerStatus(ctx: Ctx, run: unknown, stateOf: ReadonlyMap<string, Obj>, blocker: string): string {
+  const [other, slug] = blocker.split('/')
+  const st = slug === undefined
+    ? stateOf.get(blocker)
+    : asObj(readJson(join(dirname(runDir(ctx, run)), check(other, NAME_RE, 'run id'), 'lanes', check(slug, SLUG_RE, 'lane slug'), 'state.json'), {}))
+  return st?.status as string
+}
+
 /** A worker (re)starts: the lanes its earlier instance claimed in this epoch become claimable. */
 export async function cmdReleaseWorker(a: Args, ctx: Ctx): Promise<void> {
   check(a.worker, NAME_RE, 'worker')
@@ -461,6 +503,9 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
   // A lane holds its touches and hot group while it has a PR (or a pushed head) that has not landed,
   // whether it runs or not: an overlapping lane claimed now would start from a base without it.
   const holds = (s: string) => !SATISFIED.has(status(s)) && !running.includes(s) && (pyTruthy(state(s).pr) || pyTruthy(state(s).head))
+  const others = otherRunLanes(ctx, a.run)
+  // Lanes waiting on a lane another run is working on: this epoch goes on until it ends.
+  const onOtherRun = new Set<string>()
   const memoDead = new Map<string, boolean>()
   const memoHeld = new Map<string, boolean>()
 
@@ -545,14 +590,23 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
       continue
     }
     // Overlap: with a running lane, or with a lane that holds an open PR. Two holders do not wait on
-    // each other: the one earlier in the plan goes first.
-    const blockers = [...running, ...[...by.keys()].filter((h) => h !== s && holds(h) && !(holds(s) && order.get(s)! < order.get(h)!))]
-    let wait: Obj | null = null
+    // each other: the one earlier in the plan goes first. Lanes of other runs count the same way, and
+    // two holders of different runs (no plan order between them) both go once nothing runs.
+    const local = [...running, ...[...by.keys()].filter((h) => h !== s && holds(h) && !(holds(s) && order.get(s)! < order.get(h)!))]
     // The lanes waiting for a green base cannot land before its fix: the fix does not wait on them.
-    for (const b of red && fixes(l) ? blockers.filter((h) => !red.waiting.includes(h)) : blockers) {
-      const why = conflict(span(s), span(b))
+    const foreign = others.filter((o) => (o.running || !holds(s)) && !(fixes(l) && o.waitsForBase))
+    const blockers = [
+      ...local.slice(0, running.length).map((h) => ({ name: h, span: () => span(h), otherRun: false })),
+      ...foreign.filter((o) => o.running).map((o) => ({ name: o.name, span: () => o.span, otherRun: true })),
+      ...local.slice(running.length).map((h) => ({ name: h, span: () => span(h), otherRun: false })),
+      ...foreign.filter((o) => !o.running).map((o) => ({ name: o.name, span: () => o.span, otherRun: false })),
+    ]
+    let wait: Obj | null = null
+    for (const b of red && fixes(l) ? blockers.filter((h) => !red.waiting.includes(h.name)) : blockers) {
+      const why = conflict(span(s), b.span())
       if (why) {
-        wait = { lane: b, why }
+        wait = { lane: b.name, why }
+        if (b.otherRun) onOtherRun.add(s)
         break
       }
     }
@@ -587,7 +641,7 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
     if (v === undefined) {
       memoWaiting.set(s, false) // a dep cycle never counts as waiting
       const ds = depWaits.get(s)
-      v = waits.has(s) || (ds !== undefined && pending.includes(s) && ds.every((d) => (pending.includes(d) && waiting(d)) || stoppedHere(d)))
+      v = (waits.has(s) && !onOtherRun.has(s)) || (ds !== undefined && pending.includes(s) && ds.every((d) => (pending.includes(d) && waiting(d)) || stoppedHere(d)))
       memoWaiting.set(s, v)
     }
     return v
@@ -617,6 +671,9 @@ export async function cmdClaim(a: Args, ctx: Ctx): Promise<void> {
   const retry = new Set(String(a.retry ?? '').split(',').filter((x) => x))
   const holding = new Set(String(a.holding ?? '').split(',').filter((x) => x && x !== '-'))
   const claimLock = join(runDir(ctx, a.run), '.claim.lock')
+  // Claims of different runs in one state directory go one at a time, so two never grant
+  // overlapping lanes at once. Taken before the run's own lock.
+  const stateLock = join(dirname(runDir(ctx, a.run)), '.claims.lock')
   // Finished lanes are recorded first, whatever happens next (a STOP included).
   await budget.with(claimLock, () => recordDone(a, ctx, budget))
   if (a.record_only) {
@@ -632,7 +689,8 @@ export async function cmdClaim(a: Args, ctx: Ctx): Promise<void> {
       return
     }
     const red = await refreshBaseRed(ctx, a.run)
-    const res = await budget.with(claimLock, () => claimOnce(a, ctx, plan, retry, holding, budget, red))
+    const res = await budget.with(stateLock, () =>
+      budget.with(claimLock, () => claimOnce(a, ctx, plan, retry, holding, budget, red)))
     if (res) {
       out(ctx, res)
       return

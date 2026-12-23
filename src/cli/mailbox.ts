@@ -16,7 +16,7 @@ import { logStateChange } from './metrics.ts'
 import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { stopLaneJobs } from './jobstop.ts'
-import { boundTouched, outsideTouches, planLanes, runPlan } from './plan.ts'
+import { blockerStatus, boundTouched, outsideTouches, planLanes, runPlan } from './plan.ts'
 import { parseData, parseSets, pyEq, pyGet, pyJson, pySortKeys, pyStr, pyTruthy } from './pycompat.ts'
 import { LockBudget, nowRounded, nowSecs, poll, sharedWait, waitSecs } from './wait.ts'
 
@@ -314,7 +314,7 @@ export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
   for (const [slug, st] of states) {
     const w = asObj(st.waits_on)
     const blocker = String(w.lane ?? '')
-    if (blocker && !FINISHED.has(st.status as string) && !SATISFIED.has(stateOf.get(blocker)?.status as string)) {
+    if (blocker && !FINISHED.has(st.status as string) && !SATISFIED.has(blockerStatus(ctx, a.run, stateOf, blocker))) {
       waitsOn[slug] = `${blocker}: ${pyStr(w.why ?? '')}`
     }
     const l = by.get(slug)

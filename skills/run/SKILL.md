@@ -99,6 +99,8 @@ Load only the issues or tasks the user put in scope. Rules:
   registry or golden): lanes that overlap never run at the same time, and a lane whose PR is open
   but not merged (`ready`, `merge_blocked`, `awaiting_owner`, ...) keeps holding them until it lands.
   The paths a lane actually changed (`lw touched`, run after each push) count as its touches too.
+  This holds across runs in one state directory (give their lanes different slugs: branch and
+  worktree names come from the slug).
 - Leave out items that need an owner decision, are blocked, belong to another session's
   uncommitted work, or are trackers. Put them in `exclusions` and list them for the user.
 - An audit-only lane (close done issues, file follow-ups) says so in `note`; it ends `no_change`.
@@ -224,7 +226,10 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   limit, see Step 4; listed until it is relaunched) and `base_red` (`base`, `commit`, `checks`,
   `waiting`: the base branch is red; see below) and `unread_notes` (operator notes a lane's `impl`
   or `review` agent has not read). A lane whose deps wait on an overlap waits with them: the epoch
-  ends with both in the claim's `waiting_on`. Each lane directory
+  ends with both in the claim's `waiting_on`. A holder in another run is named `<run>/<lane>`; only
+  a run with a lane under way and no `STOP` holds anything, and its workers keep polling while that
+  lane runs. A run whose session died without a stop still looks running: `lw stop --run <old run>`
+  releases what it holds. Each lane directory
   (`<state>/<run>/lanes/<slug>/`) holds `brief.md`, `worklog.md`, `reviews/r<N>.md`, `ci/c<N>.md`
   `notes/` and the mailboxes.
 - **Note to a lane.** `lw note --run <run> --lane <slug> --text "..."` (or `--file <path>`) tells a
