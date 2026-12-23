@@ -99,7 +99,7 @@ where the object is {"status":"${statuses}","merge_sha":"","file":"","head":"","
     : `2. Update: only when pr-state shows behind_by > 0: ${update} behind_by 0: continue.`
   // Comes before the refusal rules: GitHub refuses an out-of-date branch like other branch protection.
   const outdated = required
-    ? ` Before you apply the next two rules to a failed merge call: if that pr-state shows "mergeable_state": "dirty", answer conflict. If it shows behind_by > 0 and either "mergeable_state": "behind" or the error says the head branch is not up to date or out of date, or that a required status check is expected, GitHub needs the update: run step 2's update-branch call now, whatever mergeable_state reads, and go on from step 1 (these count in the same at most 3 times).`
+    ? ` Before you apply the next two rules to a failed merge call: if that pr-state shows "mergeable_state": "dirty", answer conflict. If it shows behind_by > 0 and either "mergeable_state": "behind" or the error says the head branch is not up to date or out of date, GitHub needs the update: run step 2's update-branch call now, whatever mergeable_state reads, and go on from step 1 (these count in the same at most 3 times).`
     : ''
   if (LOCAL) return `${head}
 This run is local: no remote, no PR. The lane branch ${branch} lives in ${ROOT}; it lands on the local branch ${BASE}.

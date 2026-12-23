@@ -30,6 +30,8 @@ test('64b. updateBranch required: a lane GitHub refuses as behind is updated.', 
   assert.ok(at > 0 && at < merge.indexOf('answer merge_blocked with notes "merge refused'))
   assert.ok(merge.includes('not up to date or out of date') && merge.includes('"dirty", answer conflict'))
   assert.ok(!merge.includes('or "not up to date": back to step 1'))
+  // A missing required check is a branch-protection refusal (merge_blocked), not a reason to update.
+  assert.ok(!merge.includes('required status check is expected'))
 })
 
 test('64c. updateBranch required in a pr-only run: only mergeable_state asks for the update.', async () => {
