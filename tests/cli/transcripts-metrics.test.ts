@@ -105,7 +105,7 @@ test('the table of a fixture run matches the hand count, each response once', (t
   assert.equal(r.agents, 2)
   assert.deepEqual(r.skipped, { other_runs: 2, no_run: 1 })
   assert.equal(r.responses, 6)
-  assert.deepEqual(r.weights, { input: 1, cache_read: 0.1, cache_write: 1.25, output: 5 })
+  assert.deepEqual(r.weights, { input: 1, cache_read: 0.1, cache_write: 1.25, cache_write_1h: 2, output: 5 })
   assert.equal(r.total.weighted, 6011.5)
   assert.deepEqual(r.roles.map((x: Json) => x.role), ['impl', 'review'])
   const impl = role(r, 'impl')
@@ -216,7 +216,7 @@ test('lw profile checks the pricing field and keeps it in the resolved profile',
   const ok = errors({ 'model-a': { input: 3, output: 15, cacheRead: 0.3 } })
   assert.deepEqual(ok[1], [])
   assert.deepEqual(ok[0].pricing, { 'model-a': { input: 3, output: 15, cacheRead: 0.3 } })
-  const want = 'pricing maps a model name to its prices per million tokens: {"input": n, "output": n, "cacheRead": n} and optionally "cacheWrite" (default 1.25 times input), numbers of at least 0'
+  const want = 'pricing maps a model name to its prices per million tokens: {"input": n, "output": n, "cacheRead": n} and optionally "cacheWrite" (5-minute cache write, default 1.25 times input) and "cacheWrite1h" (1-hour cache write, default "cacheWrite" when set, else 2 times input), numbers of at least 0'
   for (const bad of [[], { 'model-a': 3 }, { 'model-a': { input: 3 } }, { 'model-a': { input: 3, output: 15 } }, { 'model-a': { input: -1, output: 1 } }, { 'model-a': { input: '3', output: 1 } }, { 'model-a': { input: 3, output: 1, extra: 1 } }]) {
     assert.deepEqual(errors(bad)[1], [want])
   }
