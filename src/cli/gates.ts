@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { NAME_RE, SLUG_RE, gateWorktreeName } from '../shared/names.ts'
+import { CLOSING_GATE, NAME_RE, SLUG_RE, gateWorktreeName } from '../shared/names.ts'
 import type { GateSpec } from '../shared/names.ts'
 import type { Args } from './args.ts'
 import { brokerAlive, reqDir } from './brokers.ts'
@@ -13,12 +13,15 @@ import { ciPollSecs, pollSecs } from './config.ts'
 import { CliError } from './errors.ts'
 import { exists, readJson, writeAtomic } from './fsx.ts'
 import { stopGate, stopGates } from './gatestop.ts'
-import { branchOf, cleanUpdate, fetchOrigin, git, isLocal, runGates, worktreesRoot } from './git.ts'
-import { checkSummary, isGhFailure, keepBrokerAlive, unresolvedThreads } from './github.ts'
+import { branchOf, cleanUpdate, fetchOrigin, git, isLocal, laneState, runGates, worktreesRoot } from './git.ts'
+import { checkSummary, closingRefs, defuse, ghRepo, isGhFailure, keepBrokerAlive, mergeTexts, openIssue, unresolvedThreads } from './github.ts'
+import type { IssueRef } from './github.ts'
 import { check, laneDir, out, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
+import { laneIssues } from './landed.ts'
 import { asObj, isObj, updateState } from './mailbox.ts'
 import type { Obj } from './mailbox.ts'
+import { planLanes, runPlan } from './plan.ts'
 import { pidAlive, procStarted, shellQuote, spawnDetached } from './proc.ts'
 import { pyJson, pyRepr, pySplitlines, pyStr, pyTruthy } from './pycompat.ts'
 import { LockBudget, nowRounded, nowSecs, waitSecs } from './wait.ts'
@@ -33,6 +36,7 @@ export function gateSpec(ctx: Ctx, run: unknown, name: string): GateSpec {
   const gates = runGates(ctx, run)
   const g = gates.find((x) => x.name === name)
   if (g) return g
+  if (name === CLOSING_GATE) return { name, kind: CLOSING_GATE }
   throw new CliError(`unknown gate ${pyRepr(name)}; this run's gates: ${gates.map((x) => pyStr(x.name)).join(', ') || 'none'}`)
 }
 
@@ -67,6 +71,44 @@ async function gateCi(a: Args, ctx: Ctx): Promise<GateResult> {
 async function gateThreads(a: Args, ctx: Ctx): Promise<GateResult> {
   const open = unresolvedThreads(ctx, a.pr as number)
   return open.length ? { state: 'fail', threads: open } : { state: 'pass' }
+}
+
+/**
+ * Would the merge close an issue the lane must leave open? It may close its plan issues and the ones
+ * it recorded (`lw state --set closes=n,n`). An unexpected one in the description fails the gate: the
+ * description can be edited. One only in the squash commit's default message cannot be fixed without
+ * rewriting pushed commits, so the gate passes with `merge_args`, a message that no longer closes it.
+ */
+async function gateClosing(a: Args, ctx: Ctx): Promise<GateResult> {
+  const lane = a.lane as string
+  const planned = laneIssues(ctx, a.run, lane)
+  const recorded = (String(laneState(ctx, a.run, lane).closes ?? '').match(/\d+/g) ?? []).map(Number)
+  const allowed = new Set<IssueRef>([...planned, ...recorded])
+  // Without a plan there is nothing to compare with (a gate run by hand).
+  if (!planLanes(runPlan(ctx, a.run)).map(asObj).some((l) => l.slug === lane)) return { state: 'pass', notes: 'the run has no plan for this lane: not checked' }
+  const { description, title, message } = mergeTexts(ctx, a.pr as number)
+  const known = new Map<IssueRef, boolean>()
+  const unexpected = (refs: IssueRef[]) => [...new Set(refs)].filter((r) => {
+    if (allowed.has(r)) return false
+    if (!known.has(r)) known.set(r, openIssue(ctx, r))
+    return known.get(r)
+  })
+  const list = (refs: IssueRef[]) => refs.map((r) => (typeof r === 'number' ? `#${r}` : r)).join(', ')
+  const bad = unexpected(description)
+  if (bad.length) {
+    return { state: 'fail', issues: bad, notes: `${CLOSING_GATE}: the PR description would close ${list(bad)}, which this lane must leave open: edit the description (Part of, or leaves it open; no closing keyword before the number, not even negated)` }
+  }
+  const repo = ghRepo(ctx)
+  const inMessage = unexpected(closingRefs(`${title}\n${message}`, repo))
+  if (!inMessage.length) return { state: 'pass' }
+  const d = join(laneDir(ctx, a.run, lane), 'gates')
+  mkdirSync(d, { recursive: true })
+  const args = Object.entries({ commit_title: title, commit_message: message }).map(([field, text]) => {
+    const f = join(d, `${CLOSING_GATE}-${(a.head as string).slice(0, 12)}.${field}`)
+    writeAtomic(f, defuse(text, repo, new Set(inMessage)))
+    return `-F ${shellQuote(`${field}=@${f}`)}`
+  })
+  return { state: 'pass', issues: inMessage, merge_args: args.join(' '), notes: `${CLOSING_GATE}: the default squash message would close ${list(inMessage)}: merge with merge_args, or edit the message when merging by hand` }
 }
 
 function readLines(p: string): string[] {
@@ -183,9 +225,10 @@ export const GATE_FNS: Readonly<Record<string, GateFn>> = {
   threads: (a, ctx) => gateThreads(a, ctx),
   local: gateLocal,
   'owner-approval': (a, ctx) => gateOwner(a, ctx),
+  [CLOSING_GATE]: (a, ctx) => gateClosing(a, ctx),
 }
 
-const onGitHub = (g: GateSpec) => g.kind === 'ci' || g.kind === 'threads'
+const onGitHub = (g: GateSpec) => g.kind === 'ci' || g.kind === 'threads' || g.kind === CLOSING_GATE
 
 /**
  * Run the named gates on a head until they all pass, one fails, or --wait runs out.
@@ -223,6 +266,8 @@ export async function cmdGate(a: Args, ctx: Ctx): Promise<void> {
       for (const g of specs) {
         const fn = GATE_FNS[g.kind as string]
         if (!fn) throw new CliError(`gate ${pyRepr(g.name)}: unknown kind ${pyRepr(g.kind)}`)
+        // Read the description once, when nothing before it is still running: right before the merge.
+        if (g.kind === CLOSING_GATE && pending) continue
         const r0 = await fn(a, ctx, g, !localBusy)
         localBusy = localBusy || (g.kind === 'local' && r0.state === 'pending')
         const r: GateResult = { ...r0, gate: g.name, kind: g.kind }

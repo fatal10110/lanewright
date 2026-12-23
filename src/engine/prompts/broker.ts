@@ -1,5 +1,6 @@
 // Prompts: the brokers' take, helper, deliver and merge agents.
 import { BRANCH, LANE_DIR, fill, issuesText, laneGates, prNumberNote, type RunConfig } from '../context.ts'
+import { CLOSING_GATE } from '../../shared/names.ts'
 import { lw } from '../lw.ts'
 import { BOOKKEEPING } from './coord.ts'
 import { DELIVER_WRITES, HELPER_READS } from '../../shared/protocol.ts'
@@ -57,6 +58,8 @@ export function mergePrompt(c: RunConfig, ev: any, L: any, how = 'merge') {
   const branch = BRANCH(c, L)
   const D = LANE_DIR(c, slug)
   const gates = laneGates(c, L).filter((n: any) => how !== 'gate' || GATES.find((g: any) => g.name === n).kind !== 'owner-approval')
+    // Last, so it reads the PR right before the merge.
+    .concat(LOCAL || laneGates(c, L).includes(CLOSING_GATE) ? [] : [CLOSING_GATE])
   const landing = how === 'gate' ? 'gate' : LOCAL ? 'local' : MODE === 'pr-only' ? 'pr-only' : 'squash'
   const statuses = (landing === 'gate' || landing === 'pr-only' ? (LOCAL ? ['ready'] : ['ready', 'merged']) : ['merged']).concat(['conflict', 'ci_failed'], LOCAL ? [] : ['threads_open'], ['awaiting_owner', 'head_moved', 'merge_blocked', 'retry']).join('|')
   // An owner-approved lane lands by merging, or, in a pr-only run, by ending ready with its PR open.
@@ -73,7 +76,8 @@ This request came from the owner's approval (${slug}/owner): no lane agent waits
     ? `Gates (${gates.join(', ')}): ${gateCmd} ; while it prints state pending, run it again (at most ${gateRuns} runs, about ${Math.round(gateRuns * c.WAIT_SECS / 60)} min). On state pass go on.${LOCAL ? '' : ` Before any other answer from this step, ${prNow}.`} Still pending after the last run: answer retry. state error: run it once more, then answer retry. Any other state (a gate did not pass), by the failing gate's kind (field "kind"; its name is "gate", details in "result"):
    - kind owner-approval (state awaiting_owner): the lane needs the owner's approval of this head and has none: answer awaiting_owner with the gate's notes.
    - kind local: a local check failed. If its file (result.file) shows an infrastructure failure (the setup failed, a timeout, a missing tool) and you have not rerun it yet, run the gate command once more with --rerun added. Otherwise answer ci_failed with file = result.file and head = the head.
-   - kind threads: answer threads_open with notes = each open thread's where and url.
+   - kind threads: answer threads_open with notes = each open thread's where and url.${LOCAL ? '' : `
+   - kind ${CLOSING_GATE}: merging would close an issue the lane must leave open: answer threads_open with notes = result.notes.`}
    - kind ci: list the failing jobs and read their logs (gh run view <run-id> -R ${GH_REPO} --log-failed | tail -n 200). It is a flake only if the failing test has an open flaky-test issue (gh api -X GET search/issues -f q='repo:${GH_REPO} is:issue is:open flaky <TestName>') or it fails the same way on the latest ${BASE} CI run; then rerun the failed jobs once (gh run rerun <run-id> -R ${GH_REPO} --failed), comment the test name on that issue (or file one), and run the gates again. Otherwise write ${D}/ci/c<next number>.md (create the directory if needed) with the head sha, each failing check, the failing test names and about 40 log lines per failure, and answer ci_failed with file = that path and head = the sha. Checks that never start or fail for GitHub Actions infrastructure reasons (cancelled, queued > 30 min, runner errors) twice in a row: answer retry with notes "ci outage".${T.merge ? '\n   ' + fill(c, T.merge, L) : ''}`
     : 'Gates: this lane has none; go on.'
   const about = [`branch ${branch}`].concat(issuesText(L) ? [issuesText(L)] : []).join(', ')
@@ -104,7 +108,7 @@ PR state comes from a compact command (use it instead of polling gh pr view):
     ? `Never merge. ${recheck}Otherwise answer ready with head = the head that passed the gates and notes = the gate results (one line per gate).`
     : landing === 'pr-only'
     ? `This run leaves PRs open (pr-only): never merge. ${recheck}Otherwise, if the PR is a draft, mark it ready (${readyCmd}), and answer ready with head = the head that passed the gates.`
-    : `Merge: never edit the PR title or body (its Closes/Part of lines are the implementation agent's decision). If the PR is a draft, mark it ready (${readyCmd}). gh api -X PUT repos/${GH_REPO}/pulls/<pr>/merge -f merge_method=squash -f sha=<the head that passed the gates> . "Head branch was modified" or "not up to date": back to step 1, still with the requested head (at most 3 times; after that, answer retry with the error in notes). If the merge call fails for any reason, first run pr-state again: if it now prints "merged": true (someone merged the PR while the gates ran), go to step 5; if it prints "state": "closed" with "merged": false, answer merge_blocked with notes "PR closed without merging". If the permission system denies the merge call itself (the tool call is refused, or the merge endpoint answers 403/405 for permissions or branch protection: a required review or status check, a rule, a protected branch, a merge method not allowed), do not try another route: answer merge_blocked with notes "merge refused: <the error, without quotes, backticks or $>". Any other failure with the PR still open (none of the above): answer retry with the error in notes.
+    : `Merge: never edit the PR title or body (its Closes/Part of lines are the implementation agent's decision). If the PR is a draft, mark it ready (${readyCmd}). gh api -X PUT repos/${GH_REPO}/pulls/<pr>/merge -f merge_method=squash -f sha=<the head that passed the gates> (if the ${CLOSING_GATE} gate printed "merge_args", append them to this call exactly) . "Head branch was modified" or "not up to date": back to step 1, still with the requested head (at most 3 times; after that, answer retry with the error in notes). If the merge call fails for any reason, first run pr-state again: if it now prints "merged": true (someone merged the PR while the gates ran), go to step 5; if it prints "state": "closed" with "merged": false, answer merge_blocked with notes "PR closed without merging". If the permission system denies the merge call itself (the tool call is refused, or the merge endpoint answers 403/405 for permissions or branch protection: a required review or status check, a rule, a protected branch, a merge method not allowed), do not try another route: answer merge_blocked with notes "merge refused: <the error, without quotes, backticks or $>". Any other failure with the PR still open (none of the above): answer retry with the error in notes.
 5. After the merge: the merge SHA from pr-state; ${cleanup}; ${lw.state(c, { lane: slug, set: ['status=merged', 'merge_sha=<sha>'] })} ; answer merged with merge_sha.`}
 Return: status, answered (true once the answer command printed "written": true), merge_sha, notes.`
 }

@@ -92,5 +92,8 @@ export function normalizeGates(gates: unknown, integrate: unknown = 'squash'): G
   })
 }
 
+/** The built-in check every run with PRs adds to a lane's gates: would the merge close an issue outside the lane? */
+export const CLOSING_GATE = 'closing-refs'
+
 /** The notes of the retry answer the merger gives when a merge agent did not answer or failed; lw watch reports them. */
 export const MERGE_RETRY_NOTES = ['merge agent did not answer', 'merge agent failed'] as const

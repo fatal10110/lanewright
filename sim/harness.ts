@@ -151,6 +151,7 @@ export function world(cap: number, scen: any) {
       }
       if (out === 'ci_failed') post(slug, 'impl', 'ci', { file: 'c1' })
       if (out === 'conflict') post(slug, 'impl', 'conflict', { notes: 'x' })
+      if (out === 'threads_open') post(slug, 'impl', 'review', { round: r.round })
     }
   }
 

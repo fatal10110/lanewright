@@ -62,6 +62,7 @@ function normalizeGates(gates, integrate = "squash") {
     return r;
   });
 }
+var CLOSING_GATE = "closing-refs";
 var MERGE_RETRY_NOTES = ["merge agent did not answer", "merge agent failed"];
 
 // src/cli/errors.ts
@@ -2859,6 +2860,62 @@ function unresolvedThreads(ctx, pr) {
   }
   return open;
 }
+var closingRe = () => /\b(close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:\s*:\s*|\s+)((?:https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|([\w.-]+\/[\w.-]+)?#|GH-)(\d+))(?!\w)/gi;
+function issueRef(repo, other, n) {
+  return other && other.toLowerCase() !== repo.toLowerCase() ? `${other}#${n}` : n;
+}
+function closingRefs(text, repo) {
+  return [...text.matchAll(closingRe())].map((m) => issueRef(repo, m[3] ?? m[4], Number(m[5])));
+}
+function withoutCode(markdown) {
+  return markdown.replace(/<!--[\s\S]*?-->/g, " ").replace(/^[ \t]*(```|~~~)[\s\S]*?(^[ \t]*\1[^\n]*$|(?![\s\S]))/gm, "code").replace(/(`+)(?:(?!\1|\n[ \t]*\n)[\s\S])+?\1/g, "code");
+}
+function defuse(text, repo, refs) {
+  return text.replace(closingRe(), (all, word, ref, url, other, n) => refs.has(issueRef(repo, url ?? other, Number(n))) ? `${word} issue ${ref}` : all);
+}
+function openIssue(ctx, ref) {
+  const [repo, n] = typeof ref === "number" ? [ghRepo(ctx), ref] : ref.split("#");
+  try {
+    const i = asObj(ghApi(ctx, `repos/${repo}/issues/${n}`));
+    return (i.pull_request === void 0 || i.pull_request === null) && i.state !== "closed";
+  } catch (e) {
+    if (e instanceof GhError && /HTTP (404|410)/.test(e.full)) return false;
+    throw e;
+  }
+}
+var CLOSING_QUERY = `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
+closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}}}}}}`;
+function linkedIssues(ctx, pr) {
+  const repo = ghRepo(ctx);
+  const [owner, name] = repo.split("/");
+  try {
+    const d = ghGraphql(ctx, CLOSING_QUERY, { o: owner, r: name, n: pr });
+    const nodes = asObj(dig(d, "data", "repository", "pullRequest", "closingIssuesReferences")).nodes;
+    return (Array.isArray(nodes) ? nodes : []).map((x) => issueRef(repo, String(dig(x, "repository", "nameWithOwner")), Number(dig(x, "number"))));
+  } catch (e) {
+    if (!graphqlRefused(e)) throw e;
+    return [];
+  }
+}
+function mergeTexts(ctx, pr) {
+  const repo = ghRepo(ctx);
+  const p = asObj(ghApi(ctx, `repos/${repo}/pulls/${pr}`));
+  const prTitle = String(p.title ?? "");
+  const body = String(p.body ?? "");
+  const commits = [];
+  for (let page = 1; page <= 3; page++) {
+    const got = ghApi(ctx, `repos/${repo}/pulls/${pr}/commits?per_page=100&page=${page}`);
+    const list = Array.isArray(got) ? got : [];
+    commits.push(...list.map((c) => String(dig(c, "commit", "message"))));
+    if (list.length < 100) break;
+  }
+  const settings = asObj(ghApi(ctx, `repos/${repo}`));
+  const single = commits.length === 1 ? commits[0].split("\n") : null;
+  const title = `${single && settings.squash_merge_commit_title !== "PR_TITLE" ? single[0] : prTitle} (#${pr})`;
+  const mode = settings.squash_merge_commit_message;
+  const message = mode === "PR_BODY" ? body : mode === "BLANK" ? "" : single ? single.slice(1).join("\n").trim() : commits.map((c) => `* ${c}`).join("\n\n");
+  return { description: [...closingRefs(withoutCode(body), repo), ...linkedIssues(ctx, pr)], title, message };
+}
 
 // src/cli/git.ts
 var GIT_TIMEOUT_MS = 6e5;
@@ -3376,19 +3433,83 @@ async function cmdExec(a, ctx) {
 // src/cli/gates.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
 import { mkdirSync as mkdirSync11, readFileSync as readFileSync8, rmSync as rmSync6 } from "node:fs";
-import { join as join16 } from "node:path";
+import { join as join17 } from "node:path";
 import { setTimeout as sleep7 } from "node:timers/promises";
+
+// src/cli/landed.ts
+import { join as join16 } from "node:path";
+function laneIssues(ctx, run, slug) {
+  const l = planLanes(runPlan(ctx, run)).map(asObj).find((x) => x.slug === slug);
+  const issues = l && Array.isArray(l.issues) ? l.issues : [];
+  return issues.filter((n) => Number.isInteger(n) && n > 0);
+}
+function closeIssues(ctx, repo, issues) {
+  const res = { closed: [], already_closed: [], failed: [] };
+  for (const n of issues) {
+    try {
+      if (asObj(ghApi(ctx, `repos/${repo}/issues/${n}`)).state === "closed") {
+        res.already_closed.push(n);
+        continue;
+      }
+      ghWrite(ctx, "PATCH", `repos/${repo}/issues/${n}`, { state: "closed", state_reason: "completed" });
+      res.closed.push(n);
+    } catch (e) {
+      if (!isGhFailure(e)) throw e;
+      res.failed.push({ issue: n, error: e.message });
+    }
+  }
+  return res;
+}
+async function cmdLanded(a, ctx) {
+  const slug = check(a.lane, SLUG_RE, "lane slug");
+  const repo = ghRepo(ctx);
+  if (!repo) throw new CliError("lw landed: the profile names no repo");
+  const st = asObj(readJson(join16(laneDir(ctx, a.run, slug), "state.json"), {}));
+  const pr = pyTruthy(a.pr) ? Number(a.pr) : Number(st.pr);
+  if (!Number.isInteger(pr) || pr <= 0) throw new CliError(`lw landed: lane ${slug} has no PR in its state; pass --pr`);
+  let p;
+  let defaultBranch;
+  try {
+    p = asObj(ghApi(ctx, `repos/${repo}/pulls/${pr}`));
+    if (!pyTruthy(p.merged)) {
+      out(ctx, { status: "not_merged", lane: slug, pr, state: p.state ?? null, error: `PR #${pr} is ${String(p.state ?? "not merged")}, not merged: nothing recorded` });
+      return 1;
+    }
+    defaultBranch = asObj(ghApi(ctx, `repos/${repo}`)).default_branch;
+  } catch (e) {
+    if (!isGhFailure(e)) throw e;
+    out(ctx, { lane: slug, pr, error: e.message });
+    return 1;
+  }
+  const mergeSha = p.merge_commit_sha ?? null;
+  const base = asObj(p.base).ref ?? null;
+  await updateState(ctx, a.run, slug, { status: "merged", merge_sha: mergeSha, pr, notes: `PR #${pr} merged outside the run (lw landed)` }, new LockBudget());
+  const res = { status: "merged", lane: slug, pr, merge_sha: mergeSha, base, default_branch: defaultBranch ?? null };
+  if (pyTruthy(base) && pyTruthy(defaultBranch) && base === defaultBranch) {
+    res.issues_closed_by_github = true;
+    out(ctx, res);
+    return 0;
+  }
+  const c = closeIssues(ctx, repo, laneIssues(ctx, a.run, slug));
+  Object.assign(res, { issues_closed: c.closed, issues_already_closed: c.already_closed });
+  if (c.failed.length) res.issues_failed = c.failed;
+  out(ctx, res);
+  return c.failed.length ? 1 : 0;
+}
+
+// src/cli/gates.ts
 var FULL_SHA_RE = /^[0-9a-f]{40}$/;
 var SHA_RE2 = /^[0-9a-f]{7,40}$/;
 function gateSpec(ctx, run, name) {
   const gates = runGates(ctx, run);
   const g = gates.find((x) => x.name === name);
   if (g) return g;
+  if (name === CLOSING_GATE) return { name, kind: CLOSING_GATE };
   throw new CliError(`unknown gate ${pyRepr(name)}; this run's gates: ${gates.map((x) => pyStr(x.name)).join(", ") || "none"}`);
 }
 function ciFirstSeen(ctx, a) {
-  const d = join16(laneDir(ctx, a.run, a.lane), "gates");
-  const p = join16(d, `ci-${String(a.head).slice(0, 12)}.seen`);
+  const d = join17(laneDir(ctx, a.run, a.lane), "gates");
+  const p = join17(d, `ci-${String(a.head).slice(0, 12)}.seen`);
   const s = readJson(p, null);
   if (isObj2(s) && typeof s.first_seen === "number") return s.first_seen;
   const now = nowSecs();
@@ -3414,6 +3535,37 @@ async function gateThreads(a, ctx) {
   const open = unresolvedThreads(ctx, a.pr);
   return open.length ? { state: "fail", threads: open } : { state: "pass" };
 }
+async function gateClosing(a, ctx) {
+  const lane2 = a.lane;
+  const planned = laneIssues(ctx, a.run, lane2);
+  const recorded = (String(laneState(ctx, a.run, lane2).closes ?? "").match(/\d+/g) ?? []).map(Number);
+  const allowed = /* @__PURE__ */ new Set([...planned, ...recorded]);
+  if (!planLanes(runPlan(ctx, a.run)).map(asObj).some((l) => l.slug === lane2)) return { state: "pass", notes: "the run has no plan for this lane: not checked" };
+  const { description, title, message } = mergeTexts(ctx, a.pr);
+  const known = /* @__PURE__ */ new Map();
+  const unexpected = (refs) => [...new Set(refs)].filter((r) => {
+    if (allowed.has(r)) return false;
+    if (!known.has(r)) known.set(r, openIssue(ctx, r));
+    return known.get(r);
+  });
+  const list = (refs) => refs.map((r) => typeof r === "number" ? `#${r}` : r).join(", ");
+  const bad = unexpected(description);
+  if (bad.length) {
+    return { state: "fail", issues: bad, notes: `${CLOSING_GATE}: the PR description would close ${list(bad)}, which this lane must leave open: edit the description (Part of, or leaves it open; no closing keyword before the number, not even negated)` };
+  }
+  const repo = ghRepo(ctx);
+  const inMessage = unexpected(closingRefs(`${title}
+${message}`, repo));
+  if (!inMessage.length) return { state: "pass" };
+  const d = join17(laneDir(ctx, a.run, lane2), "gates");
+  mkdirSync11(d, { recursive: true });
+  const args = Object.entries({ commit_title: title, commit_message: message }).map(([field, text]) => {
+    const f = join17(d, `${CLOSING_GATE}-${a.head.slice(0, 12)}.${field}`);
+    writeAtomic(f, defuse(text, repo, new Set(inMessage)));
+    return `-F ${shellQuote(`${field}=@${f}`)}`;
+  });
+  return { state: "pass", issues: inMessage, merge_args: args.join(" "), notes: `${CLOSING_GATE}: the default squash message would close ${list(inMessage)}: merge with merge_args, or edit the message when merging by hand` };
+}
 function readLines(p) {
   try {
     return pySplitlines(readFileSync8(p, "utf8"));
@@ -3424,12 +3576,12 @@ function readLines(p) {
 async function gateLocal(a, ctx, g, start) {
   const lane2 = a.lane;
   const head = a.head;
-  const d = join16(laneDir(ctx, a.run, lane2), "gates");
+  const d = join17(laneDir(ctx, a.run, lane2), "gates");
   mkdirSync11(d, { recursive: true });
   const key = `${check(g.name, NAME_RE, "gate name")}-${head.slice(0, 12)}`;
-  const resF = join16(d, `${key}.json`);
-  const logF = join16(d, `${key}.log`);
-  const pidF = join16(d, `${key}.pid`);
+  const resF = join17(d, `${key}.json`);
+  const logF = join17(d, `${key}.log`);
+  const pidF = join17(d, `${key}.pid`);
   const info = asObj(readJson(pidF, {}));
   const running = pidAlive(info.pid, info.started);
   const res = readJson(resF, null);
@@ -3437,9 +3589,9 @@ async function gateLocal(a, ctx, g, start) {
     const r = asObj(res);
     if (r.rc === 0) return { state: "pass" };
     const tail = readLines(logF).slice(-80);
-    const ci = join16(laneDir(ctx, a.run, lane2), "ci");
+    const ci = join17(laneDir(ctx, a.run, lane2), "ci");
     mkdirSync11(ci, { recursive: true });
-    const f = join16(ci, `gate-${key}.md`);
+    const f = join17(ci, `gate-${key}.md`);
     const rc = Object.hasOwn(r, "rc") ? pyStr(r.rc) : "None";
     writeAtomic(f, `# Gate ${pyStr(g.name)} failed at ${head}
 
@@ -3455,12 +3607,12 @@ ${tail.join("\n")}
   if (!start) return { state: "pending", queued: g.name };
   await stopGates(d);
   const go = ctx.config.needRepo();
-  const path = join16(worktreesRoot(ctx), gateWorktreeName(lane2));
+  const path = join17(worktreesRoot(ctx), gateWorktreeName(lane2));
   if (!isLocal(ctx, a.run)) {
     const branch = branchOf(ctx, a.run, lane2);
     git(["-C", go, "fetch", "-q", "origin", `${branch}:refs/remotes/origin/${branch}`], { check: false });
   }
-  if (exists(join16(path, ".git"))) {
+  if (exists(join17(path, ".git"))) {
     git(["-C", path, "reset", "-q", "--hard"]);
     git(["-C", path, "clean", "-fdq"]);
     git(["-C", path, "checkout", "-q", "--detach", head]);
@@ -3483,7 +3635,7 @@ function gateScript(setup, run, timeoutMin, resF) {
   return `if ( ${setup} ); then ${timed}; else rc=$?; fi; ${result("$rc")}`;
 }
 async function gateOwner(a, ctx) {
-  const raw = readJson(join16(laneDir(ctx, a.run, a.lane), "owner-approval.json"), null);
+  const raw = readJson(join17(laneDir(ctx, a.run, a.lane), "owner-approval.json"), null);
   const ap = asObj(raw);
   if (!pyTruthy(raw) || !isObj2(raw) || pyTruthy(a.pr) && pyTruthy(ap.pr) && Number(ap.pr) !== Number(a.pr)) {
     return { state: "awaiting_owner", notes: "no owner approval for this PR" };
@@ -3500,9 +3652,10 @@ var GATE_FNS = {
   ci: (a, ctx) => gateCi(a, ctx),
   threads: (a, ctx) => gateThreads(a, ctx),
   local: gateLocal,
-  "owner-approval": (a, ctx) => gateOwner(a, ctx)
+  "owner-approval": (a, ctx) => gateOwner(a, ctx),
+  [CLOSING_GATE]: (a, ctx) => gateClosing(a, ctx)
 };
-var onGitHub = (g) => g.kind === "ci" || g.kind === "threads";
+var onGitHub = (g) => g.kind === "ci" || g.kind === "threads" || g.kind === CLOSING_GATE;
 async function cmdGate(a, ctx) {
   check(a.lane, SLUG_RE, "lane slug");
   const names = String(a.gates ?? "").split(",").filter((n) => n);
@@ -3512,7 +3665,7 @@ async function cmdGate(a, ctx) {
   if (a.rerun) {
     for (const g of specs) {
       if (g.kind === "local") {
-        const key = join16(laneDir(ctx, a.run, a.lane), "gates", `${pyStr(g.name)}-${a.head.slice(0, 12)}`);
+        const key = join17(laneDir(ctx, a.run, a.lane), "gates", `${pyStr(g.name)}-${a.head.slice(0, 12)}`);
         await stopGate(`${key}.pid`);
         rmSync6(`${key}.json`, { force: true });
       }
@@ -3532,6 +3685,7 @@ async function cmdGate(a, ctx) {
       for (const g of specs) {
         const fn = GATE_FNS[g.kind];
         if (!fn) throw new CliError(`gate ${pyRepr(g.name)}: unknown kind ${pyRepr(g.kind)}`);
+        if (g.kind === CLOSING_GATE && pending) continue;
         const r0 = await fn(a, ctx, g, !localBusy);
         localBusy = localBusy || g.kind === "local" && r0.state === "pending";
         const r = { ...r0, gate: g.name, kind: g.kind };
@@ -3571,73 +3725,12 @@ async function cmdOwnerApprove(a, ctx) {
   const slug = check(a.lane, SLUG_RE, "lane slug");
   if (!FULL_SHA_RE.test(typeof a.head === "string" ? a.head : "")) throw new CliError("--head must be the full 40-character head sha the owner approved");
   if (!pyTruthy(a.pr) && !isLocal(ctx, a.run)) throw new CliError("--pr is required: the PR the owner approved");
-  writeAtomic(join16(laneDir(ctx, a.run, slug), "owner-approval.json"), pyJson({ pr: a.pr, head: a.head, ts: nowRounded() }));
+  writeAtomic(join17(laneDir(ctx, a.run, slug), "owner-approval.json"), pyJson({ pr: a.pr, head: a.head, ts: nowRounded() }));
   const rid = `${slug}-owner-${randomUUID3().replaceAll("-", "").slice(0, 8)}`;
   const req = { id: rid, type: "merge", from: `${slug}/owner`, question: pyJson({ pr: a.pr, head: a.head }), worktree: "", ts: nowRounded() };
-  writeAtomic(join16(reqDir(ctx, a.run, "new"), `${rid}.json`), pyJson(req));
+  writeAtomic(join17(reqDir(ctx, a.run, "new"), `${rid}.json`), pyJson(req));
   await updateState(ctx, a.run, slug, { status: "active", stage: "merge", owner_approved: a.head }, new LockBudget());
   out(ctx, { approved: true, id: rid, merger_alive: brokerAlive(ctx, a.run, "merge") });
-}
-
-// src/cli/landed.ts
-import { join as join17 } from "node:path";
-function laneIssues(ctx, run, slug) {
-  const l = planLanes(runPlan(ctx, run)).map(asObj).find((x) => x.slug === slug);
-  const issues = l && Array.isArray(l.issues) ? l.issues : [];
-  return issues.filter((n) => Number.isInteger(n) && n > 0);
-}
-function closeIssues(ctx, repo, issues) {
-  const res = { closed: [], already_closed: [], failed: [] };
-  for (const n of issues) {
-    try {
-      if (asObj(ghApi(ctx, `repos/${repo}/issues/${n}`)).state === "closed") {
-        res.already_closed.push(n);
-        continue;
-      }
-      ghWrite(ctx, "PATCH", `repos/${repo}/issues/${n}`, { state: "closed", state_reason: "completed" });
-      res.closed.push(n);
-    } catch (e) {
-      if (!isGhFailure(e)) throw e;
-      res.failed.push({ issue: n, error: e.message });
-    }
-  }
-  return res;
-}
-async function cmdLanded(a, ctx) {
-  const slug = check(a.lane, SLUG_RE, "lane slug");
-  const repo = ghRepo(ctx);
-  if (!repo) throw new CliError("lw landed: the profile names no repo");
-  const st = asObj(readJson(join17(laneDir(ctx, a.run, slug), "state.json"), {}));
-  const pr = pyTruthy(a.pr) ? Number(a.pr) : Number(st.pr);
-  if (!Number.isInteger(pr) || pr <= 0) throw new CliError(`lw landed: lane ${slug} has no PR in its state; pass --pr`);
-  let p;
-  let defaultBranch;
-  try {
-    p = asObj(ghApi(ctx, `repos/${repo}/pulls/${pr}`));
-    if (!pyTruthy(p.merged)) {
-      out(ctx, { status: "not_merged", lane: slug, pr, state: p.state ?? null, error: `PR #${pr} is ${String(p.state ?? "not merged")}, not merged: nothing recorded` });
-      return 1;
-    }
-    defaultBranch = asObj(ghApi(ctx, `repos/${repo}`)).default_branch;
-  } catch (e) {
-    if (!isGhFailure(e)) throw e;
-    out(ctx, { lane: slug, pr, error: e.message });
-    return 1;
-  }
-  const mergeSha = p.merge_commit_sha ?? null;
-  const base = asObj(p.base).ref ?? null;
-  await updateState(ctx, a.run, slug, { status: "merged", merge_sha: mergeSha, pr, notes: `PR #${pr} merged outside the run (lw landed)` }, new LockBudget());
-  const res = { status: "merged", lane: slug, pr, merge_sha: mergeSha, base, default_branch: defaultBranch ?? null };
-  if (pyTruthy(base) && pyTruthy(defaultBranch) && base === defaultBranch) {
-    res.issues_closed_by_github = true;
-    out(ctx, res);
-    return 0;
-  }
-  const c = closeIssues(ctx, repo, laneIssues(ctx, a.run, slug));
-  Object.assign(res, { issues_closed: c.closed, issues_already_closed: c.already_closed });
-  if (c.failed.length) res.issues_failed = c.failed;
-  out(ctx, res);
-  return c.failed.length ? 1 : 0;
 }
 
 // src/cli/metrics-report.ts

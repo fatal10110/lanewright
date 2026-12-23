@@ -5,6 +5,7 @@ import { AUTHORITATIVE, CHECKPOINTS, LANE_BRIEF, MERGED_OUTSIDE, NO_MERGER, NO_M
 import { ANSWERS, BRANCH, LANE_DIR, LWT, commitTrailer, fill, laneModels, issuesText, laneText, prNumberNote, needsOwner, SKILL_MCP, skill, skillRef, tasksBlock, type RunConfig } from '../context.ts'
 import { lw } from '../lw.ts'
 import { ENV, HELPERS, IMPL_ADVISOR, IMPL_ADVISOR_STEP, IMPL_EXECUTOR_STEP, IMPL_OVERRIDES, REVIEW_EXECUTOR, REVIEW_OVERRIDES, STOP_TOOLS, TESTRULE } from './common.ts'
+import { CLOSING_GATE } from '../../shared/names.ts'
 
 export function implPrompt(c: RunConfig, L: any, resume: any, brief: any, canCheckpoint: any) {
   const { BASE, BASE_REF, CHECKPOINT_CALLS, GH_REPO, GRAPH, LOCAL, MAX_IDLE_MIN, MB, T, TRACK } = c
@@ -28,7 +29,7 @@ PHASE 1 — implement. ${impl ? `Load and follow ${skillRef(c, impl, true)}: ` :
 - Worktree: ${lw.worktree(c, { lane: L.slug, branch: BRANCH(c, L) })} (one call: creates or reuses ${LWT(c, L)} on branch ${BRANCH(c, L)} from ${BASE_REF}, runs the project's worktree setup when it creates it, records it in the lane state, and prints head, dirty files and how far it is behind ${BASE}; while it prints setup.pending true, run it again: it waits for the running setup). If it prints "refused": true, this lane is finished and must not run: send nothing, set no state, push nothing, and return at once with status ${REFUSED.toLowerCase()}. ${LOCAL ? 'Never push: a local run keeps every branch in this repository.' : `Push with git -C ${LWT(c, L)} push -u origin ${BRANCH(c, L)}.`}
 ${(L.deps || []).length ? `- This lane builds on lane(s) ${L.deps.join(', ')}, already merged to ${BASE_REF}: read what they added (${LOCAL ? `git -C ${LWT(c, L)} log ${BASE}` : 'their merged PRs'}) and reuse it.` : ''}
 - An issue already fixed on ${BASE} or stale: no code for it; ${LOCAL ? 'say so with evidence in the worklog and your result (a local run writes nothing to GitHub)' : `comment with evidence (${BASE} SHA, file:line, merging PR), close it, leave it out of "Closes"`}.
-- Keep ${D}/worklog.md current: decisions and why, evidence paths, what each round changed, open questions. A replacement agent resumes from it if you stop.
+${LOCAL ? '' : `- Closing keywords: never write close, fix or resolve (any form) before the number of an issue that stays open, not even negated, in the PR body, its title or a commit message: write "Part of #n" or "leaves #n open". The merge is refused while the PR would close an issue that is not the lane's; if it fully resolves another one too, record it first: ${lw.state(c, { lane: L.slug, set: ['closes=<n,n>'] })} .\n`}- Keep ${D}/worklog.md current: decisions and why, evidence paths, what each round changed, open questions. A replacement agent resumes from it if you stop.
 - STOP: once the run is stopping, every ${MB} call prints "stop": true.${STOP_TOOLS(c, L)} When you see it: update the worklog (where you are, what is left), push nothing, and return status stopped. Never spend a call of its own checking for it.
 
 MAILBOX (each command in its own Bash call, timeout 600000):
@@ -120,7 +121,8 @@ ${LOCAL ? '' : `   ${MERGED_OUTSIDE}; the merge agent recorded it): send final {
 `}
    - ci_failed (CI or a local check): send ci {"file":"<file>","head":"<head>"} --set stage=ci-fix; wait (step 3).
    - conflict: send conflict {"notes":"<notes>"} --set stage=conflict; wait (step 3).
-   - threads_open: the PR has unresolved review threads (the notes list them; bots' included). Triage each as the next round (step 2): a real finding is an action item; your own non-blocking note or an answered rebuttal you accept is resolved with a short reply. No action item left: ask for the merge again.
+   - threads_open: the PR has unresolved review threads (the notes list them; bots' included). Triage each as the next round (step 2): a real finding is an action item; your own non-blocking note or an answered rebuttal you accept is resolved with a short reply. No action item left: ask for the merge again.${LOCAL ? '' : `
+     Notes starting "${CLOSING_GATE}:" are no thread: the one action item is to edit the PR description as they say (no code change, so the ready may name the same head). When that ready names the head you already reviewed, review nothing: go to step 4.`}
    - head_moved: the branch changed without a ready (an unexpected push). Fetch it and do a delta re-review of the new head as the next round (step 3 rules, then step 2).
    - awaiting_owner: send final {"reason":"awaiting_owner"} --set status=awaiting_owner; return status awaiting_owner.
    - merge_blocked${LOCAL ? '' : MODE === 'pr-only' || owner ? ' (a PR closed without merging)' : ' (a refused merge, or a PR closed without merging: the notes say which)'}: send final {"reason":"merge_blocked"} --set status=merge_blocked --set 'notes=<notes of the answer, without quotes, backticks or $>'; return status merge_blocked.

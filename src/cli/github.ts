@@ -274,3 +274,90 @@ export function unresolvedThreads(ctx: Ctx, pr: number): Obj[] {
   }
   return open
 }
+
+// GitHub closes an issue for any of these words before its reference, whatever stands before the
+// word: "does not close #5" closes #5 too.
+const closingRe = () => /\b(close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:\s*:\s*|\s+)((?:https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|([\w.-]+\/[\w.-]+)?#|GH-)(\d+))(?!\w)/gi
+
+/** An issue of this repository is its number, one of another repository "owner/repo#n". */
+export type IssueRef = number | string
+
+function issueRef(repo: string, other: string | undefined, n: number): IssueRef {
+  return other && other.toLowerCase() !== repo.toLowerCase() ? `${other}#${n}` : n
+}
+
+export function closingRefs(text: string, repo: string): IssueRef[] {
+  return [...text.matchAll(closingRe())].map((m) => issueRef(repo, m[3] ?? m[4], Number(m[5])))
+}
+
+/** A PR description as GitHub links it: nothing in code or in an HTML comment counts. */
+export function withoutCode(markdown: string): string {
+  return markdown
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/^[ \t]*(```|~~~)[\s\S]*?(^[ \t]*\1[^\n]*$|(?![\s\S]))/gm, 'code')
+    .replace(/(`+)(?:(?!\1|\n[ \t]*\n)[\s\S])+?\1/g, 'code')
+}
+
+/** The same text with each listed reference no longer closing: "fixes #5" becomes "fixes issue #5". */
+export function defuse(text: string, repo: string, refs: ReadonlySet<IssueRef>): string {
+  return text.replace(closingRe(), (all, word: string, ref: string, url: string | undefined, other: string | undefined, n: string) =>
+    refs.has(issueRef(repo, url ?? other, Number(n))) ? `${word} issue ${ref}` : all)
+}
+
+/** Would closing this reference change anything: an open issue (not a PR, not a number nobody has). */
+export function openIssue(ctx: Ctx, ref: IssueRef): boolean {
+  const [repo, n] = typeof ref === 'number' ? [ghRepo(ctx), ref] : ref.split('#') as [string, string]
+  try {
+    const i = asObj(ghApi(ctx, `repos/${repo}/issues/${n}`))
+    return (i.pull_request === undefined || i.pull_request === null) && i.state !== 'closed'
+  } catch (e) {
+    // 404: no such issue; 410: the repository has issues turned off.
+    if (e instanceof GhError && /HTTP (404|410)/.test(e.full)) return false
+    throw e
+  }
+}
+
+const CLOSING_QUERY = `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
+closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}}}}}}`
+
+/** What GitHub itself lists as closed by the PR (links made by hand included); [] where GraphQL is refused. */
+function linkedIssues(ctx: Ctx, pr: number): IssueRef[] {
+  const repo = ghRepo(ctx)
+  const [owner, name] = repo.split('/') as [string, string]
+  try {
+    const d = ghGraphql(ctx, CLOSING_QUERY, { o: owner, r: name, n: pr })
+    const nodes = asObj(dig(d, 'data', 'repository', 'pullRequest', 'closingIssuesReferences')).nodes
+    return (Array.isArray(nodes) ? nodes : []).map((x) => issueRef(repo, String(dig(x, 'repository', 'nameWithOwner')), Number(dig(x, 'number'))))
+  } catch (e) {
+    if (!graphqlRefused(e)) throw e
+    return []
+  }
+}
+
+/**
+ * What merging a PR would close: `description` from the PR itself, `title` and `message` the squash
+ * commit GitHub would write by default (from the repository's settings).
+ */
+export function mergeTexts(ctx: Ctx, pr: number): { description: IssueRef[], title: string, message: string } {
+  const repo = ghRepo(ctx)
+  const p = asObj(ghApi(ctx, `repos/${repo}/pulls/${pr}`))
+  const prTitle = String(p.title ?? '')
+  const body = String(p.body ?? '')
+  const commits: string[] = []
+  // GitHub lists at most 250 commits of a PR.
+  for (let page = 1; page <= 3; page++) {
+    const got = ghApi(ctx, `repos/${repo}/pulls/${pr}/commits?per_page=100&page=${page}`)
+    const list = Array.isArray(got) ? got : []
+    commits.push(...list.map((c) => String(dig(c, 'commit', 'message'))))
+    if (list.length < 100) break
+  }
+  const settings = asObj(ghApi(ctx, `repos/${repo}`))
+  const single = commits.length === 1 ? commits[0]!.split('\n') : null
+  const title = `${single && settings.squash_merge_commit_title !== 'PR_TITLE' ? single[0] : prTitle} (#${pr})`
+  const mode = settings.squash_merge_commit_message
+  const message = mode === 'PR_BODY' ? body
+    : mode === 'BLANK' ? ''
+      : single ? single.slice(1).join('\n').trim()
+        : commits.map((c) => `* ${c}`).join('\n\n')
+  return { description: [...closingRefs(withoutCode(body), repo), ...linkedIssues(ctx, pr)], title, message }
+}
