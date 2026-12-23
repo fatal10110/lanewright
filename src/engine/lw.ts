@@ -57,7 +57,7 @@ export const lw = {
   exec: (c: Base, o: { lane: string, executor: string, mode: string, taskFile: string }) =>
     line(c, 'exec', { lane: o.lane, executor: o.executor, mode: o.mode, taskFile: o.taskFile }),
   touched: (c: Base, o: { lane: string, head: string }) => line(c, 'touched', { lane: o.lane, head: o.head }),
-  headCheck: (c: Base, o: { lane: string, approved: string, head: string }) => line(c, 'head-check', { lane: o.lane, approved: o.approved, head: o.head }),
+  headCheck: (c: Base, o: { lane: string, approved: string, pr: string | number }) => line(c, 'head-check', { lane: o.lane, approved: o.approved, pr: o.pr }),
   localMerge: (c: Base, o: { lane: string, head: string, message: string }) => line(c, 'local-merge', { lane: o.lane, head: o.head, message: o.message }),
   // The two commands that take no --run.
   prState: (c: Base, o: { pr: string | number }) => line(c, 'pr-state', { pr: o.pr }, false),

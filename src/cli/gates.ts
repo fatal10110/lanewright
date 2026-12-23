@@ -170,8 +170,11 @@ async function gateOwner(a: Args, ctx: Ctx): Promise<GateResult> {
   }
   if (ap.head === a.head) return { state: 'pass', approved: a.head }
   fetchOrigin(ctx, a.run)
-  const [ok, reason] = cleanUpdate(ctx, a.run, String(ap.head), a.head as string)
+  const [ok, reason, unknown] = cleanUpdate(ctx, a.run, String(ap.head), a.head as string)
   if (ok) return { state: 'pass', approved: ap.head, branch_update: true }
+  // A head that is not found is worth another run; an approved one that is not needs the owner.
+  if (unknown === 'head') return { state: 'error', unknown, notes: reason }
+  if (unknown) return { state: 'awaiting_owner', unknown, notes: `the owner approved ${pyStr(ap.head)}; ${reason}` }
   return { state: 'awaiting_owner', notes: `the owner approved ${pyStr(ap.head)}; ${String(a.head)} is not that head or a clean branch update of it: ${reason}` }
 }
 
@@ -224,7 +227,7 @@ export async function cmdGate(a: Args, ctx: Ctx): Promise<void> {
         localBusy = localBusy || (g.kind === 'local' && r0.state === 'pending')
         const r: GateResult = { ...r0, gate: g.name, kind: g.kind }
         results.push(r)
-        if (r.state === 'fail' || r.state === 'awaiting_owner') {
+        if (r.state === 'fail' || r.state === 'awaiting_owner' || r.state === 'error') {
           out(ctx, { state: r.state, gate: g.name, kind: g.kind, head: a.head, result: r, gates: results })
           return
         }
