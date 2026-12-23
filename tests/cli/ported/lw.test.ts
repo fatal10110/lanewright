@@ -185,7 +185,11 @@ test('unacked delivery is served again', (t) => {
   // The poller agent lost m2: the workflow acknowledges only m1, so the next take re-serves m2.
   let got = c.cli(['take', '--run', 'r', '--broker', 'merge', '--ack', m1.id, '--wait', '0'])
   assert.deepEqual([ids(got), got.requeued], [[m2.id], 1])
-  // Acknowledged in full: nothing comes back.
+  // Received and still unanswered: the merger is serial, so nobody is working on it; it comes back.
+  got = c.cli(['take', '--run', 'r', '--broker', 'merge', '--ack', m2.id, '--wait', '0'])
+  assert.deepEqual(ids(got), [m2.id])
+  // Acknowledged and answered: nothing comes back.
+  for (const m of [m1, m2]) c.cli(['answer', '--run', 'r', '--id', m.id, '--text', '{}'])
   got = c.cli(['take', '--run', 'r', '--broker', 'merge', '--ack', m2.id, '--wait', '0'])
   assert.deepEqual(got.events, [])
   // An answered request is never re-served, acknowledged or not.
