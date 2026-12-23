@@ -102,7 +102,8 @@ async function ciFailed(a: Args, ctx: Ctx, failed: Obj[]): Promise<GateResult> {
   }
   if (onBase.length) return { state: 'fail', failed, base_red: onBase }
   const held = asObj(readJson(heldFile, null)).runs
-  if (Array.isArray(held) && runs.every((r) => held.includes(r))) {
+  // Only a job can be rerun: a commit status has none.
+  if (Array.isArray(held) && failed.every((f) => f.job_id) && runs.every((r) => held.includes(r))) {
     rmSync(heldFile, { force: true })
     return { state: 'fail', failed, stale_base: names }
   }

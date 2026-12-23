@@ -1969,12 +1969,17 @@ var deliveryLedger = (ctx, run, broker) => join7(runDir(ctx, run), "requests", `
 function requeueId(ctx, run, rid) {
   return moveIfThere(join7(reqDir(ctx, run, "taken"), `${rid}.json`), join7(reqDir(ctx, run, "new"), `${rid}.json`));
 }
+function waitsForBase(ctx, run, rid) {
+  const from = asObj(readJson(join7(reqDir(ctx, run, "taken"), `${rid}.json`), null)).from;
+  return readBaseRed(ctx, run)?.waiting.includes(String(from).split("/")[0]) ?? false;
+}
 function requeueUnacked(ctx, run, broker, acked) {
   const ledger = deliveryLedger(ctx, run, broker);
   let n = 0;
   const ids = readJson(ledger, []);
   for (const rid of Array.isArray(ids) ? ids : []) {
-    if (!fullmatch(ID_RE, rid) || acked.has(rid) || exists(answerPath(ctx, run, rid))) continue;
+    if (!fullmatch(ID_RE, rid) || exists(answerPath(ctx, run, rid))) continue;
+    if (acked.has(rid) && !(broker === "merge" && !waitsForBase(ctx, run, rid))) continue;
     if (requeueId(ctx, run, rid)) n++;
   }
   writeAtomic(ledger, "[]");
@@ -3647,7 +3652,7 @@ async function ciFailed(a, ctx, failed) {
   }
   if (onBase.length) return { state: "fail", failed, base_red: onBase };
   const held = asObj(readJson(heldFile, null)).runs;
-  if (Array.isArray(held) && runs.every((r) => held.includes(r))) {
+  if (Array.isArray(held) && failed.every((f) => f.job_id) && runs.every((r) => held.includes(r))) {
     rmSync7(heldFile, { force: true });
     return { state: "fail", failed, stale_base: names };
   }

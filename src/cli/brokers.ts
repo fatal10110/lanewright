@@ -188,18 +188,28 @@ function requeueId(ctx: Ctx, run: unknown, rid: string): boolean {
   return moveIfThere(join(reqDir(ctx, run, 'taken'), `${rid}.json`), join(reqDir(ctx, run, 'new'), `${rid}.json`))
 }
 
+/** Whether this taken request's lane waits for a green base (the ci gate recorded it). */
+function waitsForBase(ctx: Ctx, run: unknown, rid: string): boolean {
+  const from = asObj(readJson(join(reqDir(ctx, run, 'taken'), `${rid}.json`), null)).from
+  return readBaseRed(ctx, run)?.waiting.includes(String(from).split('/')[0]!) ?? false
+}
+
 /**
  * Put back requests a take delivered that the workflow says it never received. A poller agent can
  * run `take`, receive events and still report none (a merge request then sits taken and unanswered
  * while its lane waits). The workflow passes the ids it did receive with --ack; every other id an
  * earlier take delivered, and that has no answer yet, goes back to new/ so this take serves it again.
+ * So does a received merge request with no answer, unless its lane waits for a green base: the merger
+ * is serial, so no merge agent is working on it when it takes again.
  */
 function requeueUnacked(ctx: Ctx, run: unknown, broker: unknown, acked: ReadonlySet<string>): number {
   const ledger = deliveryLedger(ctx, run, broker)
   let n = 0
   const ids = readJson(ledger, [])
   for (const rid of Array.isArray(ids) ? ids : []) {
-    if (!fullmatch(ID_RE, rid) || acked.has(rid) || exists(answerPath(ctx, run, rid))) continue
+    if (!fullmatch(ID_RE, rid) || exists(answerPath(ctx, run, rid))) continue
+    // The merge agent's base_red alone does not hold a request: the ci gate must have recorded the wait.
+    if (acked.has(rid) && !(broker === 'merge' && !waitsForBase(ctx, run, rid))) continue
     if (requeueId(ctx, run, rid)) n++
   }
   writeAtomic(ledger, '[]')

@@ -135,6 +135,33 @@ test('a held merge request is served again once the base is green', (t) => {
   assert.equal(c.gate().result.stale_base, undefined)
 })
 
+test('a merge request left unanswered by a lane that does not wait is served again', (t) => {
+  const c = new RedCase(t)
+  const take = (...extra: string[]) => c.cli(['take', '--run', 'r', '--broker', 'merge', '--epoch', 'e1', '--wait', '0', ...extra])
+  take('--requeue')
+  const { id } = c.cli(['ask', '--run', 'r', '--from', 'a/review', '--type', 'merge', '--question', `{"pr":5,"head":"${HEAD}"}`, '--nowait'])
+  take('--ack', '-')
+  // A mixed failure: the merge agent answered base_red anyway.
+  c.checks(TIP, { unit: 'failure', lint: 'success' })
+  c.checks(HEAD, { unit: 'failure', lint: 'failure' })
+  assert.equal(c.gate().state, 'fail')
+  assert.deepEqual(take('--ack', id).events.map((e: Json) => e.id), [id])
+})
+
+test('a commit status that waited is not asked to be rerun', (t) => {
+  const c = new RedCase(t)
+  const status = (sha: string, state: string) => {
+    c.checks(sha, {})
+    c.fakeGh(`repos/acme/widgets/commits/${sha}/status?per_page=100`, { statuses: [{ context: 'ext', state }] })
+  }
+  status(TIP, 'failure')
+  status(HEAD, 'failure')
+  assert.equal(c.gate().state, 'base_red')
+  status(TIP, 'success')
+  const r = c.gate()
+  assert.deepEqual([r.state, r.result.stale_base], ['fail', undefined])
+})
+
 test('the base stays red while its newest run is still going', (t) => {
   const c = new RedCase(t, [{ slug: 'a' }, { slug: 'b' }])
   c.checks(TIP, { unit: 'failure' })
