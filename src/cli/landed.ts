@@ -19,7 +19,7 @@ import { pyTruthy } from './pycompat.ts'
 import { LockBudget } from './wait.ts'
 
 /** The issue numbers the run's plan lists for a lane ([] when the plan or the lane has none). */
-function laneIssues(ctx: Ctx, run: unknown, slug: string): number[] {
+export function laneIssues(ctx: Ctx, run: unknown, slug: string): number[] {
   const l = planLanes(runPlan(ctx, run)).map(asObj).find((x) => x.slug === slug)
   const issues = l && Array.isArray(l.issues) ? l.issues : []
   return issues.filter((n): n is number => Number.isInteger(n) && (n as number) > 0)

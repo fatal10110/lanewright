@@ -280,6 +280,18 @@ A gate applies to a lane when it has no `when`, its `when` matches the lane (eve
 field matches its regex: `labels`, `milestone`, `slug`, …), or the lane lists it in its own
 `gates`. Gates run in their listed order.
 
+A run with PRs adds one built-in gate, `closing-refs`, after a lane's own, whatever `gates` says:
+the merge may close only the lane's plan `issues` and the ones the implementation agent recorded
+(`lw state --set closes=n,n`). It reads GitHub's closing keywords (negated or not) before an issue
+number in the PR description (code and HTML comments included) and in the squash commit GitHub would
+write by default, over REST, and
+adds the PR's linked issues where GraphQL is allowed. Closed issues, pull requests and unknown
+numbers are ignored, so a repository without issues never fails it. An unexpected issue in the
+description is answered `threads_open`: the description is edited, no code is reviewed. One only in
+the squash message (pushed commits are never rewritten) does not fail: the merge agent merges with a
+title and message that say "closes issue #n" instead; in a `pr-only` run it first warns whoever merges
+by hand in a PR comment. Local runs have no PR and no such gate.
+
 ### Owner approval
 
 A lane with an `owner-approval` gate never merges on its reviewer's request. When its review is

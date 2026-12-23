@@ -45,7 +45,7 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
   it dies; a replacement rebuilds its context once from the worklog or the review files.
 - **merger** (one Workflow) runs one merge agent per merge request, one at a time across all
   tracks: it checks the head is the one the reviewer approved, updates the branch when behind,
-  runs the lane's gates (`lw gate`: CI, review threads, local checks, owner approval), and lands
+  runs the lane's gates (`lw gate`: CI, review threads, local checks, owner approval, unexpected issue closes), and lands
   the lane the way the run integrates: squash-merge (`squash`), leave the PR open (`pr-only`), or
   squash the local branch (`local`). A failed gate or a conflict goes back to the lane.
 - **helper broker** serves the profile's helper requests (`lw ask`); workflow agents cannot spawn

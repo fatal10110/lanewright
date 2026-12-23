@@ -10,8 +10,8 @@ test("19b. pr-only with an owner-approval lane: the owner's approved head ends t
   const mscen: any = { $take: [[{ id: 'm1', type: 'merge', from: 'dose/review' }, { id: 'm2', type: 'merge', from: 'dose/owner' }]] }
   await run({ run: 'sim', role: 'merger', plan: one, profile }, mscen)
   const [gate, owner] = mscen.$mergePrompts
-  assert.ok(gate.includes('--gates ci --broker') && !gate.includes('--set status=ready'))
-  assert.ok(owner.includes('--gates ci,owner --broker') && !owner.includes('merge_method=squash'))
+  assert.ok(gate.includes('--gates ci,closing-refs --broker') && !gate.includes('--set status=ready'))
+  assert.ok(owner.includes('--gates ci,owner,closing-refs --broker') && !owner.includes('merge_method=squash'))
   assert.ok(/If you answer ready, also run [^:]*? state --run sim --lane dose --set status=ready/.test(owner), 'the approved lane is recorded as finished')
   assert.ok(owner.includes('If you answer anything but ready or merged, also run'), 'ready is not sent back to the owner')
 })
