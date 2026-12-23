@@ -4830,6 +4830,7 @@ function resolveProfile(file2, cliPath, cwd = process.cwd()) {
   }
   const integrate = setdefault("integrate", "squash");
   if (!pyIn(integrate, INTEGRATE_MODES)) errs.push(`integrate must be one of ${INTEGRATE_MODES.join(", ")}`);
+  if (!pyIn(setdefault("updateBranch", "always"), ["always", "required"])) errs.push("updateBranch must be one of always, required");
   let gates = [];
   if (prof.gates !== null && prof.gates !== void 0) {
     try {

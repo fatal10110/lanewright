@@ -60,6 +60,8 @@ export interface Profile {
   requiredChecks: string[]
   helpers: { [name: string]: Helper }
   integrate: 'squash' | 'pr-only' | 'local'
+  /** When the merge agent updates a PR branch that is behind: always (default), or only when GitHub requires it. */
+  updateBranch?: 'always' | 'required'
   gates?: Gate[]
   /** Rules that pick a lane's implModel/implEffort/reviewModel/reviewEffort by `when` (docs/profile.md). */
   laneModels?: LaneModelRule[]

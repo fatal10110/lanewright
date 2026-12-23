@@ -42,6 +42,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `requiredChecks` | `[]` | check-run names the `ci` gate needs present and green (a name matches itself or `name (…)`) |
 | `ciGraceSecs` | 300 | seconds the `ci` gate waits for the first check to start on a head, counted from the first time the gate saw that head (kept per lane and head under the lane's `gates/`, so it survives between `lw gate` calls); a number, 0 or more, 0 for no grace period. See the `ci` row under Gates |
 | `integrate` | `squash` | how a clean lane lands: `squash` (merge its PR), `pr-only` (leave the PR open, reviewed and gated), `local` (no remote: squash the lane branch into a local branch); a plan's `integrate` wins for its run |
+| `updateBranch` | `always` | when the merge agent updates a PR branch that is behind its base: `always` (whenever it is behind), or `required` (only when GitHub requires it). See [Updating a branch that is behind](#updating-a-branch-that-is-behind) |
 | `gates` | unset: `["ci"]`, or `[]` for a local run | what must pass on a lane's head before it lands (below); unset, each run gets its own mode's default |
 | `worktreeSetup` | none | shell command run in a newly created lane worktree and review worktree (install dependencies, seed builds). It runs detached, so an interrupted agent call does not cut it off; a setup that failed or never finished runs again on the next `lw worktree` call |
 | `recoverCommands` | `[]` | shell commands `lw recover` prints (it never runs them) for the main session to run before it starts the Workflows again, e.g. start a database container; a list of non-empty strings |
@@ -368,6 +369,24 @@ past). No finished run means not red.
 - `lw claim` and the merger's `lw take` look again. Once the checks are green on the base, the held
   requests are served again: a branch behind the base is updated first; one that is not gets its
   old failed jobs rerun.
+
+## Updating a branch that is behind
+
+The merger lands one lane at a time, so a lane's branch is often behind its base by the time it is
+merged. With `updateBranch: "always"` the merge agent updates it first, which restarts CI on the new
+head and keeps every later merge waiting. The update catches two PRs that each pass alone and break
+together. Non-overlapping `touches` lowers that risk but does not remove it.
+
+With `updateBranch: "required"` the merge agent merges a branch that is only behind, and updates it
+only when GitHub needs it: `mergeable_state` reads `behind`, or the merge call refuses the branch as
+not up to date. It answers `conflict` for a branch that conflicts with the base.
+
+- **Use `required` only when CI also runs on the base branch after each merge.** That run is then
+  what catches two PRs that break together, after both have landed.
+- The larger saving comes from the repository setting "require branches to be up to date before
+  merging". Where the base requires it, the update is needed anyway and `required` changes nothing.
+- A flaky test suite makes every update dearer: each restarted CI run is another chance to fail, and
+  a failure costs the lane a fix step and another merge request.
 
 ## Integration branches and local runs
 

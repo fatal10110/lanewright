@@ -14,7 +14,7 @@ Each lane gets:
   and conflict, handing over to a fresh agent at checkpoints to keep its context small (after a checkpoint past the first push a cheap watcher holds its mailbox, and the fresh agent starts only when a message needs it);
 - a long-lived **review agent**. It reviews the first push in full, then re-reviews only each delta,
   keeping its context between rounds, and asks for the merge once the PR is clean;
-- a **merger** that works one lane at a time: it checks the approved head, updates the branch, runs
+- a **merger** that works one lane at a time: it checks the approved head, updates a branch that is behind (profile `updateBranch`), runs
   the lane's **gates** (CI, open review threads, local checks such as a full verify, the owner's
   approval for sensitive lanes, and a check that merging a PR closes no issue outside the lane) and lands
   the lane: squash-merge, leave the PR open (`pr-only`), or
