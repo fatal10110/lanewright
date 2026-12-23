@@ -20,6 +20,8 @@ test('42. Closing references: a merge that would close another issue is sent bac
   }
   const mp = await mergerPrompt({})
   assert.ok(mp.includes('--gates ci,closing-refs ') && mp.includes('kind closing-refs: merging would close') && mp.includes('"merge_args"'))
+  const prOnly = await mergerPrompt({ integrate: 'pr-only' })
+  assert.ok(prOnly.includes('warn whoever merges') && prOnly.includes('/issues/<pr>/comments'), 'a pr-only run warns on the PR')
   assert.ok((await mergerPrompt({ gates: [] })).includes('--gates closing-refs '), 'a run without gates still checks')
   assert.ok(!(await mergerPrompt({ integrate: 'local' })).includes('closing-refs'), 'no PR, nothing to check')
 })

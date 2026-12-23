@@ -2867,9 +2867,6 @@ function issueRef(repo, other, n) {
 function closingRefs(text, repo) {
   return [...text.matchAll(closingRe())].map((m) => issueRef(repo, m[3] ?? m[4], Number(m[5])));
 }
-function withoutCode(markdown) {
-  return markdown.replace(/<!--[\s\S]*?-->/g, " ").replace(/^[ \t]*(```|~~~)[\s\S]*?(^[ \t]*\1[^\n]*$|(?![\s\S]))/gm, "code").replace(/(`+)(?:(?!\1|\n[ \t]*\n)[\s\S])+?\1/g, "code");
-}
 function defuse(text, repo, refs) {
   return text.replace(closingRe(), (all, word, ref, url, other, n) => refs.has(issueRef(repo, url ?? other, Number(n))) ? `${word} issue ${ref}` : all);
 }
@@ -2914,7 +2911,7 @@ function mergeTexts(ctx, pr) {
   const title = `${single && settings.squash_merge_commit_title !== "PR_TITLE" ? single[0] : prTitle} (#${pr})`;
   const mode = settings.squash_merge_commit_message;
   const message = mode === "PR_BODY" ? body : mode === "BLANK" ? "" : single ? single.slice(1).join("\n").trim() : commits.map((c) => `* ${c}`).join("\n\n");
-  return { description: [...closingRefs(withoutCode(body), repo), ...linkedIssues(ctx, pr)], title, message };
+  return { description: closingRefs(body, repo), linked: linkedIssues(ctx, pr), title, message };
 }
 
 // src/cli/git.ts
@@ -3541,7 +3538,7 @@ async function gateClosing(a, ctx) {
   const recorded = (String(laneState(ctx, a.run, lane2).closes ?? "").match(/\d+/g) ?? []).map(Number);
   const allowed = /* @__PURE__ */ new Set([...planned, ...recorded]);
   if (!planLanes(runPlan(ctx, a.run)).map(asObj).some((l) => l.slug === lane2)) return { state: "pass", notes: "the run has no plan for this lane: not checked" };
-  const { description, title, message } = mergeTexts(ctx, a.pr);
+  const { description, linked, title, message } = mergeTexts(ctx, a.pr);
   const known = /* @__PURE__ */ new Map();
   const unexpected = (refs) => [...new Set(refs)].filter((r) => {
     if (allowed.has(r)) return false;
@@ -3549,9 +3546,11 @@ async function gateClosing(a, ctx) {
     return known.get(r);
   });
   const list = (refs) => refs.map((r) => typeof r === "number" ? `#${r}` : r).join(", ");
-  const bad = unexpected(description);
+  const bad = unexpected([...description, ...linked]);
   if (bad.length) {
-    return { state: "fail", issues: bad, notes: `${CLOSING_GATE}: the PR description would close ${list(bad)}, which this lane must leave open: edit the description (Part of, or leaves it open; no closing keyword before the number, not even negated)` };
+    const byHand = bad.filter((r) => !description.includes(r));
+    const hand = byHand.length ? `. No keyword names ${list(byHand)}: linked by hand, remove it in the PR's Development list` : "";
+    return { state: "fail", issues: bad, notes: `${CLOSING_GATE}: the PR would close ${list(bad)}, which this lane must leave open: edit the description (Part of, or leaves it open; no closing keyword before the number, not even negated or in code)${hand}` };
   }
   const repo = ghRepo(ctx);
   const inMessage = unexpected(closingRefs(`${title}
@@ -3661,7 +3660,7 @@ async function cmdGate(a, ctx) {
   const names = String(a.gates ?? "").split(",").filter((n) => n);
   if (!SHA_RE2.test(typeof a.head === "string" ? a.head : "")) throw new CliError("--head must be a commit sha (hex)");
   const specs = names.map((n) => gateSpec(ctx, a.run, n));
-  if (isLocal(ctx, a.run) && specs.some(onGitHub)) throw new CliError("ci and threads gates need GitHub PRs; this run is local");
+  if (isLocal(ctx, a.run) && specs.some(onGitHub)) throw new CliError("ci, threads and closing-refs gates need GitHub PRs; this run is local");
   if (a.rerun) {
     for (const g of specs) {
       if (g.kind === "local") {
@@ -3671,7 +3670,7 @@ async function cmdGate(a, ctx) {
       }
     }
   }
-  if (specs.some(onGitHub) && !pyTruthy(a.pr) && !isLocal(ctx, a.run)) throw new CliError("--pr is required for ci and threads gates");
+  if (specs.some(onGitHub) && !pyTruthy(a.pr) && !isLocal(ctx, a.run)) throw new CliError("--pr is required for ci, threads and closing-refs gates");
   const deadline = nowSecs() + waitSecs(a.wait);
   const slow = specs.some(onGitHub);
   const pollS = slow ? ciPollSecs(ctx.env) : pollSecs(ctx.env);

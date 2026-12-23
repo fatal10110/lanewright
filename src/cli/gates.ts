@@ -86,7 +86,7 @@ async function gateClosing(a: Args, ctx: Ctx): Promise<GateResult> {
   const allowed = new Set<IssueRef>([...planned, ...recorded])
   // Without a plan there is nothing to compare with (a gate run by hand).
   if (!planLanes(runPlan(ctx, a.run)).map(asObj).some((l) => l.slug === lane)) return { state: 'pass', notes: 'the run has no plan for this lane: not checked' }
-  const { description, title, message } = mergeTexts(ctx, a.pr as number)
+  const { description, linked, title, message } = mergeTexts(ctx, a.pr as number)
   const known = new Map<IssueRef, boolean>()
   const unexpected = (refs: IssueRef[]) => [...new Set(refs)].filter((r) => {
     if (allowed.has(r)) return false
@@ -94,9 +94,12 @@ async function gateClosing(a: Args, ctx: Ctx): Promise<GateResult> {
     return known.get(r)
   })
   const list = (refs: IssueRef[]) => refs.map((r) => (typeof r === 'number' ? `#${r}` : r)).join(', ')
-  const bad = unexpected(description)
+  const bad = unexpected([...description, ...linked])
   if (bad.length) {
-    return { state: 'fail', issues: bad, notes: `${CLOSING_GATE}: the PR description would close ${list(bad)}, which this lane must leave open: edit the description (Part of, or leaves it open; no closing keyword before the number, not even negated)` }
+    // A link made by hand is not in the text: a description edit cannot remove it.
+    const byHand = bad.filter((r) => !description.includes(r))
+    const hand = byHand.length ? `. No keyword names ${list(byHand)}: linked by hand, remove it in the PR's Development list` : ''
+    return { state: 'fail', issues: bad, notes: `${CLOSING_GATE}: the PR would close ${list(bad)}, which this lane must leave open: edit the description (Part of, or leaves it open; no closing keyword before the number, not even negated or in code)${hand}` }
   }
   const repo = ghRepo(ctx)
   const inMessage = unexpected(closingRefs(`${title}\n${message}`, repo))
@@ -241,7 +244,7 @@ export async function cmdGate(a: Args, ctx: Ctx): Promise<void> {
   const names = String(a.gates ?? '').split(',').filter((n) => n)
   if (!SHA_RE.test(typeof a.head === 'string' ? a.head : '')) throw new CliError('--head must be a commit sha (hex)')
   const specs = names.map((n) => gateSpec(ctx, a.run, n))
-  if (isLocal(ctx, a.run) && specs.some(onGitHub)) throw new CliError('ci and threads gates need GitHub PRs; this run is local')
+  if (isLocal(ctx, a.run) && specs.some(onGitHub)) throw new CliError('ci, threads and closing-refs gates need GitHub PRs; this run is local')
   if (a.rerun) {
     for (const g of specs) {
       if (g.kind === 'local') {
@@ -252,7 +255,7 @@ export async function cmdGate(a: Args, ctx: Ctx): Promise<void> {
       }
     }
   }
-  if (specs.some(onGitHub) && !pyTruthy(a.pr) && !isLocal(ctx, a.run)) throw new CliError('--pr is required for ci and threads gates')
+  if (specs.some(onGitHub) && !pyTruthy(a.pr) && !isLocal(ctx, a.run)) throw new CliError('--pr is required for ci, threads and closing-refs gates')
   const deadline = nowSecs() + waitSecs(a.wait)
   const slow = specs.some(onGitHub)
   const pollS = slow ? ciPollSecs(ctx.env) : pollSecs(ctx.env)

@@ -16,7 +16,7 @@ Each lane gets:
   keeping its context between rounds, and asks for the merge once the PR is clean;
 - a **merger** that works one lane at a time: it checks the approved head, updates the branch, runs
   the lane's **gates** (CI, open review threads, local checks such as a full verify, the owner's
-  approval for sensitive lanes, and on a PR that the merge closes no issue outside the lane) and lands
+  approval for sensitive lanes, and a check that merging a PR closes no issue outside the lane) and lands
   the lane: squash-merge, leave the PR open (`pr-only`), or
   squash into a local branch with no remote at all (`local`).
 

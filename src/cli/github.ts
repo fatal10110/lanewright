@@ -276,7 +276,8 @@ export function unresolvedThreads(ctx: Ctx, pr: number): Obj[] {
 }
 
 // GitHub closes an issue for any of these words before its reference, whatever stands before the
-// word: "does not close #5" closes #5 too.
+// word: "does not close #5" closes #5 too. Code and HTML comments are not skipped: nothing here
+// shows that GitHub ignores them, and a false alarm costs one description edit.
 const closingRe = () => /\b(close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:\s*:\s*|\s+)((?:https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|([\w.-]+\/[\w.-]+)?#|GH-)(\d+))(?!\w)/gi
 
 /** An issue of this repository is its number, one of another repository "owner/repo#n". */
@@ -288,14 +289,6 @@ function issueRef(repo: string, other: string | undefined, n: number): IssueRef 
 
 export function closingRefs(text: string, repo: string): IssueRef[] {
   return [...text.matchAll(closingRe())].map((m) => issueRef(repo, m[3] ?? m[4], Number(m[5])))
-}
-
-/** A PR description as GitHub links it: nothing in code or in an HTML comment counts. */
-export function withoutCode(markdown: string): string {
-  return markdown
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/^[ \t]*(```|~~~)[\s\S]*?(^[ \t]*\1[^\n]*$|(?![\s\S]))/gm, 'code')
-    .replace(/(`+)(?:(?!\1|\n[ \t]*\n)[\s\S])+?\1/g, 'code')
 }
 
 /** The same text with each listed reference no longer closing: "fixes #5" becomes "fixes issue #5". */
@@ -335,10 +328,10 @@ function linkedIssues(ctx: Ctx, pr: number): IssueRef[] {
 }
 
 /**
- * What merging a PR would close: `description` from the PR itself, `title` and `message` the squash
+ * What merging a PR would close: `description` from the PR's body, `linked` from GitHub's own list, `title` and `message` the squash
  * commit GitHub would write by default (from the repository's settings).
  */
-export function mergeTexts(ctx: Ctx, pr: number): { description: IssueRef[], title: string, message: string } {
+export function mergeTexts(ctx: Ctx, pr: number): { description: IssueRef[], linked: IssueRef[], title: string, message: string } {
   const repo = ghRepo(ctx)
   const p = asObj(ghApi(ctx, `repos/${repo}/pulls/${pr}`))
   const prTitle = String(p.title ?? '')
@@ -359,5 +352,5 @@ export function mergeTexts(ctx: Ctx, pr: number): { description: IssueRef[], tit
     : mode === 'BLANK' ? ''
       : single ? single.slice(1).join('\n').trim()
         : commits.map((c) => `* ${c}`).join('\n\n')
-  return { description: [...closingRefs(withoutCode(body), repo), ...linkedIssues(ctx, pr)], title, message }
+  return { description: closingRefs(body, repo), linked: linkedIssues(ctx, pr), title, message }
 }

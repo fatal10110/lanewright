@@ -1,9 +1,9 @@
 // The closing-refs gate (#166): a merge may close only the lane's plan issues and the ones it recorded.
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { closingRefs, defuse, withoutCode } from '../../src/cli/github.ts'
+import { closingRefs, defuse } from '../../src/cli/github.ts'
 import { Case, writeFakeGh, writeJson, type Json } from './ported/helpers.ts'
 
 class Gate extends Case {
@@ -49,8 +49,11 @@ test('only the lane issues pass, one more fails and is named, none passes', (t) 
   const r = c.gate()
   assert.deepEqual([r.state, r.kind, r.result.issues], ['fail', 'closing-refs', [2, 3]], JSON.stringify(r))
   assert.match(r.result.notes, /^closing-refs: .*#2, #3/)
-  c.pr('Part of #2. Run `close #3` to see.')
+  c.pr('Part of #2.')
   assert.equal(c.gate().state, 'pass')
+  // Code and comments count too.
+  c.pr('<!-- fix #2 -->\n`close #3`')
+  assert.deepEqual(c.gate().result.issues, [2, 3])
 })
 
 test('a recorded close is allowed; closed issues, pull requests and unknown numbers close nothing', (t) => {
@@ -86,13 +89,27 @@ test('where GraphQL answers, an issue linked by hand counts too', (t) => {
   c.pr('Closes #1')
   const nodes = [{ number: 2, repository: { nameWithOwner: 'acme/widgets' } }]
   writeJson(join(c.fake, 'graphql.json'), { data: { repository: { pullRequest: { closingIssuesReferences: { nodes } } } } })
-  assert.deepEqual(c.gate().result.issues, [2])
+  const r = c.gate()
+  assert.deepEqual(r.result.issues, [2])
+  assert.match(r.result.notes, /#2: linked by hand/)
+})
+
+test('a repository with issues turned off never fails it', (t) => {
+  const c = new Gate(t)
+  const gh = join(c.tmp, 'gh410.cjs')
+  writeFileSync(gh, `#!/usr/bin/env node
+if ((process.argv[3] || '').includes('/issues/')) { process.stderr.write('HTTP 410: Issues are disabled for this repo'); process.exit(1) }
+require(${JSON.stringify(c.env.LW_GH)})
+`)
+  chmodSync(gh, 0o755)
+  c.env.LW_GH = gh
+  c.pr('Fixes #2')
+  assert.equal(c.gate().state, 'pass')
 })
 
 test('closing keywords as GitHub reads them', () => {
   const refs = (s: string) => closingRefs(s, 'acme/widgets')
   assert.deepEqual(refs('CLOSES: #1, #2; fixed\n#3 Resolved GH-4 close https://github.com/other/x/issues/5'), [1, 3, 4, 'other/x#5'])
   assert.deepEqual(refs('prefixes #1, closing #2, closes issue #3, leaves #4 open'), [])
-  assert.deepEqual(refs(withoutCode('<!-- fix #1 -->\n```\nfix #2\n```\nfix `x` #3\n``fix #4``')), [])
   assert.equal(defuse('Fix #1, closes: #2', 'acme/widgets', new Set([2])), 'Fix #1, closes issue #2')
 })

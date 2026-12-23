@@ -283,13 +283,14 @@ field matches its regex: `labels`, `milestone`, `slug`, …), or the lane lists 
 A run with PRs adds one built-in gate, `closing-refs`, after a lane's own, whatever `gates` says:
 the merge may close only the lane's plan `issues` and the ones the implementation agent recorded
 (`lw state --set closes=n,n`). It reads GitHub's closing keywords (negated or not) before an issue
-number in the PR description and in the squash commit GitHub would write by default, over REST, and
+number in the PR description (code and HTML comments included) and in the squash commit GitHub would
+write by default, over REST, and
 adds the PR's linked issues where GraphQL is allowed. Closed issues, pull requests and unknown
 numbers are ignored, so a repository without issues never fails it. An unexpected issue in the
 description is answered `threads_open`: the description is edited, no code is reviewed. One only in
 the squash message (pushed commits are never rewritten) does not fail: the merge agent merges with a
-title and message that say "closes issue #n" instead, and in a `pr-only` run the `ready` notes warn
-whoever merges by hand. Local runs have no PR and no such gate.
+title and message that say "closes issue #n" instead; in a `pr-only` run it first warns whoever merges
+by hand in a PR comment. Local runs have no PR and no such gate.
 
 ### Owner approval
 
