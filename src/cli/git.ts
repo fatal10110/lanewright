@@ -14,6 +14,7 @@ import { setupTimeoutSecs } from './config.ts'
 import { CliError } from './errors.ts'
 import { exists, readJson, writeAtomic } from './fsx.ts'
 import { stopLaneGates } from './gatestop.ts'
+import { dig, ghApi, ghRepo, isGhFailure } from './github.ts'
 import { check, laneDir, out, runDir } from './io.ts'
 import type { Ctx } from './io.ts'
 import { asObj, isObj, updateState } from './mailbox.ts'
@@ -290,17 +291,26 @@ export async function cmdWorktree(a: Args, ctx: Ctx): Promise<number | void> {
 }
 
 /**
- * Is head the approved head plus only clean branch updates? Returns [ok, reason].
+ * Is head the approved head plus only clean branch updates? Returns [ok, reason, unknown]:
+ * unknown names the argument that is no commit of this repository (not ok, but nothing was compared).
  *
  * Each commit on the branch's own line (first parents) after the approved head must be a merge of
  * the base that adds nothing: two parents, its second parent on the base, and its tree exactly
  * the automatic merge of its parents. A merge with a hand-resolved conflict or extra edits (an
  * "evil merge"), or any other commit, is new content nobody reviewed.
  */
-export function cleanUpdate(ctx: Ctx, run: unknown, approved: string, head: string): [boolean, string] {
+export function cleanUpdate(ctx: Ctx, run: unknown, approved: string, head: string): [boolean, string, ('approved' | 'head')?] {
   const go = ctx.config.needRepo()
-  if (git(['-C', go, 'merge-base', '--is-ancestor', approved, head], { check: false }).code) {
-    return [false, `${approved} is not an ancestor of ${head}`]
+  const anc = git(['-C', go, 'merge-base', '--is-ancestor', approved, head], { check: false })
+  if (anc.code === 1) return [false, `${approved} is not an ancestor of ${head}`]
+  if (anc.code) {
+    // The head first: a failed fetch leaves the new head missing, and that is worth another try.
+    for (const [which, sha] of [['head', head], ['approved', approved]] as const) {
+      if (git(['-C', go, 'cat-file', '-e', `${sha}^{commit}`], { check: false }).code) {
+        return [false, `commit not found: the ${which} ${sha} (check the SHA, or the fetch failed)`, which]
+      }
+    }
+    throw new CliError(`git merge-base --is-ancestor ${approved} ${head}: ${pyStrip(anc.stderr || anc.stdout).slice(-400)}`)
   }
   const base = String(runBase(ctx, run))
   const baseRef = isLocal(ctx, run) ? base : `origin/${base}`
@@ -327,19 +337,41 @@ export function fetchOrigin(ctx: Ctx, run: unknown): void {
   if (!isLocal(ctx, run)) git(['-C', ctx.config.needRepo(), 'fetch', '-q', 'origin'], { check: false })
 }
 
-/** Is --head the --approved head, or a clean branch update of it (see cleanUpdate)? */
+/**
+ * Is --head (or the head --pr has now, read here and printed) the --approved head, or a clean
+ * branch update of it (see cleanUpdate)? A commit that is not found is ok false with "unknown".
+ */
 export async function cmdHeadCheck(a: Args, ctx: Ctx): Promise<void> {
   check(a.lane, SLUG_RE, 'lane slug')
-  for (const v of [a.approved, a.head]) {
+  const byPr = pyTruthy(a.pr)
+  if (byPr === pyTruthy(a.head)) throw new CliError('give exactly one of --head and --pr')
+  if (byPr && isLocal(ctx, a.run)) throw new CliError('--pr needs GitHub PRs; this run is local')
+  for (const v of byPr ? [a.approved] : [a.approved, a.head]) {
     if (!fullmatch(SHA_RE, v ?? '')) throw new CliError('--approved and --head must be commit shas')
   }
-  if (a.approved === a.head) {
-    out(ctx, { ok: true, same: true })
+  const approved = a.approved as string
+  let head = a.head as string
+  if (byPr) {
+    try {
+      head = String(dig(asObj(ghApi(ctx, `repos/${ghRepo(ctx)}/pulls/${a.pr as number}`)), 'head', 'sha') ?? '')
+    } catch (e) {
+      if (!isGhFailure(e)) throw e
+      out(ctx, { error: e.message })
+      return
+    }
+    if (!fullmatch(SHA_RE, head)) {
+      out(ctx, { error: `PR ${a.pr as number}: gh returned no head sha` })
+      return
+    }
+  }
+  const checked = byPr ? { head } : {}
+  if (approved === head) {
+    out(ctx, { ok: true, same: true, ...checked })
     return
   }
   fetchOrigin(ctx, a.run)
-  const [ok, reason] = cleanUpdate(ctx, a.run, a.approved as string, a.head as string)
-  out(ctx, ok ? { ok: true, branch_update: true } : { ok, reason })
+  const [ok, reason, unknown] = cleanUpdate(ctx, a.run, approved, head)
+  out(ctx, ok ? { ok: true, branch_update: true, ...checked } : { ok, ...(unknown ? { unknown } : {}), reason, ...checked })
 }
 
 /**

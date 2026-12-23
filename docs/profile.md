@@ -297,7 +297,9 @@ That records the approval and queues a merge request from `<slug>/owner`; the me
 (relaunch the merger alone if it has ended) with all the lane's gates, the owner's included: it
 passes only for the approved head, or for a clean branch update of it (`lw head-check`: merges of
 the base whose tree is exactly the automatic merge; a hand-resolved conflict or extra edits need a
-new approval). If that merge does not happen (a conflict, a failed check, a refused merge, a PR closed without
+new approval). A commit that is not found is neither: `lw head-check` prints `"unknown": "head"` or
+`"approved"` (check the SHA, or the fetch failed), and the gate answers `error` for an unknown head
+(run it again) and `awaiting_owner` for an unknown approved head. If that merge does not happen (a conflict, a failed check, a refused merge, a PR closed without
 merging), the merge agent records
 `awaiting_owner` with what is left in the lane's notes. Dependents of an `awaiting_owner` lane
 are skipped in a waves or tracks run (a lane whose dep is not merged is recorded `skipped`; a

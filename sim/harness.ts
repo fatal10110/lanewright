@@ -311,7 +311,7 @@ export function world(cap: number, scen: any) {
       if (evs && evs.$reply) return evs.$reply
       return evs ? { events: evs, stop: false } : { events: [], stop: true }
     }
-    if (kind === 'merge') { (scen.$mergePrompts ||= []).push(prompt); if (scen.$mergeResult) return scen.$mergeResult; return { status: 'merged', answered: !/lane "nope"/.test(prompt), notes: '' } }
+    if (kind === 'merge') { (scen.$mergePrompts ||= []).push(prompt); if (typeof scen.$mergeResult === 'function') return scen.$mergeResult(prompt); if (scen.$mergeResult) return scen.$mergeResult; return { status: 'merged', answered: !/lane "nope"/.test(prompt), notes: '' } }
     if (kind === 'deliver') {
       if (scen.$deliverUnwritten > 0) { scen.$deliverUnwritten--; return { written: false } }
       const ui = (scen.$unwrittenFor || []).indexOf(label)

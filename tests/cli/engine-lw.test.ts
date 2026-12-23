@@ -77,7 +77,7 @@ const CASES: Case[] = [
   ['gate', lw.gate(C, { lane: 'alpha', head: 'abc', gates: ['unit'], broker: 'merge', wait: 570 }), { pr: null }],
   ['exec', lw.exec(C, { lane: 'alpha', executor: 'ext', mode: 'write', taskFile: '/d/exec-task.md' }), { cmd: 'exec', lane: 'alpha', executor: 'ext', mode: 'write', task_file: '/d/exec-task.md' }],
   ['touched', lw.touched(C, { lane: 'alpha', head: '<sha>' }), { cmd: 'touched', lane: 'alpha', head: '<sha>' }],
-  ['headCheck', lw.headCheck(C, { lane: 'alpha', approved: 'abc', head: 'def' }), { cmd: 'head-check', approved: 'abc', head: 'def' }],
+  ['headCheck', lw.headCheck(C, { lane: 'alpha', approved: 'abc', pr: 7 }), { cmd: 'head-check', approved: 'abc', pr: 7 }],
   ['localMerge', lw.localMerge(C, { lane: 'alpha', head: 'abc', message: `'Add the parser (lane alpha)'` }), { cmd: 'local-merge', message: 'Add the parser (lane alpha)' }],
   ['prState', lw.prState(C, { pr: 7 }), { cmd: 'pr-state', pr: 7 }],
   ['pause', lw.pause(C, { secs: 20 }), { cmd: 'pause', secs: 20, run: null }],
