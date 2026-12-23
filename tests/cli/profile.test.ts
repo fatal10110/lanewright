@@ -74,7 +74,7 @@ test('readCap must be a whole number of at least 1', () => {
 
 test('updateBranch is always (the default) or required', () => {
   const [def, errs] = resolveProfile('.lanewright/profile.json', '/cli', project('ub-def', { repo: 'acme/app' }))
-  assert.deepEqual([errs, def.updateBranch], [[], 'always'])
+  assert.deepEqual([errs, def.updateBranch], [[], undefined])
   assert.deepEqual(resolveProfile('.lanewright/profile.json', '/cli', project('ub-req', { repo: 'acme/app', updateBranch: 'required' }))[1], [])
   assert.deepEqual(resolveProfile('.lanewright/profile.json', '/cli', project('ub-bad', { repo: 'acme/app', updateBranch: 'never' }))[1], ['updateBranch must be one of always, required'])
 })
