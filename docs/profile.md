@@ -12,7 +12,8 @@ node <plugin>/cli/lw.mjs profile --write --file .lanewright/profile.json
 
 `lw profile` inlines `@file` references, makes paths absolute, fills in defaults, checks the
 result, writes it to `<state>/profile.json` (where every later `lw --state <state>` command reads
-it) and prints it. The printed JSON is the `profile` argument of every Workflow of the run.
+it) and prints it. `lw engine` bakes that file into the engine copy the Workflows of a run
+use; a `profile` launch argument still wins over it.
 
 ### Breaking changes in 0.2.0 (the Node CLI)
 

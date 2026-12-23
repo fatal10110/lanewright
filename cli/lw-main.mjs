@@ -969,13 +969,9 @@ function out(ctx, obj) {
 `);
 }
 
-// src/cli/baked.ts
-import { createHash } from "node:crypto";
-import { join as join14 } from "node:path";
-
-// src/cli/plan.ts
-import { readFileSync as readFileSync5, rmSync as rmSync6, statSync as statSync2 } from "node:fs";
-import { dirname as dirname4, join as join13 } from "node:path";
+// src/cli/mailbox.ts
+import { mkdirSync as mkdirSync9, readFileSync as readFileSync6, renameSync as renameSync4 } from "node:fs";
+import { basename as basename3, dirname as dirname5, join as join16, resolve as resolve2 } from "node:path";
 
 // src/shared/status.ts
 var TERMINAL_STATUSES = /* @__PURE__ */ new Set([
@@ -996,52 +992,18 @@ var DEAD = /* @__PURE__ */ new Set(["blocked", "unresolved", "stalled", "merge_b
 var WAITING = /* @__PURE__ */ new Set(["awaiting_owner", "ready"]);
 var FINISHED = /* @__PURE__ */ new Set([...[...TERMINAL_STATUSES].filter((s) => s !== "stopped"), ...WAITING]);
 
-// src/shared/models.ts
-var LANE_MODEL_FIELDS = ["implModel", "implEffort", "reviewModel", "reviewEffort"];
-var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
-var ROLE_EFFORTS = { coord: "low", deliver: "low", merge: "low", brief: "low", scout: "low", runner: "low" };
-var EFFORT_ROLES = Object.keys(ROLE_EFFORTS);
-var LANE_EXECUTOR_FIELDS = ["implExecutor", "reviewExecutor"];
-var EXECUTOR_MODES = ["write", "read"];
-var EXECUTOR_MAX_MIN = 9;
-var ESCALATE_FROM = ["failed", "stalled"];
-function whenMatches(when, lane2) {
-  return Object.entries(when || {}).every(([k, re]) => {
-    const v = lane2[k];
-    return v !== void 0 && [].concat(v).some((x) => new RegExp(String(re)).test(String(x)));
-  });
-}
-var firstRule = (lane2, rules) => (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane2)) || {};
-function resolveLaneModels(lane2, rules, models, retriedFrom) {
-  const rule = firstRule(lane2, rules);
-  const M = models || {};
-  const pick = (k, dflt) => lane2[k] || rule[k] || dflt || null;
-  const escalated = rule.escalate === true && !lane2.implModel && ESCALATE_FROM.includes(retriedFrom || "");
-  return {
-    implModel: escalated ? null : pick("implModel", M.impl),
-    implEffort: pick("implEffort", null),
-    reviewModel: pick("reviewModel", M.review),
-    reviewEffort: pick("reviewEffort", null)
-  };
-}
-function laneExecutors(lane2, rules) {
-  const rule = firstRule(lane2, rules);
-  const name = (k) => typeof rule[k] === "string" && rule[k] ? rule[k] : null;
-  return { implExecutor: name("implExecutor"), reviewExecutor: name("reviewExecutor") };
-}
-
 // src/cli/basered.ts
-import { readdirSync as readdirSync3, renameSync as renameSync3, rmSync as rmSync5 } from "node:fs";
-import { join as join12 } from "node:path";
+import { readdirSync as readdirSync3, renameSync as renameSync3, rmSync as rmSync6 } from "node:fs";
+import { join as join13 } from "node:path";
 
 // src/cli/brokers.ts
-import { mkdirSync as mkdirSync6, readFileSync as readFileSync3, renameSync as renameSync2, rmSync as rmSync2, statSync } from "node:fs";
+import { mkdirSync as mkdirSync6, readFileSync as readFileSync4, renameSync as renameSync2, rmSync as rmSync3, statSync as statSync2 } from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
-import { basename as basename2, join as join8 } from "node:path";
+import { basename as basename2, join as join9 } from "node:path";
 
 // src/cli/coord.ts
-import { mkdirSync as mkdirSync5, rmSync, unlinkSync } from "node:fs";
-import { dirname as dirname3, join as join7, sep as sep2 } from "node:path";
+import { mkdirSync as mkdirSync5, rmSync as rmSync2, unlinkSync } from "node:fs";
+import { dirname as dirname4, join as join8, sep as sep2 } from "node:path";
 import { setTimeout as sleep4 } from "node:timers/promises";
 
 // src/cli/jobstop.ts
@@ -1225,6 +1187,44 @@ async function stopRunJobs(ctx, run) {
   await Promise.all(listSorted(lanes).map((lane2) => stopLaneJobs(ctx, run, lane2)));
 }
 
+// src/cli/plan.ts
+import { readFileSync as readFileSync3, rmSync, statSync } from "node:fs";
+import { dirname as dirname3, join as join7 } from "node:path";
+
+// src/shared/models.ts
+var LANE_MODEL_FIELDS = ["implModel", "implEffort", "reviewModel", "reviewEffort"];
+var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+var ROLE_EFFORTS = { coord: "low", deliver: "low", merge: "low", brief: "low", scout: "low", runner: "low" };
+var EFFORT_ROLES = Object.keys(ROLE_EFFORTS);
+var LANE_EXECUTOR_FIELDS = ["implExecutor", "reviewExecutor"];
+var EXECUTOR_MODES = ["write", "read"];
+var EXECUTOR_MAX_MIN = 9;
+var ESCALATE_FROM = ["failed", "stalled"];
+function whenMatches(when, lane2) {
+  return Object.entries(when || {}).every(([k, re]) => {
+    const v = lane2[k];
+    return v !== void 0 && [].concat(v).some((x) => new RegExp(String(re)).test(String(x)));
+  });
+}
+var firstRule = (lane2, rules) => (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane2)) || {};
+function resolveLaneModels(lane2, rules, models, retriedFrom) {
+  const rule = firstRule(lane2, rules);
+  const M = models || {};
+  const pick = (k, dflt) => lane2[k] || rule[k] || dflt || null;
+  const escalated = rule.escalate === true && !lane2.implModel && ESCALATE_FROM.includes(retriedFrom || "");
+  return {
+    implModel: escalated ? null : pick("implModel", M.impl),
+    implEffort: pick("implEffort", null),
+    reviewModel: pick("reviewModel", M.review),
+    reviewEffort: pick("reviewEffort", null)
+  };
+}
+function laneExecutors(lane2, rules) {
+  const rule = firstRule(lane2, rules);
+  const name = (k) => typeof rule[k] === "string" && rule[k] ? rule[k] : null;
+  return { implExecutor: name("implExecutor"), reviewExecutor: name("reviewExecutor") };
+}
+
 // src/cli/wait.ts
 import { mkdirSync as mkdirSync4 } from "node:fs";
 import { join as join6 } from "node:path";
@@ -1401,19 +1401,565 @@ var LockBudget = class {
   }
 };
 
+// src/cli/plan.ts
+var isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+var isIssueNumber = (i) => i === true || typeof i === "number" && Number.isInteger(i) && i > 0;
+function laneErrors(l, mode, gateNames, cfg) {
+  const errs = [];
+  if (!isObj(l)) return [null, [`a lane must be an object, not ${pyRepr(l)}`]];
+  const s = l.slug;
+  if (!fullmatch(SLUG_RE, s)) return [null, [`bad slug ${pyRepr(s ?? null)} (lowercase letters, digits, '-')`]];
+  const issues = pyGet(l, "issues", []);
+  const tasks = pyGet(l, "tasks", []);
+  if (!pyTruthy(issues) && !pyTruthy(tasks)) errs.push(`${s}: no issues and no tasks`);
+  if (!(Array.isArray(issues) && issues.every(isIssueNumber))) errs.push(`${s}: issues must be a list of issue numbers`);
+  if (!(Array.isArray(tasks) && tasks.every((t) => typeof t === "string" && pyStrip(t)))) {
+    errs.push(`${s}: tasks must be a list of task descriptions`);
+  }
+  for (const k of ["hot", "touches", "labels", "deps", "gates"]) {
+    const v = pyGet(l, k, []);
+    if (!(Array.isArray(v) && v.every((x) => typeof x === "string" && pyStrip(x)))) errs.push(`${s}: ${k} must be a list of strings`);
+  }
+  const touches = pyGet(l, "touches", []);
+  for (const t of Array.isArray(touches) ? touches : []) {
+    if (typeof t === "string" && (/[*?[\]{}]/.test(t) || t.split("/").includes("..") || t.startsWith("/"))) {
+      errs.push(`${s}: touches ${pyRepr(t)} must be a repo-relative file or directory path (no globs, .. or leading /)`);
+    }
+  }
+  const branch = pyGet(l, "branch", laneBranch(cfg.branch, s));
+  if (!fullmatch(BRANCH_RE, branch)) {
+    errs.push(`${s}: bad branch ${pyRepr(branch)}`);
+  } else if (cfg.branchPattern && !cfg.branchPattern.test(branch)) {
+    errs.push(`${s}: branch ${pyRepr(branch)} does not match the profile's branchPattern ${pyRepr(cfg.branchPatternSource)}`);
+  }
+  if (mode === "pr-only" && pyTruthy(pyGet(l, "deps"))) {
+    errs.push(`${s}: pr-only runs merge nothing, so lanes cannot depend on each other; use squash into an integration branch (plan "base")`);
+  }
+  const gates = pyGet(l, "gates", []);
+  for (const g of Array.isArray(gates) ? gates : []) {
+    if (cfg.state && !gateNames.has(g)) errs.push(`${s}: unknown gate ${pyRepr(g)}`);
+  }
+  for (const k of ["implModel", "reviewModel"]) {
+    if (Object.hasOwn(l, k) && !(typeof l[k] === "string" && pyStrip(l[k]))) errs.push(`${s}: ${k} must be a model name or alias`);
+  }
+  if (Object.hasOwn(l, "fixesBase") && typeof l.fixesBase !== "boolean") errs.push(`${s}: fixesBase must be true or false`);
+  for (const k of ["implEffort", "reviewEffort"]) {
+    if (Object.hasOwn(l, k) && !pyIn(l[k], EFFORTS)) errs.push(`${s}: ${k} must be low, medium, high, xhigh or max`);
+  }
+  return [s, errs];
+}
+function planLanes(plan) {
+  if (Object.hasOwn(plan, "lanes")) return pyTruthy(plan.lanes) ? [...plan.lanes] : [];
+  const waves = pyTruthy(plan.waves) ? plan.waves : [];
+  return waves.filter(isObj).flatMap((w) => Array.isArray(w.lanes) ? w.lanes : []);
+}
+function findCycle(deps) {
+  const color = /* @__PURE__ */ new Map();
+  const stack = [];
+  const visit = (n) => {
+    color.set(n, 1);
+    stack.push(n);
+    for (const d of deps.get(n) ?? []) {
+      if (!deps.has(d)) continue;
+      if (color.get(d) === 1) return [...stack.slice(stack.indexOf(d)), d];
+      if (!color.get(d)) {
+        const c = visit(d);
+        if (c) return c;
+      }
+    }
+    stack.pop();
+    color.set(n, 2);
+    return null;
+  };
+  for (const n of deps.keys()) {
+    if (!color.get(n)) {
+      const c = visit(n);
+      if (c) return c;
+    }
+  }
+  return null;
+}
+function strList(l, key) {
+  const v = pyGet(l, key, []);
+  return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+}
+function planShapeErrors(plan) {
+  if (!isObj(plan)) return ["the plan must be a JSON object"];
+  return ["lanes", "waves", "tracks"].filter((k) => Object.hasOwn(plan, k) && !Array.isArray(plan[k])).map((k) => `plan.${k} must be a list`);
+}
+function validate(plan, cfg) {
+  const errs = planShapeErrors(plan);
+  if (errs.length || !isObj(plan)) return errs;
+  const mode = pyTruthy(plan.integrate) ? plan.integrate : cfg.integrate;
+  const modeOk = pyIn(mode, INTEGRATE_MODES);
+  if (!modeOk) errs.push(`integrate must be one of ${INTEGRATE_MODES.join(", ")}`);
+  if (plan.base !== null && plan.base !== void 0 && !fullmatch(BRANCH_RE, plan.base)) errs.push(`bad base ${pyRepr(plan.base)}`);
+  const gates = modeOk ? normalizeGates(cfg.gatesRaw, mode) : [];
+  const gateNames = new Set(gates.map((g) => g.name));
+  if (mode === "local") {
+    for (const g of gates) {
+      if (g.kind === "ci" || g.kind === "threads") errs.push(`gate ${pyRepr(g.name)}: ${pyStr(g.kind)} gates need GitHub PRs; this run is local`);
+    }
+  }
+  if (Object.hasOwn(plan, "lanes")) {
+    if (pyTruthy(plan.waves) || pyTruthy(plan.tracks)) errs.push("a plan has either lanes (a dependency graph) or waves and tracks, not both");
+    const lanes = pyTruthy(plan.lanes) ? plan.lanes : [];
+    if (!lanes.length) errs.push("plan.lanes is empty");
+    const deps2 = /* @__PURE__ */ new Map();
+    for (const l of lanes) {
+      const [s, le] = laneErrors(l, mode, gateNames, cfg);
+      errs.push(...le);
+      if (s === null) continue;
+      if (deps2.has(s)) errs.push(`duplicate slug ${s}`);
+      deps2.set(s, strList(l, "deps"));
+    }
+    for (const [s, ds] of deps2) {
+      for (const d of ds) {
+        if (d === s) errs.push(`${s}: depends on itself`);
+        else if (!deps2.has(d)) errs.push(`${s}: unknown dep ${d}`);
+      }
+    }
+    const cyc2 = findCycle(deps2);
+    if (cyc2) errs.push(`dependency cycle: ${cyc2.map(pyStr).join(" -> ")}`);
+    return errs;
+  }
+  const tracks = pyTruthy(plan.tracks) ? plan.tracks : [];
+  if (!tracks.length) errs.push("plan.tracks is empty");
+  for (const t of tracks) {
+    if (!fullmatch(NAME_RE, t)) errs.push(`bad track name ${pyRepr(t)}`);
+  }
+  const rawWaves = pyTruthy(plan.waves) ? plan.waves : [];
+  rawWaves.forEach((w, wi) => {
+    if (!isObj(w) || !Array.isArray(pyGet(w, "lanes", []))) errs.push(`wave ${wi}: must be an object with a lanes list`);
+  });
+  const waves = rawWaves.map((w) => isObj(w) && Array.isArray(pyGet(w, "lanes", [])) ? w : {});
+  const wavesLanes = (w) => pyGet(w, "lanes", []);
+  const lanesOf = (w) => wavesLanes(w).filter(isObj);
+  const where = /* @__PURE__ */ new Map();
+  waves.forEach((w, wi) => {
+    for (const l of wavesLanes(w)) {
+      const [s, le] = laneErrors(l, mode, gateNames, cfg);
+      if (s === null) {
+        errs.push(...le.map((e) => `wave ${wi}: ${e}`));
+        continue;
+      }
+      errs.push(...le);
+      const lo = l;
+      if (where.has(s)) errs.push(`duplicate slug ${s}`);
+      where.set(s, [wi, pyGet(lo, "track")]);
+      if (!pyIn(pyGet(lo, "track"), tracks)) errs.push(`${s}: track ${pyRepr(pyGet(lo, "track"))} not in plan.tracks`);
+    }
+  });
+  waves.forEach((w, wi) => {
+    const hotOwner = /* @__PURE__ */ new Map();
+    for (const l of lanesOf(w)) {
+      const s = pyGet(l, "slug");
+      const track = pyGet(l, "track");
+      for (const d of strList(l, "deps")) {
+        if (pyEq(d, s)) {
+          errs.push(`${pyStr(s)}: depends on itself`);
+          continue;
+        }
+        if (!where.has(d)) {
+          errs.push(`${pyStr(s)}: unknown dep ${d}`);
+          continue;
+        }
+        const [dw, dt] = where.get(d);
+        if (dw > wi) errs.push(`${pyStr(s)}: dep ${d} is in a later wave`);
+        else if (dw === wi && !pyEq(dt, track)) errs.push(`${pyStr(s)}: same-wave dep ${d} is on another track (${pyStr(dt)})`);
+      }
+      for (const h of strList(l, "hot")) {
+        if (!hotOwner.has(h)) hotOwner.set(h, track);
+        if (!pyEq(hotOwner.get(h), track)) errs.push(`wave ${wi}: hot group ${h} spans tracks ${pyStr(hotOwner.get(h))} and ${pyStr(track)}`);
+      }
+    }
+  });
+  const deps = /* @__PURE__ */ new Map();
+  for (const w of waves) {
+    for (const l of lanesOf(w)) {
+      const s = pyGet(l, "slug");
+      deps.set(s, strList(l, "deps").filter((d) => !pyEq(d, s)));
+    }
+  }
+  const cyc = findCycle(deps);
+  if (cyc) errs.push(`dependency cycle: ${cyc.map(pyStr).join(" -> ")}`);
+  return errs;
+}
+function normPath(p) {
+  return pyStrip(p).split("/").filter((x) => x !== "" && x !== ".").join("/");
+}
+function touchOverlap(a, b) {
+  for (const x of a.map(normPath)) {
+    for (const y of b.map(normPath)) {
+      if (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`) || !x || !y) return `${x || "/"} ~ ${y || "/"}`;
+    }
+  }
+  return null;
+}
+function conflict(l1, l2) {
+  const h2 = new Set(pyGet(l2, "hot", []));
+  const hot = [...new Set(pyGet(l1, "hot", []))].filter((h) => h2.has(h)).sort(cmpCodePoints);
+  if (hot.length) return `hot ${hot.join(",")}`;
+  const t = touchOverlap(pyGet(l1, "touches", []), pyGet(l2, "touches", []));
+  return t ? `touches ${t}` : null;
+}
+function withTouched(l, st) {
+  const touched = Array.isArray(st.touched) ? st.touched : [];
+  return touched.length ? { ...l, touches: [...pyGet(l, "touches", []), ...touched] } : l;
+}
+function boundTouched(l, st) {
+  if (!Array.isArray(st.touched)) return st;
+  const outside = l ? outsideTouches(l, st) : [];
+  return { ...st, touched: st.touched.length, ...outside.length ? { outside_touches: outside } : {} };
+}
+function outsideTouches(l, st) {
+  const declared = pyGet(l, "touches", []).map(normPath);
+  if (!declared.length) return [];
+  const touched = Array.isArray(st.touched) ? st.touched : [];
+  return touched.filter((p) => {
+    const x = normPath(p);
+    return !declared.some((y) => !y || x === y || x.startsWith(`${y}/`));
+  });
+}
+function graphLevels(lanes) {
+  const by = new Map(lanes.map((l) => [l.slug, l]));
+  const level = /* @__PURE__ */ new Map();
+  const lv = (s, seen) => {
+    const known = level.get(s);
+    if (known !== void 0) return known;
+    if (seen.includes(s)) return 0;
+    const ds = pyGet(by.get(s), "deps", []).filter((d) => by.has(d));
+    const v = 1 + Math.max(-1, ...ds.map((d) => lv(d, [...seen, s])));
+    level.set(s, v);
+    return v;
+  };
+  for (const s of by.keys()) lv(s, []);
+  const res = Array.from({ length: Math.max(-1, ...level.values()) + 1 }, () => []);
+  for (const l of lanes) res[level.get(l.slug)].push(l.slug);
+  return res;
+}
+function readPlan(path, cwd) {
+  let text;
+  try {
+    text = readFileSync3(path.startsWith("/") ? path : `${cwd}/${path}`, "utf8");
+  } catch (e) {
+    throw new CliError(`cannot read the plan ${path}: ${e.message}`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new CliError(`the plan ${path} is not JSON: ${e.message}`);
+  }
+}
+async function cmdValidate(a, ctx) {
+  const errs = validate(readPlan(a.plan, ctx.cwd), ctx.config);
+  out(ctx, { ok: !errs.length, errors: errs });
+  return errs.length ? 1 : 0;
+}
+var mermaidId = (s) => s.replaceAll("-", "_");
+async function cmdGraph(a, ctx) {
+  const plan = readPlan(a.plan, ctx.cwd);
+  const errs = validate(plan, ctx.config);
+  if (errs.length) {
+    out(ctx, { ok: false, errors: errs });
+    return 1;
+  }
+  const lanes = planLanes(plan);
+  const conflicts = [];
+  lanes.forEach((l1, i) => {
+    for (const l2 of lanes.slice(i + 1)) {
+      const why = conflict(l1, l2);
+      if (why) conflicts.push([l1.slug, l2.slug, why]);
+    }
+  });
+  const models = Object.fromEntries(lanes.map((l) => [l.slug, resolveLaneModels(l, ctx.config.laneModels, ctx.config.models)]));
+  const executors = Object.fromEntries(lanes.map((l) => [l.slug, laneExecutors(l, ctx.config.laneModels)]));
+  const anyExecutor = Object.values(executors).some((e) => e.implExecutor || e.reviewExecutor);
+  const lines = ["graph LR"];
+  for (const l of lanes) {
+    const issues = pyGet(l, "issues", []);
+    const tasks = pyGet(l, "tasks");
+    const what = [...issues.map((i) => `#${pyStr(i)}`), ...pyTruthy(tasks) ? [`${tasks.length} task(s)`] : []].join(", ");
+    const m = models[l.slug];
+    const run = Object.values(m).some(Boolean) ? `<br/>impl ${m.implModel || "default"}${m.implEffort ? " " + m.implEffort : ""}, review ${m.reviewModel || "default"}${m.reviewEffort ? " " + m.reviewEffort : ""}` : "";
+    const x = executors[l.slug];
+    const exec = x.implExecutor || x.reviewExecutor ? `<br/>exec impl ${x.implExecutor || "none"}, review ${x.reviewExecutor || "none"}` : "";
+    lines.push(`  ${mermaidId(l.slug)}["${l.slug}<br/>${what}${run}${exec}"]`);
+  }
+  for (const l of lanes) {
+    for (const d of pyGet(l, "deps", [])) lines.push(`  ${mermaidId(d)} --> ${mermaidId(l.slug)}`);
+  }
+  for (const [x, y, why] of conflicts) lines.push(`  ${mermaidId(x)} -.-|${why}| ${mermaidId(y)}`);
+  out(ctx, { ok: true, levels: graphLevels(lanes), conflicts, models, ...anyExecutor ? { executors } : {}, mermaid: lines.join("\n") });
+  return 0;
+}
+function runPlan(ctx, run) {
+  return pyTruthy(run) ? asObj(readJson(join7(runDir(ctx, run), "plan.json"), {})) : {};
+}
+function laneStates(ctx, run) {
+  const lanes = join7(runDir(ctx, run), "lanes");
+  const res = /* @__PURE__ */ new Map();
+  for (const name of listSorted(lanes)) {
+    let dir = false;
+    try {
+      dir = statSync(join7(lanes, name)).isDirectory();
+    } catch {
+      dir = false;
+    }
+    if (dir) res.set(name, asObj(readJson(join7(lanes, name, "state.json"), {})));
+  }
+  return res;
+}
+function otherRunLanes(ctx, run) {
+  const root = dirname3(runDir(ctx, run));
+  const res = [];
+  for (const other of listSorted(root)) {
+    if (other === run || !fullmatch(NAME_RE, other)) continue;
+    if (!exists(join7(root, other, "plan.json")) || exists(join7(root, other, "STOP"))) continue;
+    const lanes = planLanes(runPlan(ctx, other)).filter(isObj).filter((l) => fullmatch(SLUG_RE, l.slug));
+    const states = laneStates(ctx, other);
+    const waitingForBase = readBaseRed(ctx, other)?.waiting ?? [];
+    const held = [];
+    for (const l of lanes) {
+      const slug = l.slug;
+      const st = states.get(slug) ?? {};
+      const status = pyTruthy(st.status) ? st.status : "";
+      const running2 = pyTruthy(st.claim) && !pyTruthy(asObj(st.claim).done) && !FINISHED.has(status);
+      if (!running2 && (SATISFIED.has(status) || !(pyTruthy(st.pr) || pyTruthy(st.head)))) continue;
+      held.push({ name: `${other}/${slug}`, span: withTouched(l, st), running: running2, waitsForBase: waitingForBase.includes(slug) });
+    }
+    if (held.some((h) => h.running)) res.push(...held);
+  }
+  return res;
+}
+function blockerStatus(ctx, run, stateOf, blocker) {
+  const [other, slug] = blocker.split("/");
+  const st = slug === void 0 ? stateOf.get(blocker) : asObj(readJson(join7(dirname3(runDir(ctx, run)), check(other, NAME_RE, "run id"), "lanes", check(slug, SLUG_RE, "lane slug"), "state.json"), {}));
+  return st?.status;
+}
+async function cmdReleaseWorker(a, ctx) {
+  check(a.worker, NAME_RE, "worker");
+  refuseNewWork(ctx, a.run);
+  const budget = new LockBudget();
+  const freed = [];
+  rmSync(join7(runDir(ctx, a.run), "tracks", check(a.epoch, NAME_RE, "epoch"), `${a.worker}.finished`), { force: true });
+  await budget.with(join7(runDir(ctx, a.run), ".claim.lock"), async () => {
+    for (const [slug, st] of laneStates(ctx, a.run)) {
+      const c = asObj(st.claim);
+      if (pyEq(c.worker, a.worker) && pyEq(c.epoch, a.epoch) && !pyTruthy(c.done)) {
+        await updateState(ctx, a.run, slug, { claim: null }, budget);
+        freed.push(slug);
+      }
+    }
+  });
+  out(ctx, { released: freed });
+}
+var RECORDABLE = /* @__PURE__ */ new Set([...TERMINAL_STATUSES, ...WAITING]);
+async function recordDone(a, ctx, budget) {
+  for (const item of String(a.done ?? "").split(",").filter((x) => x)) {
+    const i = item.indexOf("=");
+    const [slug, status] = i < 0 ? [item, ""] : [item.slice(0, i), item.slice(i + 1)];
+    check(slug, SLUG_RE, "lane slug");
+    if (!RECORDABLE.has(status)) continue;
+    const st = asObj(readJson(join7(laneDir(ctx, a.run, slug), "state.json"), {}));
+    const claim = pyTruthy(st.claim) ? { ...asObj(st.claim) } : { worker: a.worker, epoch: a.epoch };
+    const changes = { claim: setKeys(claim, { done: true }) };
+    if (!FINISHED.has(st.status)) changes.status = status;
+    await updateState(ctx, a.run, slug, changes, budget);
+  }
+}
+function claimAnswer(a, s, l, prev, retried, extra) {
+  return { lane: s, grant: claimGrant(String(a.run), s, String(a.worker), String(a.epoch)), prev: boundTouched(l, prev), prev_line: pyTruthy(prev) ? statusLine(s, prev) : "", retried, skipped: [], ...extra };
+}
+async function claimOnce(a, ctx, plan, retry, holding, budget, red) {
+  const lanes = planLanes(plan).map(asObj);
+  const by = /* @__PURE__ */ new Map();
+  for (const l of lanes) by.set(l.slug, l);
+  const states = laneStates(ctx, a.run);
+  const state = (s) => states.get(s) ?? {};
+  const status = (s) => pyTruthy(state(s).status) ? state(s).status : "";
+  const claim = (s) => asObj(state(s).claim);
+  const worked = (s) => pyEq(claim(s).epoch, a.epoch) && pyTruthy(claim(s).done);
+  const retryable = (s) => retry.has(s) && status(s) !== "merged" && !worked(s);
+  const running2 = [...by.keys()].filter((s) => pyEq(claim(s).epoch, a.epoch) && !pyTruthy(claim(s).done) && !FINISHED.has(status(s)));
+  const depsOf = (s) => pyGet(by.get(s) ?? {}, "deps", []);
+  const order = new Map([...by.keys()].map((s, i) => [s, i]));
+  const span = (s) => withTouched(by.get(s), state(s));
+  const holds = (s) => !SATISFIED.has(status(s)) && !running2.includes(s) && (pyTruthy(state(s).pr) || pyTruthy(state(s).head));
+  const others = otherRunLanes(ctx, a.run);
+  const onOtherRun = /* @__PURE__ */ new Set();
+  const memoDead = /* @__PURE__ */ new Map();
+  const memoHeld = /* @__PURE__ */ new Map();
+  const dead = (d) => {
+    let v = memoDead.get(d);
+    if (v === void 0) {
+      const st = status(d);
+      if (SATISFIED.has(st) || running2.includes(d)) v = false;
+      else if (worked(d) || DEAD.has(st) && st !== "skipped" && !retryable(d)) v = DEAD.has(st);
+      else v = depsOf(d).some(dead);
+      memoDead.set(d, v);
+    }
+    return v;
+  };
+  const held = (d) => {
+    let v = memoHeld.get(d);
+    if (v === void 0) {
+      const st = status(d);
+      if (SATISFIED.has(st) || running2.includes(d)) v = false;
+      else if (WAITING.has(st) && !retryable(d)) v = true;
+      else v = depsOf(d).some(held);
+      memoHeld.set(d, v);
+    }
+    return v;
+  };
+  for (const s of running2) {
+    if (pyEq(claim(s).worker, a.worker) && !holding.has(s)) {
+      const from = claim(s).retried_from;
+      return claimAnswer(a, s, by.get(s), { ...state(s), ...pyTruthy(from) ? { status: from } : {} }, pyTruthy(claim(s).retried), { reclaimed: true });
+    }
+  }
+  const draining = () => exists(join7(runDir(ctx, a.run), "DRAIN"));
+  const pending = [];
+  const waitingOwner = [];
+  const skipped = [];
+  const waits = /* @__PURE__ */ new Map();
+  const depWaits = /* @__PURE__ */ new Map();
+  const noteWaits = async (s, w) => {
+    const prev = asObj(state(s).waits_on);
+    if (w) waits.set(s, w);
+    if (pyEq(prev.lane ?? null, w ? w.lane : null) && pyEq(prev.why ?? null, w ? w.why : null)) return;
+    if (!w && !pyTruthy(state(s).waits_on)) return;
+    await updateState(ctx, a.run, s, { waits_on: w }, budget);
+    states.set(s, { ...state(s), waits_on: w });
+  };
+  const fixes = (l) => l.fixesBase === true;
+  for (const l of red ? [...lanes].sort((x, y) => Number(fixes(y)) - Number(fixes(x))) : lanes) {
+    const s = l.slug;
+    const st = status(s);
+    const ds = pyGet(l, "deps", []);
+    const retried = retryable(s) && !pyEq(claim(s).epoch, a.epoch);
+    if (running2.includes(s) || worked(s)) continue;
+    const recovered = st === "skipped" && !retried && !ds.some(dead);
+    if (FINISHED.has(st) && !retried && !recovered) continue;
+    const deads = ds.filter(dead);
+    if (deads.length) {
+      await updateState(ctx, a.run, s, { status: "skipped", notes: `deps did not land: ${deads.join(", ")}` }, budget);
+      states.set(s, { ...state(s), status: "skipped" });
+      skipped.push(s);
+      continue;
+    }
+    if (ds.some(held)) {
+      waitingOwner.push(s);
+      continue;
+    }
+    if (!ds.every((d) => SATISFIED.has(status(d)))) {
+      await noteWaits(s, null);
+      depWaits.set(s, ds.filter((d) => !SATISFIED.has(status(d))));
+      pending.push(s);
+      continue;
+    }
+    const local = [...running2, ...[...by.keys()].filter((h) => h !== s && holds(h) && !(holds(s) && order.get(s) < order.get(h)))];
+    const foreign = others.filter((o) => (o.running || !holds(s)) && !(fixes(l) && o.waitsForBase));
+    const blockers = [
+      ...local.slice(0, running2.length).map((h) => ({ name: h, span: () => span(h), otherRun: false })),
+      ...foreign.filter((o) => o.running).map((o) => ({ name: o.name, span: () => o.span, otherRun: true })),
+      ...local.slice(running2.length).map((h) => ({ name: h, span: () => span(h), otherRun: false })),
+      ...foreign.filter((o) => !o.running).map((o) => ({ name: o.name, span: () => o.span, otherRun: false }))
+    ];
+    let wait3 = null;
+    for (const b of red && fixes(l) ? blockers.filter((h) => !red.waiting.includes(h.name)) : blockers) {
+      const why = conflict(span(s), b.span());
+      if (why) {
+        wait3 = { lane: b.name, why };
+        if (b.otherRun) onOtherRun.add(s);
+        break;
+      }
+    }
+    await noteWaits(s, wait3);
+    if (wait3) {
+      pending.push(s);
+      continue;
+    }
+    if ((draining() || red && !fixes(l)) && !pyTruthy(state(s).worktree)) {
+      pending.push(s);
+      continue;
+    }
+    const prev = unclaimed(state(s)) ? {} : { ...state(s) };
+    await updateState(ctx, a.run, s, {
+      claim: { worker: a.worker, epoch: a.epoch, ts: nowRounded(), retried, ...retried && st ? { retried_from: st } : {} },
+      ...retried || recovered ? { status: "active" } : {},
+      ...pyTruthy(state(s).waits_on) ? { waits_on: null } : {}
+    }, budget);
+    return claimAnswer(a, s, by.get(s), prev, retried, { skipped });
+  }
+  const stoppedHere = (d) => status(d) === "stopped" && worked(d);
+  const memoWaiting = /* @__PURE__ */ new Map();
+  const waiting = (s) => {
+    let v = memoWaiting.get(s);
+    if (v === void 0) {
+      memoWaiting.set(s, false);
+      const ds = depWaits.get(s);
+      v = waits.has(s) && !onOtherRun.has(s) || ds !== void 0 && pending.includes(s) && ds.every((d) => pending.includes(d) && waiting(d) || stoppedHere(d));
+      memoWaiting.set(s, v);
+    }
+    return v;
+  };
+  if (!running2.length && pending.every(waiting)) {
+    const waitingOn = pending.map((s) => waits.has(s) ? `${s} waits on ${waits.get(s).lane}: ${waits.get(s).why}` : `${s} waits on ${depWaits.get(s).join(", ")} (dep)`);
+    return { done: true, skipped, waiting_owner: waitingOwner, ...waitingOn.length ? { waiting_on: waitingOn } : {} };
+  }
+  if (!running2.length && draining()) return { done: true, drain: true, skipped, pending };
+  return null;
+}
+async function cmdClaim(a, ctx) {
+  check(a.worker, NAME_RE, "worker");
+  check(a.epoch, NAME_RE, "epoch");
+  const budget = new LockBudget(a.wait);
+  const plan = runPlan(ctx, a.run);
+  if (!Object.hasOwn(plan, "lanes")) throw new CliError(`${runDir(ctx, a.run)}/plan.json is not a dependency-graph plan (it needs lanes)`);
+  const retry = new Set(String(a.retry ?? "").split(",").filter((x) => x));
+  const holding = new Set(String(a.holding ?? "").split(",").filter((x) => x && x !== "-"));
+  const claimLock = join7(runDir(ctx, a.run), ".claim.lock");
+  const stateLock = join7(dirname3(runDir(ctx, a.run)), ".claims.lock");
+  await budget.with(claimLock, () => recordDone(a, ctx, budget));
+  if (a.record_only) {
+    out(ctx, { recorded: true });
+    return;
+  }
+  refuseNewWork(ctx, a.run);
+  const deadline = nowSecs() + waitSecs(a.wait);
+  for (; ; ) {
+    if (stopRequested(ctx, a.run)) {
+      out(ctx, { stop: true });
+      return;
+    }
+    const red = await refreshBaseRed(ctx, a.run);
+    const res = await budget.with(stateLock, () => budget.with(claimLock, () => claimOnce(a, ctx, plan, retry, holding, budget, red)));
+    if (res) {
+      out(ctx, res);
+      return;
+    }
+    if (nowSecs() >= deadline) {
+      out(ctx, { wait: true });
+      return;
+    }
+    await poll(ctx.env);
+  }
+}
+
 // src/cli/coord.ts
 function trackDir(ctx, run, epoch2) {
-  const d = join7(runDir(ctx, run), "tracks", check(epoch2, NAME_RE, "epoch"));
+  const d = join8(runDir(ctx, run), "tracks", check(epoch2, NAME_RE, "epoch"));
   mkdirSync5(d, { recursive: true });
   return d;
 }
 function tracksFinished(ctx, run, epoch2, tracks) {
-  return tracks.every((t) => exists(join7(trackDir(ctx, run, epoch2), `${check(t, NAME_RE, "track")}.finished`)));
+  return tracks.every((t) => exists(join8(trackDir(ctx, run, epoch2), `${check(t, NAME_RE, "track")}.finished`)));
 }
 function recoverableLanes(ctx, run, stateOf = new Map(allStates(ctx, run))) {
   const plan = runPlan(ctx, run);
   if (!Object.hasOwn(plan, "lanes")) return [];
-  const deps = new Map(planLanes(plan).filter(isObj).map((l) => [String(l.slug), Array.isArray(l.deps) ? l.deps.map(String) : []]));
+  const deps = new Map(planLanes(plan).filter(isObj2).map((l) => [String(l.slug), Array.isArray(l.deps) ? l.deps.map(String) : []]));
   const status = (s) => String(stateOf.get(s)?.status ?? "");
   const memo = /* @__PURE__ */ new Map();
   const recoverable = (s) => {
@@ -1428,21 +1974,21 @@ function recoverableLanes(ctx, run, stateOf = new Map(allStates(ctx, run))) {
   return [...deps.keys()].filter(recoverable);
 }
 function runEnded(ctx, run, stateOf = new Map(allStates(ctx, run))) {
-  const slugs = planLanes(runPlan(ctx, run)).filter(isObj).map((l) => String(l.slug));
+  const slugs = planLanes(runPlan(ctx, run)).filter(isObj2).map((l) => String(l.slug));
   return slugs.length > 0 && slugs.every((s) => FINISHED.has(stateOf.get(s)?.status));
 }
 async function cmdLock(a, ctx) {
   const name = check(a.name, NAME_RE, "lock name");
   const budget = new LockBudget(a.wait);
-  const ld = join7(runDir(ctx, a.run), "locks");
+  const ld = join8(runDir(ctx, a.run), "locks");
   mkdirSync5(ld, { recursive: true });
-  const ownerFile = join7(ld, `${name}.json`);
-  const lockFile = join7(ld, `.${name}.lock`);
+  const ownerFile = join8(ld, `${name}.json`);
+  const lockFile = join8(ld, `.${name}.lock`);
   let cur = await budget.with(lockFile, () => readJson(ownerFile, null));
   if (a.action === "release") {
     await budget.with(lockFile, () => {
       cur = readJson(ownerFile, null);
-      if (isObj(cur) && pyTruthy(cur) && (pyEq(cur.owner, a.owner) || a.force)) {
+      if (isObj2(cur) && pyTruthy(cur) && (pyEq(cur.owner, a.owner) || a.force)) {
         unlinkSync(ownerFile);
         out(ctx, { released: true });
       } else {
@@ -1455,7 +2001,7 @@ async function cmdLock(a, ctx) {
   for (; ; ) {
     const got = await budget.with(lockFile, () => {
       cur = readJson(ownerFile, null);
-      const held = isObj(cur) && pyTruthy(cur) ? cur : null;
+      const held = isObj2(cur) && pyTruthy(cur) ? cur : null;
       const stale = held !== null && nowSecs() - held.ts >= a.stale_min * 60;
       if (!held || stale || pyEq(held.owner, a.owner)) {
         writeAtomic(ownerFile, pyJson({ owner: a.owner, ts: nowSecs() }));
@@ -1477,7 +2023,7 @@ async function cmdBarrier(a, ctx) {
   check(a.track, NAME_RE, "track");
   check(a.wave, NAME_RE, "wave");
   const td = trackDir(ctx, a.run, a.epoch);
-  const done = (t) => join7(td, `${t}.wave-${a.wave}.done`);
+  const done = (t) => join8(td, `${t}.wave-${a.wave}.done`);
   touch(done(a.track));
   const deadline = nowSecs() + waitSecs(a.wait);
   for (; ; ) {
@@ -1497,12 +2043,12 @@ async function cmdBarrier(a, ctx) {
   }
 }
 async function cmdFinishTrack(a, ctx) {
-  touch(join7(trackDir(ctx, a.run, a.epoch), `${check(a.track, NAME_RE, "track")}.finished`));
+  touch(join8(trackDir(ctx, a.run, a.epoch), `${check(a.track, NAME_RE, "track")}.finished`));
   out(ctx, { finished: a.track });
 }
 async function cmdPause(a, ctx) {
   const keepAlive = () => {
-    if (pyTruthy(a.run) && pyTruthy(a.broker)) touchAlive(join7(runDir(ctx, a.run), `broker-${a.broker}.alive`));
+    if (pyTruthy(a.run) && pyTruthy(a.broker)) touchAlive(join8(runDir(ctx, a.run), `broker-${a.broker}.alive`));
   };
   keepAlive();
   await sleep4(waitSecs(a.secs) * 1e3);
@@ -1516,9 +2062,9 @@ function clearStop(ctx, run) {
   markAdopted(runDir(ctx, run));
   const cleared = [];
   for (const name of ["STOP", "DRAIN"]) {
-    const f = join7(runDir(ctx, run), name);
+    const f = join8(runDir(ctx, run), name);
     if (exists(f)) {
-      rmSync(f, { force: true });
+      rmSync2(f, { force: true });
       cleared.push(name);
     }
   }
@@ -1526,11 +2072,11 @@ function clearStop(ctx, run) {
 }
 async function cmdStop(a, ctx) {
   if (a.drain) {
-    touch(join7(runDir(ctx, a.run), "DRAIN"));
+    touch(join8(runDir(ctx, a.run), "DRAIN"));
     out(ctx, { drain: true });
     return;
   }
-  touch(join7(runDir(ctx, a.run), "STOP"));
+  touch(join8(runDir(ctx, a.run), "STOP"));
   await stopRunJobs(ctx, a.run);
   out(ctx, { stop: true });
 }
@@ -1539,13 +2085,13 @@ function stopBanner(state, paths, cwd = process.cwd()) {
   if (!stopping.length) return "";
   const want = paths.filter((p) => p).map((p) => resolvePath(p, cwd));
   for (const stop of stopping) {
-    const runDir2 = dirname3(stop);
+    const runDir2 = dirname4(stop);
     for (const st of globSorted(runDir2, "lanes/*/state.json")) {
       const data = readJson(st, {});
       const wt = data !== null && typeof data === "object" && !Array.isArray(data) ? data.worktree : null;
       if (!wt || typeof wt !== "string") continue;
-      const lane2 = dirname3(st).split(sep2).pop();
-      for (const cand of [wt, join7(dirname3(wt), reviewWorktreeName(lane2))]) {
+      const lane2 = dirname4(st).split(sep2).pop();
+      for (const cand of [wt, join8(dirname4(wt), reviewWorktreeName(lane2))]) {
         const c = resolvePath(cand, cwd);
         if (want.some((w) => w === c || w.startsWith(c + sep2))) {
           const run = runDir2.split(sep2).pop();
@@ -1583,14 +2129,14 @@ function moveIfThere(src, dst) {
 }
 function ageSecs(p) {
   try {
-    return nowSecs() - statSync(p).mtimeMs / 1e3;
+    return nowSecs() - statSync2(p).mtimeMs / 1e3;
   } catch (e) {
     if (errCode2(e) === "ENOENT") return null;
     throw e;
   }
 }
 function reqDir(ctx, run, sub) {
-  const d = join8(runDir(ctx, run), "requests", sub);
+  const d = join9(runDir(ctx, run), "requests", sub);
   mkdirSync6(d, { recursive: true });
   return d;
 }
@@ -1599,7 +2145,7 @@ function brokerTypes(ctx, broker) {
 }
 var brokerOf = (reqType) => reqType === "merge" ? "merge" : "helper";
 function brokerAlive(ctx, run, broker) {
-  const marker = join8(runDir(ctx, run), `broker-${broker}.alive`);
+  const marker = join9(runDir(ctx, run), `broker-${broker}.alive`);
   const age = ageSecs(marker);
   return age !== null && age < BROKER_STALE_SEC && !otherBoot(marker);
 }
@@ -1608,10 +2154,10 @@ function brokerServing(ctx, run, broker) {
 }
 function answerPath(ctx, run, rid) {
   check(rid, ID_RE, "request id");
-  return join8(runDir(ctx, run), "answers", `${rid}.md`);
+  return join9(runDir(ctx, run), "answers", `${rid}.md`);
 }
 function takenRecently(ctx, run, rid) {
-  const age = ageSecs(join8(reqDir(ctx, run, "taken"), `${rid}.json`));
+  const age = ageSecs(join9(reqDir(ctx, run, "taken"), `${rid}.json`));
   return age !== null && age < TAKEN_MAX_SEC;
 }
 async function waitAnswer(ctx, run, rid, secs2, broker, from) {
@@ -1624,7 +2170,7 @@ async function awaitAnswer(ctx, run, rid, secs2, broker) {
   const deadline = nowSecs() + secs2;
   const p = answerPath(ctx, run, rid);
   for (; ; ) {
-    if (exists(p)) return { id: rid, answer: readFileSync3(p, "utf8") };
+    if (exists(p)) return { id: rid, answer: readFileSync4(p, "utf8") };
     if (stopRequested(ctx, run)) return { id: rid, stop: true };
     if (!brokerServing(ctx, run, broker) && !takenRecently(ctx, run, rid)) return { id: rid, error: `${broker} broker not running` };
     if (nowSecs() >= deadline) return { id: rid, pending: true };
@@ -1648,7 +2194,7 @@ async function cmdAsk(a, ctx) {
   }
   const rid = `${lane2}-${role}-${randomUUID2().replaceAll("-", "").slice(0, 8)}`;
   const req = { id: rid, type: a.type, from: sender, question, worktree: pyTruthy(a.worktree) ? a.worktree : "", ts: nowRounded() };
-  writeAtomic(join8(reqDir(ctx, a.run, "new"), `${rid}.json`), pyJson(req));
+  writeAtomic(join9(reqDir(ctx, a.run, "new"), `${rid}.json`), pyJson(req));
   if (a.nowait) {
     out(ctx, { id: rid, pending: true });
     return;
@@ -1657,8 +2203,8 @@ async function cmdAsk(a, ctx) {
 }
 async function cmdAnswerWait(a, ctx) {
   const id = check(a.id, ID_RE, "request id");
-  const taken = readJson(join8(reqDir(ctx, a.run, "taken"), `${id}.json`), null);
-  const req = pyTruthy(taken) ? taken : readJson(join8(reqDir(ctx, a.run, "new"), `${id}.json`), {});
+  const taken = readJson(join9(reqDir(ctx, a.run, "taken"), `${id}.json`), null);
+  const req = pyTruthy(taken) ? taken : readJson(join9(reqDir(ctx, a.run, "new"), `${id}.json`), {});
   out(ctx, await waitAnswer(ctx, a.run, id, a.wait, brokerOf(asObj(req).type), asObj(req).from));
 }
 async function cmdAnswer(a, ctx) {
@@ -1682,28 +2228,28 @@ function requeueOrphans(ctx, run, types) {
   let n = 0;
   const taken = reqDir(ctx, run, "taken");
   for (const name of listSorted(taken).filter((x) => x.endsWith(".json"))) {
-    const p = join8(taken, name);
+    const p = join9(taken, name);
     const ev = readJson(p, null);
-    if (!isObj(ev) || !pyTruthy(ev) || !types.includes(ev.type) || exists(answerPath(ctx, run, ev.id))) continue;
+    if (!isObj2(ev) || !pyTruthy(ev) || !types.includes(ev.type) || exists(answerPath(ctx, run, ev.id))) continue;
     const from = typeof ev.from === "string" ? ev.from : "";
     const lane2 = from.split("/")[0];
-    const st = fullmatch(SLUG_RE, lane2) ? asObj(readJson(join8(runDir(ctx, run), "lanes", lane2, "state.json"), {})) : {};
+    const st = fullmatch(SLUG_RE, lane2) ? asObj(readJson(join9(runDir(ctx, run), "lanes", lane2, "state.json"), {})) : {};
     const ts = typeof ev.ts === "number" ? ev.ts : 0;
     const held = readBaseRed(ctx, run)?.waiting.includes(lane2) ?? false;
     if (!held && nowSecs() - ts > TAKEN_MAX_SEC || TERMINAL_STATUSES.has(st.status)) {
       writeAtomic(answerPath(ctx, run, ev.id), droppedAnswer(ev.type));
       continue;
     }
-    if (moveIfThere(p, join8(reqDir(ctx, run, "new"), name))) n++;
+    if (moveIfThere(p, join9(reqDir(ctx, run, "new"), name))) n++;
   }
   return n;
 }
-var deliveryLedger = (ctx, run, broker) => join8(runDir(ctx, run), "requests", `delivered-${broker}.json`);
+var deliveryLedger = (ctx, run, broker) => join9(runDir(ctx, run), "requests", `delivered-${broker}.json`);
 function requeueId(ctx, run, rid) {
-  return moveIfThere(join8(reqDir(ctx, run, "taken"), `${rid}.json`), join8(reqDir(ctx, run, "new"), `${rid}.json`));
+  return moveIfThere(join9(reqDir(ctx, run, "taken"), `${rid}.json`), join9(reqDir(ctx, run, "new"), `${rid}.json`));
 }
 function waitsForBase(ctx, run, rid) {
-  const from = asObj(readJson(join8(reqDir(ctx, run, "taken"), `${rid}.json`), null)).from;
+  const from = asObj(readJson(join9(reqDir(ctx, run, "taken"), `${rid}.json`), null)).from;
   return readBaseRed(ctx, run)?.waiting.includes(String(from).split("/")[0]) ?? false;
 }
 function requeueUnacked(ctx, run, broker, acked, retaken) {
@@ -1713,7 +2259,7 @@ function requeueUnacked(ctx, run, broker, acked, retaken) {
   for (const rid of Array.isArray(ids) ? ids : []) {
     if (!fullmatch(ID_RE, rid) || exists(answerPath(ctx, run, rid))) continue;
     if (acked.has(rid)) {
-      if (broker === "merge" && !retaken.has(rid) && exists(join8(reqDir(ctx, run, "taken"), `${rid}.json`)) && !waitsForBase(ctx, run, rid)) {
+      if (broker === "merge" && !retaken.has(rid) && exists(join9(reqDir(ctx, run, "taken"), `${rid}.json`)) && !waitsForBase(ctx, run, rid)) {
         writeAtomic(answerPath(ctx, run, rid), pyJson({ status: "retry", merge_sha: "", file: "", head: "", notes: MERGE_RETRY_NOTES[0] }));
       }
       continue;
@@ -1725,7 +2271,7 @@ function requeueUnacked(ctx, run, broker, acked, retaken) {
 }
 var idList = (v) => String(v ?? "").split(",").filter((x) => x && x !== "-");
 function helperBrokerGone(ctx, run) {
-  const marker = join8(runDir(ctx, run), "broker-helper.alive");
+  const marker = join9(runDir(ctx, run), "broker-helper.alive");
   const age = ageSecs(marker);
   return age === null || age >= HELPER_WATCH_STALE_SEC || otherBoot(marker);
 }
@@ -1733,11 +2279,11 @@ function helperOrphaned(ctx, run, types) {
   const taken = reqDir(ctx, run, "taken");
   return listSorted(taken).filter((x) => x.endsWith(".json")).some((name) => {
     const rid = name.slice(0, -5);
-    const ev = readJson(join8(taken, name), null);
-    return fullmatch(ID_RE, rid) && isObj(ev) && types.includes(ev.type) && !exists(answerPath(ctx, run, rid)) && takenRecently(ctx, run, rid);
+    const ev = readJson(join9(taken, name), null);
+    return fullmatch(ID_RE, rid) && isObj2(ev) && types.includes(ev.type) && !exists(answerPath(ctx, run, rid)) && takenRecently(ctx, run, rid);
   });
 }
-var retiredPath = (ctx, run, broker) => join8(runDir(ctx, run), `broker-${broker}.retired`);
+var retiredPath = (ctx, run, broker) => join9(runDir(ctx, run), `broker-${broker}.retired`);
 async function cmdRetire(a, ctx) {
   const broker = a.broker;
   writeAtomic(retiredPath(ctx, a.run, broker), pyJson({ reason: a.reason, at: nowRounded() }));
@@ -1752,7 +2298,7 @@ async function cmdTake(a, ctx) {
     refuseNewWork(ctx, a.run);
     requeued = requeueOrphans(ctx, a.run, types);
     writeAtomic(ledger, "[]");
-    rmSync2(retiredPath(ctx, a.run, a.broker), { force: true });
+    rmSync3(retiredPath(ctx, a.run, a.broker), { force: true });
   } else if (a.ack !== null && a.ack !== void 0) {
     requeued = requeueUnacked(ctx, a.run, a.broker, new Set(idList(a.ack)), new Set(idList(a.requeue_ids)));
   }
@@ -1760,7 +2306,7 @@ async function cmdTake(a, ctx) {
     if (fullmatch(ID_RE, rid) && !exists(answerPath(ctx, a.run, rid)) && requeueId(ctx, a.run, rid)) requeued++;
   }
   const helperTypes = a.helpers && a.broker === "merge" ? brokerTypes(ctx, "helper") : [];
-  const alive = join8(runDir(ctx, a.run), `broker-${a.broker}.alive`);
+  const alive = join9(runDir(ctx, a.run), `broker-${a.broker}.alive`);
   const deadline = nowSecs() + waitSecs(a.wait);
   let endedPolls = 0;
   for (; ; ) {
@@ -1770,14 +2316,14 @@ async function cmdTake(a, ctx) {
     if (a.broker === "merge") await refreshBaseRed(ctx, a.run);
     const fresh = reqDir(ctx, a.run, "new");
     for (const name of listSorted(fresh).filter((x) => x.endsWith(".json"))) {
-      const p = join8(fresh, name);
+      const p = join9(fresh, name);
       const ev = readJson(p, null);
-      if (!isObj(ev) || !pyTruthy(ev)) continue;
+      if (!isObj2(ev) || !pyTruthy(ev)) continue;
       if (!types.includes(ev.type)) {
         if (helperTypes.includes(ev.type)) helperWaits = true;
         continue;
       }
-      if (!moveIfThere(p, join8(reqDir(ctx, a.run, "taken"), basename2(p)))) continue;
+      if (!moveIfThere(p, join9(reqDir(ctx, a.run, "taken"), basename2(p)))) continue;
       events.push({ id: ev.id, type: ev.type, from: ev.from, worktree: Object.hasOwn(ev, "worktree") ? ev.worktree : "", question: ev.question });
     }
     if (events.length) {
@@ -1798,13 +2344,13 @@ async function cmdTake(a, ctx) {
       return;
     }
     if (tracks.length && tracksFinished(ctx, a.run, a.epoch, tracks) || endedPolls >= RUN_ENDED_POLLS) {
-      rmSync2(alive, { force: true });
+      rmSync3(alive, { force: true });
       out(ctx, { events: [], timeout: false, stop: true });
       return;
     }
     if (nowSecs() >= deadline) {
       if (endedPolls >= 1) {
-        rmSync2(alive, { force: true });
+        rmSync3(alive, { force: true });
         out(ctx, { events: [], timeout: false, stop: true });
         return;
       }
@@ -1816,20 +2362,20 @@ async function cmdTake(a, ctx) {
 }
 async function cmdRequest(a, ctx) {
   const id = check(a.id, ID_RE, "request id");
-  let p = join8(reqDir(ctx, a.run, "taken"), `${id}.json`);
-  if (!exists(p)) p = join8(reqDir(ctx, a.run, "new"), `${id}.json`);
+  let p = join9(reqDir(ctx, a.run, "taken"), `${id}.json`);
+  if (!exists(p)) p = join9(reqDir(ctx, a.run, "new"), `${id}.json`);
   out(ctx, readJson(p, { error: "no such request" }));
 }
 
 // src/cli/git.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { mkdirSync as mkdirSync7, readFileSync as readFileSync4, rmSync as rmSync4 } from "node:fs";
-import { join as join11 } from "node:path";
+import { mkdirSync as mkdirSync7, readFileSync as readFileSync5, rmSync as rmSync5 } from "node:fs";
+import { join as join12 } from "node:path";
 import { setTimeout as sleep6 } from "node:timers/promises";
 
 // src/cli/gatestop.ts
-import { rmSync as rmSync3 } from "node:fs";
-import { join as join9 } from "node:path";
+import { rmSync as rmSync4 } from "node:fs";
+import { join as join10 } from "node:path";
 async function stopGate(pidFile) {
   const info = asObj(readJson(pidFile, {}));
   const pid = info.pid;
@@ -1837,23 +2383,23 @@ async function stopGate(pidFile) {
     const now = signalable(pid) ? procStarted(pid) : null;
     if (!(now && pyTruthy(info.started) && now !== info.started)) await killSession(pid);
   }
-  rmSync3(pidFile, { force: true });
+  rmSync4(pidFile, { force: true });
 }
 async function stopGates(gatesDir, keepHead) {
   for (const old of globSorted(gatesDir, "*.pid")) {
     if (keepHead === void 0 || asObj(readJson(old, {})).head !== keepHead) await stopGate(old);
   }
 }
-var earlyDriver = (gatesDir) => join9(gatesDir, "early.driver");
+var earlyDriver = (gatesDir) => join10(gatesDir, "early.driver");
 async function stopLaneGates(ctx, run, lane2) {
-  const d = join9(laneDir(ctx, run, lane2), "gates");
+  const d = join10(laneDir(ctx, run, lane2), "gates");
   await stopGate(earlyDriver(d));
   await stopGates(d);
 }
 
 // src/cli/github.ts
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 import { setTimeout as sleep5 } from "node:timers/promises";
 var GH_TIMEOUT_MS = 12e4;
 var SHOWN = 300;
@@ -1875,7 +2421,7 @@ var isGhFailure = (e) => e instanceof GhError || e instanceof DataError;
 function dig(obj, ...keys) {
   let cur = obj;
   for (const k of keys) {
-    if (!isObj(cur) || !Object.hasOwn(cur, k)) throw new DataError(pyRepr(k));
+    if (!isObj2(cur) || !Object.hasOwn(cur, k)) throw new DataError(pyRepr(k));
     cur = cur[k];
   }
   return cur;
@@ -1990,7 +2536,7 @@ function checkSummary(ctx, head) {
   return res;
 }
 function keepBrokerAlive(ctx, a) {
-  if (pyTruthy(a.broker)) touchAlive(join10(runDir(ctx, a.run), `broker-${String(a.broker)}.alive`));
+  if (pyTruthy(a.broker)) touchAlive(join11(runDir(ctx, a.run), `broker-${String(a.broker)}.alive`));
 }
 async function cmdCiWait(a, ctx) {
   const deadline = nowSecs() + waitSecs(a.wait);
@@ -2058,7 +2604,7 @@ function unresolvedThreads(ctx, pr) {
   } catch (e) {
     if (!graphqlRefused(e)) throw e;
     const got = ghApi(ctx, `repos/${repo}/pulls/${pr}/ccr/review_threads`);
-    if (isObj(got)) {
+    if (isObj2(got)) {
       const v = pyTruthy(got.threads) ? got.threads : pyTruthy(got.review_threads) ? got.review_threads : [];
       nodes = Array.isArray(v) ? v : [];
     } else {
@@ -2070,7 +2616,7 @@ function unresolvedThreads(ctx, pr) {
     const t = asObj(raw);
     if (pyTruthy(t.isResolved) || pyTruthy(t.is_resolved) || pyTruthy(t.resolved)) continue;
     let first = {};
-    if (isObj(t.comments)) {
+    if (isObj2(t.comments)) {
       const ns = asObj(t.comments).nodes;
       first = pyTruthy(ns) && Array.isArray(ns) ? asObj(ns[0]) : {};
     }
@@ -2162,7 +2708,7 @@ function runGates(ctx, run) {
 }
 var isLocal = (ctx, run) => runMode(ctx, run) === "local";
 function laneState(ctx, run, lane2) {
-  return asObj(readJson(join11(laneDir(ctx, run, lane2), "state.json"), {}));
+  return asObj(readJson(join12(laneDir(ctx, run, lane2), "state.json"), {}));
 }
 function branchOf(ctx, run, lane2) {
   const b = laneState(ctx, run, lane2).branch;
@@ -2176,7 +2722,7 @@ var verify = (go, ref) => git(["-C", go, "rev-parse", "-q", "--verify", ref], { 
 function tailOf(log) {
   let buf;
   try {
-    buf = readFileSync4(log);
+    buf = readFileSync5(log);
   } catch {
     return "";
   }
@@ -2184,24 +2730,24 @@ function tailOf(log) {
 }
 function readText(p) {
   try {
-    return readFileSync4(p, "utf8");
+    return readFileSync5(p, "utf8");
   } catch {
     return "";
   }
 }
 async function runSetup(ctx, path, run, slug, kind, start2) {
   const d = laneDir(ctx, run, slug);
-  const log = join11(d, `setup-${kind}.log`);
-  const rc = join11(d, `setup-${kind}.rc`);
-  const pidf = join11(d, `setup-${kind}.pid`);
+  const log = join12(d, `setup-${kind}.log`);
+  const rc = join12(d, `setup-${kind}.rc`);
+  const pidf = join12(d, `setup-${kind}.pid`);
   let proc = null;
   const raw = readJson(pidf, null);
-  let saved = isObj(raw) ? raw : { pid: raw };
+  let saved = isObj2(raw) ? raw : { pid: raw };
   const alive = () => pidAlive(saved.pid, saved.started);
   const running2 = !exists(rc) && alive();
   if (!running2) {
     if (!start2) return exists(rc) ? { ok: pyStrip(readText(rc)) === "0", tail: tailOf(log) } : null;
-    rmSync4(rc, { force: true });
+    rmSync5(rc, { force: true });
     proc = spawnDetached('bash -c "$LW_SETUP_CMD"; echo $? > "$LW_SETUP_RC.tmp" && mv "$LW_SETUP_RC.tmp" "$LW_SETUP_RC"', {
       cwd: path,
       logFile: log,
@@ -2235,7 +2781,7 @@ async function cmdWorktree(a, ctx) {
   const branch = pyTruthy(a.branch) ? a.branch : branchOf(ctx, a.run, slug);
   check(branch, BRANCH_RE, "branch");
   const br = branch;
-  const path = join11(wtRoot, a.review ? reviewWorktreeName(slug) : laneWorktreeName(slug));
+  const path = join12(wtRoot, a.review ? reviewWorktreeName(slug) : laneWorktreeName(slug));
   const budget = new LockBudget();
   if (a.remove) {
     const removed = [];
@@ -2250,8 +2796,8 @@ async function cmdWorktree(a, ctx) {
     drop(path, true);
     if (!a.review) {
       await stopLaneGates(ctx, a.run, slug);
-      drop(join11(wtRoot, reviewWorktreeName(slug)), false);
-      drop(join11(wtRoot, gateWorktreeName(slug)), false);
+      drop(join12(wtRoot, reviewWorktreeName(slug)), false);
+      drop(join12(wtRoot, gateWorktreeName(slug)), false);
       git(["-C", go, "branch", "-D", br], { check: false });
     }
     git(["-C", go, "worktree", "prune"], { check: false });
@@ -2283,7 +2829,7 @@ async function cmdWorktree(a, ctx) {
     reviewRef = `origin/${br}`;
   }
   let created = false;
-  const isWorktree = () => exists(join11(path, ".git"));
+  const isWorktree = () => exists(join12(path, ".git"));
   if (a.review) {
     if (!localMode && !remote) throw new CliError(`origin/${br} does not exist yet`);
     if (isWorktree() && pyTruthy(ctx.config.worktreeSetup)) {
@@ -2305,7 +2851,7 @@ async function cmdWorktree(a, ctx) {
       created = true;
     }
   } else if (!isWorktree()) {
-    if (exists(join11(runDir(ctx, a.run), "DRAIN"))) {
+    if (exists(join12(runDir(ctx, a.run), "DRAIN"))) {
       out(ctx, { stop: true, drain: true, error: `run ${String(a.run)} is draining: lane ${slug} must not start` });
       return;
     }
@@ -2501,11 +3047,11 @@ async function cmdLocalMerge(a, ctx) {
 // src/cli/basered.ts
 var BASE_COMMITS = 10;
 var NO_VERDICT = /* @__PURE__ */ new Set(["cancelled", "skipped", "stale"]);
-var file = (ctx, run) => join12(runDir(ctx, run), "base-red.json");
-var locked = (ctx, run, fn) => new LockBudget().with(join12(runDir(ctx, run), "base-red.lock"), fn);
+var file = (ctx, run) => join13(runDir(ctx, run), "base-red.json");
+var locked = (ctx, run, fn) => new LockBudget().with(join13(runDir(ctx, run), "base-red.lock"), fn);
 function readBaseRed(ctx, run) {
   const s = readJson(file(ctx, run), null);
-  return isObj(s) && Array.isArray(s.checks) && Array.isArray(s.waiting) ? s : null;
+  return isObj2(s) && Array.isArray(s.checks) && Array.isArray(s.waiting) ? s : null;
 }
 function baseChecks(ctx, base, names) {
   const commits = ghApi(ctx, `repos/${ghRepo(ctx)}/commits?sha=${base}&per_page=${BASE_COMMITS}`);
@@ -2548,9 +3094,9 @@ function serveAgain(ctx, run, lanes) {
   const taken = reqDir(ctx, run, "taken");
   for (const name of readdirSync3(taken).filter((x) => x.endsWith(".json"))) {
     const id = name.slice(0, -5);
-    const ev = asObj(readJson(join12(taken, name), null));
+    const ev = asObj(readJson(join13(taken, name), null));
     if (!fullmatch(ID_RE, id) || ev.type !== "merge" || !lanes.includes(String(ev.from).split("/")[0])) continue;
-    if (!exists(answerPath(ctx, run, id))) renameSync3(join12(taken, name), join12(reqDir(ctx, run, "new"), name));
+    if (!exists(answerPath(ctx, run, id))) renameSync3(join13(taken, name), join13(reqDir(ctx, run, "new"), name));
   }
 }
 async function refreshBaseRed(ctx, run) {
@@ -2569,7 +3115,7 @@ async function refreshBaseRed(ctx, run) {
     const checks = cur.checks.filter((c) => !seen.checks.includes(c) || now.red.has(c) || now.unfinished.has(c));
     if (!checks.length) {
       serveAgain(ctx, run, cur.waiting);
-      rmSync5(file(ctx, run), { force: true });
+      rmSync6(file(ctx, run), { force: true });
       return null;
     }
     const next = { ...cur, checks, sha: [...now.red.values()][0] ?? cur.sha, checked_at: nowSecs() };
@@ -2578,569 +3124,9 @@ async function refreshBaseRed(ctx, run) {
   });
 }
 
-// src/cli/plan.ts
-var isObj2 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-var isIssueNumber = (i) => i === true || typeof i === "number" && Number.isInteger(i) && i > 0;
-function laneErrors(l, mode, gateNames, cfg) {
-  const errs = [];
-  if (!isObj2(l)) return [null, [`a lane must be an object, not ${pyRepr(l)}`]];
-  const s = l.slug;
-  if (!fullmatch(SLUG_RE, s)) return [null, [`bad slug ${pyRepr(s ?? null)} (lowercase letters, digits, '-')`]];
-  const issues = pyGet(l, "issues", []);
-  const tasks = pyGet(l, "tasks", []);
-  if (!pyTruthy(issues) && !pyTruthy(tasks)) errs.push(`${s}: no issues and no tasks`);
-  if (!(Array.isArray(issues) && issues.every(isIssueNumber))) errs.push(`${s}: issues must be a list of issue numbers`);
-  if (!(Array.isArray(tasks) && tasks.every((t) => typeof t === "string" && pyStrip(t)))) {
-    errs.push(`${s}: tasks must be a list of task descriptions`);
-  }
-  for (const k of ["hot", "touches", "labels", "deps", "gates"]) {
-    const v = pyGet(l, k, []);
-    if (!(Array.isArray(v) && v.every((x) => typeof x === "string" && pyStrip(x)))) errs.push(`${s}: ${k} must be a list of strings`);
-  }
-  const touches = pyGet(l, "touches", []);
-  for (const t of Array.isArray(touches) ? touches : []) {
-    if (typeof t === "string" && (/[*?[\]{}]/.test(t) || t.split("/").includes("..") || t.startsWith("/"))) {
-      errs.push(`${s}: touches ${pyRepr(t)} must be a repo-relative file or directory path (no globs, .. or leading /)`);
-    }
-  }
-  const branch = pyGet(l, "branch", laneBranch(cfg.branch, s));
-  if (!fullmatch(BRANCH_RE, branch)) {
-    errs.push(`${s}: bad branch ${pyRepr(branch)}`);
-  } else if (cfg.branchPattern && !cfg.branchPattern.test(branch)) {
-    errs.push(`${s}: branch ${pyRepr(branch)} does not match the profile's branchPattern ${pyRepr(cfg.branchPatternSource)}`);
-  }
-  if (mode === "pr-only" && pyTruthy(pyGet(l, "deps"))) {
-    errs.push(`${s}: pr-only runs merge nothing, so lanes cannot depend on each other; use squash into an integration branch (plan "base")`);
-  }
-  const gates = pyGet(l, "gates", []);
-  for (const g of Array.isArray(gates) ? gates : []) {
-    if (cfg.state && !gateNames.has(g)) errs.push(`${s}: unknown gate ${pyRepr(g)}`);
-  }
-  for (const k of ["implModel", "reviewModel"]) {
-    if (Object.hasOwn(l, k) && !(typeof l[k] === "string" && pyStrip(l[k]))) errs.push(`${s}: ${k} must be a model name or alias`);
-  }
-  if (Object.hasOwn(l, "fixesBase") && typeof l.fixesBase !== "boolean") errs.push(`${s}: fixesBase must be true or false`);
-  for (const k of ["implEffort", "reviewEffort"]) {
-    if (Object.hasOwn(l, k) && !pyIn(l[k], EFFORTS)) errs.push(`${s}: ${k} must be low, medium, high, xhigh or max`);
-  }
-  return [s, errs];
-}
-function planLanes(plan) {
-  if (Object.hasOwn(plan, "lanes")) return pyTruthy(plan.lanes) ? [...plan.lanes] : [];
-  const waves = pyTruthy(plan.waves) ? plan.waves : [];
-  return waves.filter(isObj2).flatMap((w) => Array.isArray(w.lanes) ? w.lanes : []);
-}
-function findCycle(deps) {
-  const color = /* @__PURE__ */ new Map();
-  const stack = [];
-  const visit = (n) => {
-    color.set(n, 1);
-    stack.push(n);
-    for (const d of deps.get(n) ?? []) {
-      if (!deps.has(d)) continue;
-      if (color.get(d) === 1) return [...stack.slice(stack.indexOf(d)), d];
-      if (!color.get(d)) {
-        const c = visit(d);
-        if (c) return c;
-      }
-    }
-    stack.pop();
-    color.set(n, 2);
-    return null;
-  };
-  for (const n of deps.keys()) {
-    if (!color.get(n)) {
-      const c = visit(n);
-      if (c) return c;
-    }
-  }
-  return null;
-}
-function strList(l, key) {
-  const v = pyGet(l, key, []);
-  return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
-}
-function planShapeErrors(plan) {
-  if (!isObj2(plan)) return ["the plan must be a JSON object"];
-  return ["lanes", "waves", "tracks"].filter((k) => Object.hasOwn(plan, k) && !Array.isArray(plan[k])).map((k) => `plan.${k} must be a list`);
-}
-function validate(plan, cfg) {
-  const errs = planShapeErrors(plan);
-  if (errs.length || !isObj2(plan)) return errs;
-  const mode = pyTruthy(plan.integrate) ? plan.integrate : cfg.integrate;
-  const modeOk = pyIn(mode, INTEGRATE_MODES);
-  if (!modeOk) errs.push(`integrate must be one of ${INTEGRATE_MODES.join(", ")}`);
-  if (plan.base !== null && plan.base !== void 0 && !fullmatch(BRANCH_RE, plan.base)) errs.push(`bad base ${pyRepr(plan.base)}`);
-  const gates = modeOk ? normalizeGates(cfg.gatesRaw, mode) : [];
-  const gateNames = new Set(gates.map((g) => g.name));
-  if (mode === "local") {
-    for (const g of gates) {
-      if (g.kind === "ci" || g.kind === "threads") errs.push(`gate ${pyRepr(g.name)}: ${pyStr(g.kind)} gates need GitHub PRs; this run is local`);
-    }
-  }
-  if (Object.hasOwn(plan, "lanes")) {
-    if (pyTruthy(plan.waves) || pyTruthy(plan.tracks)) errs.push("a plan has either lanes (a dependency graph) or waves and tracks, not both");
-    const lanes = pyTruthy(plan.lanes) ? plan.lanes : [];
-    if (!lanes.length) errs.push("plan.lanes is empty");
-    const deps2 = /* @__PURE__ */ new Map();
-    for (const l of lanes) {
-      const [s, le] = laneErrors(l, mode, gateNames, cfg);
-      errs.push(...le);
-      if (s === null) continue;
-      if (deps2.has(s)) errs.push(`duplicate slug ${s}`);
-      deps2.set(s, strList(l, "deps"));
-    }
-    for (const [s, ds] of deps2) {
-      for (const d of ds) {
-        if (d === s) errs.push(`${s}: depends on itself`);
-        else if (!deps2.has(d)) errs.push(`${s}: unknown dep ${d}`);
-      }
-    }
-    const cyc2 = findCycle(deps2);
-    if (cyc2) errs.push(`dependency cycle: ${cyc2.map(pyStr).join(" -> ")}`);
-    return errs;
-  }
-  const tracks = pyTruthy(plan.tracks) ? plan.tracks : [];
-  if (!tracks.length) errs.push("plan.tracks is empty");
-  for (const t of tracks) {
-    if (!fullmatch(NAME_RE, t)) errs.push(`bad track name ${pyRepr(t)}`);
-  }
-  const rawWaves = pyTruthy(plan.waves) ? plan.waves : [];
-  rawWaves.forEach((w, wi) => {
-    if (!isObj2(w) || !Array.isArray(pyGet(w, "lanes", []))) errs.push(`wave ${wi}: must be an object with a lanes list`);
-  });
-  const waves = rawWaves.map((w) => isObj2(w) && Array.isArray(pyGet(w, "lanes", [])) ? w : {});
-  const wavesLanes = (w) => pyGet(w, "lanes", []);
-  const lanesOf = (w) => wavesLanes(w).filter(isObj2);
-  const where = /* @__PURE__ */ new Map();
-  waves.forEach((w, wi) => {
-    for (const l of wavesLanes(w)) {
-      const [s, le] = laneErrors(l, mode, gateNames, cfg);
-      if (s === null) {
-        errs.push(...le.map((e) => `wave ${wi}: ${e}`));
-        continue;
-      }
-      errs.push(...le);
-      const lo = l;
-      if (where.has(s)) errs.push(`duplicate slug ${s}`);
-      where.set(s, [wi, pyGet(lo, "track")]);
-      if (!pyIn(pyGet(lo, "track"), tracks)) errs.push(`${s}: track ${pyRepr(pyGet(lo, "track"))} not in plan.tracks`);
-    }
-  });
-  waves.forEach((w, wi) => {
-    const hotOwner = /* @__PURE__ */ new Map();
-    for (const l of lanesOf(w)) {
-      const s = pyGet(l, "slug");
-      const track = pyGet(l, "track");
-      for (const d of strList(l, "deps")) {
-        if (pyEq(d, s)) {
-          errs.push(`${pyStr(s)}: depends on itself`);
-          continue;
-        }
-        if (!where.has(d)) {
-          errs.push(`${pyStr(s)}: unknown dep ${d}`);
-          continue;
-        }
-        const [dw, dt] = where.get(d);
-        if (dw > wi) errs.push(`${pyStr(s)}: dep ${d} is in a later wave`);
-        else if (dw === wi && !pyEq(dt, track)) errs.push(`${pyStr(s)}: same-wave dep ${d} is on another track (${pyStr(dt)})`);
-      }
-      for (const h of strList(l, "hot")) {
-        if (!hotOwner.has(h)) hotOwner.set(h, track);
-        if (!pyEq(hotOwner.get(h), track)) errs.push(`wave ${wi}: hot group ${h} spans tracks ${pyStr(hotOwner.get(h))} and ${pyStr(track)}`);
-      }
-    }
-  });
-  const deps = /* @__PURE__ */ new Map();
-  for (const w of waves) {
-    for (const l of lanesOf(w)) {
-      const s = pyGet(l, "slug");
-      deps.set(s, strList(l, "deps").filter((d) => !pyEq(d, s)));
-    }
-  }
-  const cyc = findCycle(deps);
-  if (cyc) errs.push(`dependency cycle: ${cyc.map(pyStr).join(" -> ")}`);
-  return errs;
-}
-function normPath(p) {
-  return pyStrip(p).split("/").filter((x) => x !== "" && x !== ".").join("/");
-}
-function touchOverlap(a, b) {
-  for (const x of a.map(normPath)) {
-    for (const y of b.map(normPath)) {
-      if (x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`) || !x || !y) return `${x || "/"} ~ ${y || "/"}`;
-    }
-  }
-  return null;
-}
-function conflict(l1, l2) {
-  const h2 = new Set(pyGet(l2, "hot", []));
-  const hot = [...new Set(pyGet(l1, "hot", []))].filter((h) => h2.has(h)).sort(cmpCodePoints);
-  if (hot.length) return `hot ${hot.join(",")}`;
-  const t = touchOverlap(pyGet(l1, "touches", []), pyGet(l2, "touches", []));
-  return t ? `touches ${t}` : null;
-}
-function withTouched(l, st) {
-  const touched = Array.isArray(st.touched) ? st.touched : [];
-  return touched.length ? { ...l, touches: [...pyGet(l, "touches", []), ...touched] } : l;
-}
-function boundTouched(l, st) {
-  if (!Array.isArray(st.touched)) return st;
-  const outside = l ? outsideTouches(l, st) : [];
-  return { ...st, touched: st.touched.length, ...outside.length ? { outside_touches: outside } : {} };
-}
-function outsideTouches(l, st) {
-  const declared = pyGet(l, "touches", []).map(normPath);
-  if (!declared.length) return [];
-  const touched = Array.isArray(st.touched) ? st.touched : [];
-  return touched.filter((p) => {
-    const x = normPath(p);
-    return !declared.some((y) => !y || x === y || x.startsWith(`${y}/`));
-  });
-}
-function graphLevels(lanes) {
-  const by = new Map(lanes.map((l) => [l.slug, l]));
-  const level = /* @__PURE__ */ new Map();
-  const lv = (s, seen) => {
-    const known = level.get(s);
-    if (known !== void 0) return known;
-    if (seen.includes(s)) return 0;
-    const ds = pyGet(by.get(s), "deps", []).filter((d) => by.has(d));
-    const v = 1 + Math.max(-1, ...ds.map((d) => lv(d, [...seen, s])));
-    level.set(s, v);
-    return v;
-  };
-  for (const s of by.keys()) lv(s, []);
-  const res = Array.from({ length: Math.max(-1, ...level.values()) + 1 }, () => []);
-  for (const l of lanes) res[level.get(l.slug)].push(l.slug);
-  return res;
-}
-function readPlan(path, cwd) {
-  let text;
-  try {
-    text = readFileSync5(path.startsWith("/") ? path : `${cwd}/${path}`, "utf8");
-  } catch (e) {
-    throw new CliError(`cannot read the plan ${path}: ${e.message}`);
-  }
-  try {
-    return JSON.parse(text);
-  } catch (e) {
-    throw new CliError(`the plan ${path} is not JSON: ${e.message}`);
-  }
-}
-async function cmdValidate(a, ctx) {
-  const errs = validate(readPlan(a.plan, ctx.cwd), ctx.config);
-  out(ctx, { ok: !errs.length, errors: errs });
-  return errs.length ? 1 : 0;
-}
-var mermaidId = (s) => s.replaceAll("-", "_");
-async function cmdGraph(a, ctx) {
-  const plan = readPlan(a.plan, ctx.cwd);
-  const errs = validate(plan, ctx.config);
-  if (errs.length) {
-    out(ctx, { ok: false, errors: errs });
-    return 1;
-  }
-  const lanes = planLanes(plan);
-  const conflicts = [];
-  lanes.forEach((l1, i) => {
-    for (const l2 of lanes.slice(i + 1)) {
-      const why = conflict(l1, l2);
-      if (why) conflicts.push([l1.slug, l2.slug, why]);
-    }
-  });
-  const models = Object.fromEntries(lanes.map((l) => [l.slug, resolveLaneModels(l, ctx.config.laneModels, ctx.config.models)]));
-  const executors = Object.fromEntries(lanes.map((l) => [l.slug, laneExecutors(l, ctx.config.laneModels)]));
-  const anyExecutor = Object.values(executors).some((e) => e.implExecutor || e.reviewExecutor);
-  const lines = ["graph LR"];
-  for (const l of lanes) {
-    const issues = pyGet(l, "issues", []);
-    const tasks = pyGet(l, "tasks");
-    const what = [...issues.map((i) => `#${pyStr(i)}`), ...pyTruthy(tasks) ? [`${tasks.length} task(s)`] : []].join(", ");
-    const m = models[l.slug];
-    const run = Object.values(m).some(Boolean) ? `<br/>impl ${m.implModel || "default"}${m.implEffort ? " " + m.implEffort : ""}, review ${m.reviewModel || "default"}${m.reviewEffort ? " " + m.reviewEffort : ""}` : "";
-    const x = executors[l.slug];
-    const exec = x.implExecutor || x.reviewExecutor ? `<br/>exec impl ${x.implExecutor || "none"}, review ${x.reviewExecutor || "none"}` : "";
-    lines.push(`  ${mermaidId(l.slug)}["${l.slug}<br/>${what}${run}${exec}"]`);
-  }
-  for (const l of lanes) {
-    for (const d of pyGet(l, "deps", [])) lines.push(`  ${mermaidId(d)} --> ${mermaidId(l.slug)}`);
-  }
-  for (const [x, y, why] of conflicts) lines.push(`  ${mermaidId(x)} -.-|${why}| ${mermaidId(y)}`);
-  out(ctx, { ok: true, levels: graphLevels(lanes), conflicts, models, ...anyExecutor ? { executors } : {}, mermaid: lines.join("\n") });
-  return 0;
-}
-function runPlan(ctx, run) {
-  return pyTruthy(run) ? asObj(readJson(join13(runDir(ctx, run), "plan.json"), {})) : {};
-}
-function laneStates(ctx, run) {
-  const lanes = join13(runDir(ctx, run), "lanes");
-  const res = /* @__PURE__ */ new Map();
-  for (const name of listSorted(lanes)) {
-    let dir = false;
-    try {
-      dir = statSync2(join13(lanes, name)).isDirectory();
-    } catch {
-      dir = false;
-    }
-    if (dir) res.set(name, asObj(readJson(join13(lanes, name, "state.json"), {})));
-  }
-  return res;
-}
-function otherRunLanes(ctx, run) {
-  const root = dirname4(runDir(ctx, run));
-  const res = [];
-  for (const other of listSorted(root)) {
-    if (other === run || !fullmatch(NAME_RE, other)) continue;
-    if (!exists(join13(root, other, "plan.json")) || exists(join13(root, other, "STOP"))) continue;
-    const lanes = planLanes(runPlan(ctx, other)).filter(isObj2).filter((l) => fullmatch(SLUG_RE, l.slug));
-    const states = laneStates(ctx, other);
-    const waitingForBase = readBaseRed(ctx, other)?.waiting ?? [];
-    const held = [];
-    for (const l of lanes) {
-      const slug = l.slug;
-      const st = states.get(slug) ?? {};
-      const status = pyTruthy(st.status) ? st.status : "";
-      const running2 = pyTruthy(st.claim) && !pyTruthy(asObj(st.claim).done) && !FINISHED.has(status);
-      if (!running2 && (SATISFIED.has(status) || !(pyTruthy(st.pr) || pyTruthy(st.head)))) continue;
-      held.push({ name: `${other}/${slug}`, span: withTouched(l, st), running: running2, waitsForBase: waitingForBase.includes(slug) });
-    }
-    if (held.some((h) => h.running)) res.push(...held);
-  }
-  return res;
-}
-function blockerStatus(ctx, run, stateOf, blocker) {
-  const [other, slug] = blocker.split("/");
-  const st = slug === void 0 ? stateOf.get(blocker) : asObj(readJson(join13(dirname4(runDir(ctx, run)), check(other, NAME_RE, "run id"), "lanes", check(slug, SLUG_RE, "lane slug"), "state.json"), {}));
-  return st?.status;
-}
-async function cmdReleaseWorker(a, ctx) {
-  check(a.worker, NAME_RE, "worker");
-  refuseNewWork(ctx, a.run);
-  const budget = new LockBudget();
-  const freed = [];
-  rmSync6(join13(runDir(ctx, a.run), "tracks", check(a.epoch, NAME_RE, "epoch"), `${a.worker}.finished`), { force: true });
-  await budget.with(join13(runDir(ctx, a.run), ".claim.lock"), async () => {
-    for (const [slug, st] of laneStates(ctx, a.run)) {
-      const c = asObj(st.claim);
-      if (pyEq(c.worker, a.worker) && pyEq(c.epoch, a.epoch) && !pyTruthy(c.done)) {
-        await updateState(ctx, a.run, slug, { claim: null }, budget);
-        freed.push(slug);
-      }
-    }
-  });
-  out(ctx, { released: freed });
-}
-var RECORDABLE = /* @__PURE__ */ new Set([...TERMINAL_STATUSES, ...WAITING]);
-async function recordDone(a, ctx, budget) {
-  for (const item of String(a.done ?? "").split(",").filter((x) => x)) {
-    const i = item.indexOf("=");
-    const [slug, status] = i < 0 ? [item, ""] : [item.slice(0, i), item.slice(i + 1)];
-    check(slug, SLUG_RE, "lane slug");
-    if (!RECORDABLE.has(status)) continue;
-    const st = asObj(readJson(join13(laneDir(ctx, a.run, slug), "state.json"), {}));
-    const claim = pyTruthy(st.claim) ? { ...asObj(st.claim) } : { worker: a.worker, epoch: a.epoch };
-    const changes = { claim: setKeys(claim, { done: true }) };
-    if (!FINISHED.has(st.status)) changes.status = status;
-    await updateState(ctx, a.run, slug, changes, budget);
-  }
-}
-function claimAnswer(a, s, l, prev, retried, extra) {
-  return { lane: s, grant: claimGrant(String(a.run), s, String(a.worker), String(a.epoch)), prev: boundTouched(l, prev), prev_line: pyTruthy(prev) ? statusLine(s, prev) : "", retried, skipped: [], ...extra };
-}
-async function claimOnce(a, ctx, plan, retry, holding, budget, red) {
-  const lanes = planLanes(plan).map(asObj);
-  const by = /* @__PURE__ */ new Map();
-  for (const l of lanes) by.set(l.slug, l);
-  const states = laneStates(ctx, a.run);
-  const state = (s) => states.get(s) ?? {};
-  const status = (s) => pyTruthy(state(s).status) ? state(s).status : "";
-  const claim = (s) => asObj(state(s).claim);
-  const worked = (s) => pyEq(claim(s).epoch, a.epoch) && pyTruthy(claim(s).done);
-  const retryable = (s) => retry.has(s) && status(s) !== "merged" && !worked(s);
-  const running2 = [...by.keys()].filter((s) => pyEq(claim(s).epoch, a.epoch) && !pyTruthy(claim(s).done) && !FINISHED.has(status(s)));
-  const depsOf = (s) => pyGet(by.get(s) ?? {}, "deps", []);
-  const order = new Map([...by.keys()].map((s, i) => [s, i]));
-  const span = (s) => withTouched(by.get(s), state(s));
-  const holds = (s) => !SATISFIED.has(status(s)) && !running2.includes(s) && (pyTruthy(state(s).pr) || pyTruthy(state(s).head));
-  const others = otherRunLanes(ctx, a.run);
-  const onOtherRun = /* @__PURE__ */ new Set();
-  const memoDead = /* @__PURE__ */ new Map();
-  const memoHeld = /* @__PURE__ */ new Map();
-  const dead = (d) => {
-    let v = memoDead.get(d);
-    if (v === void 0) {
-      const st = status(d);
-      if (SATISFIED.has(st) || running2.includes(d)) v = false;
-      else if (worked(d) || DEAD.has(st) && st !== "skipped" && !retryable(d)) v = DEAD.has(st);
-      else v = depsOf(d).some(dead);
-      memoDead.set(d, v);
-    }
-    return v;
-  };
-  const held = (d) => {
-    let v = memoHeld.get(d);
-    if (v === void 0) {
-      const st = status(d);
-      if (SATISFIED.has(st) || running2.includes(d)) v = false;
-      else if (WAITING.has(st) && !retryable(d)) v = true;
-      else v = depsOf(d).some(held);
-      memoHeld.set(d, v);
-    }
-    return v;
-  };
-  for (const s of running2) {
-    if (pyEq(claim(s).worker, a.worker) && !holding.has(s)) {
-      const from = claim(s).retried_from;
-      return claimAnswer(a, s, by.get(s), { ...state(s), ...pyTruthy(from) ? { status: from } : {} }, pyTruthy(claim(s).retried), { reclaimed: true });
-    }
-  }
-  const draining = () => exists(join13(runDir(ctx, a.run), "DRAIN"));
-  const pending = [];
-  const waitingOwner = [];
-  const skipped = [];
-  const waits = /* @__PURE__ */ new Map();
-  const depWaits = /* @__PURE__ */ new Map();
-  const noteWaits = async (s, w) => {
-    const prev = asObj(state(s).waits_on);
-    if (w) waits.set(s, w);
-    if (pyEq(prev.lane ?? null, w ? w.lane : null) && pyEq(prev.why ?? null, w ? w.why : null)) return;
-    if (!w && !pyTruthy(state(s).waits_on)) return;
-    await updateState(ctx, a.run, s, { waits_on: w }, budget);
-    states.set(s, { ...state(s), waits_on: w });
-  };
-  const fixes = (l) => l.fixesBase === true;
-  for (const l of red ? [...lanes].sort((x, y) => Number(fixes(y)) - Number(fixes(x))) : lanes) {
-    const s = l.slug;
-    const st = status(s);
-    const ds = pyGet(l, "deps", []);
-    const retried = retryable(s) && !pyEq(claim(s).epoch, a.epoch);
-    if (running2.includes(s) || worked(s)) continue;
-    const recovered = st === "skipped" && !retried && !ds.some(dead);
-    if (FINISHED.has(st) && !retried && !recovered) continue;
-    const deads = ds.filter(dead);
-    if (deads.length) {
-      await updateState(ctx, a.run, s, { status: "skipped", notes: `deps did not land: ${deads.join(", ")}` }, budget);
-      states.set(s, { ...state(s), status: "skipped" });
-      skipped.push(s);
-      continue;
-    }
-    if (ds.some(held)) {
-      waitingOwner.push(s);
-      continue;
-    }
-    if (!ds.every((d) => SATISFIED.has(status(d)))) {
-      await noteWaits(s, null);
-      depWaits.set(s, ds.filter((d) => !SATISFIED.has(status(d))));
-      pending.push(s);
-      continue;
-    }
-    const local = [...running2, ...[...by.keys()].filter((h) => h !== s && holds(h) && !(holds(s) && order.get(s) < order.get(h)))];
-    const foreign = others.filter((o) => (o.running || !holds(s)) && !(fixes(l) && o.waitsForBase));
-    const blockers = [
-      ...local.slice(0, running2.length).map((h) => ({ name: h, span: () => span(h), otherRun: false })),
-      ...foreign.filter((o) => o.running).map((o) => ({ name: o.name, span: () => o.span, otherRun: true })),
-      ...local.slice(running2.length).map((h) => ({ name: h, span: () => span(h), otherRun: false })),
-      ...foreign.filter((o) => !o.running).map((o) => ({ name: o.name, span: () => o.span, otherRun: false }))
-    ];
-    let wait3 = null;
-    for (const b of red && fixes(l) ? blockers.filter((h) => !red.waiting.includes(h.name)) : blockers) {
-      const why = conflict(span(s), b.span());
-      if (why) {
-        wait3 = { lane: b.name, why };
-        if (b.otherRun) onOtherRun.add(s);
-        break;
-      }
-    }
-    await noteWaits(s, wait3);
-    if (wait3) {
-      pending.push(s);
-      continue;
-    }
-    if ((draining() || red && !fixes(l)) && !pyTruthy(state(s).worktree)) {
-      pending.push(s);
-      continue;
-    }
-    const prev = unclaimed(state(s)) ? {} : { ...state(s) };
-    await updateState(ctx, a.run, s, {
-      claim: { worker: a.worker, epoch: a.epoch, ts: nowRounded(), retried, ...retried && st ? { retried_from: st } : {} },
-      ...retried || recovered ? { status: "active" } : {},
-      ...pyTruthy(state(s).waits_on) ? { waits_on: null } : {}
-    }, budget);
-    return claimAnswer(a, s, by.get(s), prev, retried, { skipped });
-  }
-  const stoppedHere = (d) => status(d) === "stopped" && worked(d);
-  const memoWaiting = /* @__PURE__ */ new Map();
-  const waiting = (s) => {
-    let v = memoWaiting.get(s);
-    if (v === void 0) {
-      memoWaiting.set(s, false);
-      const ds = depWaits.get(s);
-      v = waits.has(s) && !onOtherRun.has(s) || ds !== void 0 && pending.includes(s) && ds.every((d) => pending.includes(d) && waiting(d) || stoppedHere(d));
-      memoWaiting.set(s, v);
-    }
-    return v;
-  };
-  if (!running2.length && pending.every(waiting)) {
-    const waitingOn = pending.map((s) => waits.has(s) ? `${s} waits on ${waits.get(s).lane}: ${waits.get(s).why}` : `${s} waits on ${depWaits.get(s).join(", ")} (dep)`);
-    return { done: true, skipped, waiting_owner: waitingOwner, ...waitingOn.length ? { waiting_on: waitingOn } : {} };
-  }
-  if (!running2.length && draining()) return { done: true, drain: true, skipped, pending };
-  return null;
-}
-async function cmdClaim(a, ctx) {
-  check(a.worker, NAME_RE, "worker");
-  check(a.epoch, NAME_RE, "epoch");
-  const budget = new LockBudget(a.wait);
-  const plan = runPlan(ctx, a.run);
-  if (!Object.hasOwn(plan, "lanes")) throw new CliError(`${runDir(ctx, a.run)}/plan.json is not a dependency-graph plan (it needs lanes)`);
-  const retry = new Set(String(a.retry ?? "").split(",").filter((x) => x));
-  const holding = new Set(String(a.holding ?? "").split(",").filter((x) => x && x !== "-"));
-  const claimLock = join13(runDir(ctx, a.run), ".claim.lock");
-  const stateLock = join13(dirname4(runDir(ctx, a.run)), ".claims.lock");
-  await budget.with(claimLock, () => recordDone(a, ctx, budget));
-  if (a.record_only) {
-    out(ctx, { recorded: true });
-    return;
-  }
-  refuseNewWork(ctx, a.run);
-  const deadline = nowSecs() + waitSecs(a.wait);
-  for (; ; ) {
-    if (stopRequested(ctx, a.run)) {
-      out(ctx, { stop: true });
-      return;
-    }
-    const red = await refreshBaseRed(ctx, a.run);
-    const res = await budget.with(stateLock, () => budget.with(claimLock, () => claimOnce(a, ctx, plan, retry, holding, budget, red)));
-    if (res) {
-      out(ctx, res);
-      return;
-    }
-    if (nowSecs() >= deadline) {
-      out(ctx, { wait: true });
-      return;
-    }
-    await poll(ctx.env);
-  }
-}
-
-// src/cli/baked.ts
-var planHash = (plan) => createHash("sha256").update(JSON.stringify(plan), "utf8").digest("hex").slice(0, 16);
-var copyRecord = (ctx, run) => join14(runDir(ctx, run), "engine.json");
-function staleEngine(ctx, run) {
-  const rec = readJson(copyRecord(ctx, run), null);
-  if (!rec || typeof rec.file !== "string" || typeof rec.plan_hash !== "string" || !exists(rec.file)) return null;
-  const stored = planHash(runPlan(ctx, run));
-  return stored === rec.plan_hash ? null : { file: rec.file, plan_hash: rec.plan_hash, stored_plan_hash: stored };
-}
-
-// src/cli/mailbox.ts
-import { mkdirSync as mkdirSync9, readFileSync as readFileSync6, renameSync as renameSync4 } from "node:fs";
-import { basename as basename3, dirname as dirname5, join as join16, resolve as resolve2 } from "node:path";
-
 // src/cli/metrics.ts
 import { appendFileSync, mkdirSync as mkdirSync8 } from "node:fs";
-import { join as join15 } from "node:path";
+import { join as join14 } from "node:path";
 var METRICS_FILE = "metrics.jsonl";
 var STATE_KEYS = ["status", "stage", "round", "pr"];
 var secs = (n) => Math.round(n * 1e3) / 1e3;
@@ -3151,9 +3137,9 @@ function append(ctx, run, fields) {
   const state = ctx.config.state;
   if (!ctx.config.metrics || state === null || token(run, NAME_RE) === void 0) return;
   try {
-    const dir = join15(state, run);
+    const dir = join14(state, run);
     mkdirSync8(dir, { recursive: true });
-    appendFileSync(join15(dir, METRICS_FILE), `${JSON.stringify({ ts: secs(nowSecs()), ...fields })}
+    appendFileSync(join14(dir, METRICS_FILE), `${JSON.stringify({ ts: secs(nowSecs()), ...fields })}
 `);
   } catch {
   }
@@ -3233,9 +3219,21 @@ function beginCall(ctx, a) {
   };
 }
 
+// src/cli/baked.ts
+import { createHash } from "node:crypto";
+import { join as join15 } from "node:path";
+var planHash = (plan) => createHash("sha256").update(JSON.stringify(plan), "utf8").digest("hex").slice(0, 16);
+var copyRecord = (ctx, run) => join15(runDir(ctx, run), "engine.json");
+function staleEngine(ctx, run) {
+  const rec = readJson(copyRecord(ctx, run), null);
+  if (!rec || typeof rec.file !== "string" || typeof rec.plan_hash !== "string" || !exists(rec.file)) return null;
+  const stored = planHash(runPlan(ctx, run));
+  return stored === rec.plan_hash ? null : { file: rec.file, plan_hash: rec.plan_hash, stored_plan_hash: stored };
+}
+
 // src/cli/mailbox.ts
-var isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-var asObj = (v) => isObj(v) ? v : {};
+var isObj2 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+var asObj = (v) => isObj2(v) ? v : {};
 function setKeys(target, changes) {
   for (const [k, v] of Object.entries(changes)) {
     Object.defineProperty(target, k, { value: v, enumerable: true, writable: true, configurable: true });
@@ -3255,7 +3253,7 @@ async function updateState(ctx, run, lane2, changes, budget) {
   const endsLane = Object.hasOwn(changes, "status") && TERMINAL_STATUSES.has(String(changes.status));
   const state = await budget.with(join16(ld, ".state.lock"), () => {
     const st = readJson(file2, { lane: lane2 });
-    if (!isObj(st)) throw new CliError(`${file2}: the lane state must be a JSON object`);
+    if (!isObj2(st)) throw new CliError(`${file2}: the lane state must be a JSON object`);
     let kept = null;
     if (st.status === "merged" && changes.status !== "merged") {
       changes = { ...changes };
@@ -3284,12 +3282,12 @@ function pendingMessages(bd, after) {
   const res = [];
   for (const p of messageFiles(bd)) {
     const m = readJson(p, null);
-    if (isObj(m) && pyTruthy(m) && m.seq > after) res.push(m);
+    if (isObj2(m) && pyTruthy(m) && m.seq > after) res.push(m);
   }
   return res;
 }
 function keptMerged(st, lane2) {
-  return isObj(st.kept_merged) ? { kept_merged: st.kept_merged, warning: `lane ${pyStr(lane2)} is merged: it keeps its status, merge_sha and pr` } : {};
+  return isObj2(st.kept_merged) ? { kept_merged: st.kept_merged, warning: `lane ${pyStr(lane2)} is merged: it keeps its status, merge_sha and pr` } : {};
 }
 function appendMessage(bd, kind, data) {
   const seq = Number(readJson(join16(bd, ".seq"), 0)) + 1;
@@ -3324,7 +3322,7 @@ async function cmdNote(a, ctx) {
   }
   if (!text.trim()) throw new CliError("the note is empty");
   const slug = check(a.lane, SLUG_RE, "lane slug");
-  const inPlan = planLanes(runPlan(ctx, a.run)).filter(isObj).some((l) => l.slug === slug);
+  const inPlan = planLanes(runPlan(ctx, a.run)).filter(isObj2).some((l) => l.slug === slug);
   if (!inPlan && !exists(join16(runDir(ctx, a.run), "lanes", slug))) throw new CliError(`run ${pyStr(a.run)} has no lane ${slug}`);
   const ld = laneDir(ctx, a.run, slug);
   const status = asObj(readJson(join16(ld, "state.json"), {})).status;
@@ -3421,7 +3419,7 @@ async function cmdState(a, ctx) {
   const sets = parseSets(a.set);
   if (Object.keys(sets).length) {
     const st = await updateState(ctx, a.run, a.lane, sets, new LockBudget());
-    const l = planLanes(runPlan(ctx, a.run)).filter(isObj).find((x) => x.slug === a.lane);
+    const l = planLanes(runPlan(ctx, a.run)).filter(isObj2).find((x) => x.slug === a.lane);
     out(ctx, { ...boundTouched(l, st), ...keptMerged(st, a.lane) });
   } else out(ctx, readJson(join16(laneDir(ctx, a.run, a.lane), "state.json"), { lane: a.lane }));
 }
@@ -3445,7 +3443,7 @@ function statusLine(slug, st) {
 async function cmdStatus(a, ctx) {
   const states = allStates(ctx, a.run);
   const res = { lines: statusLines(states) };
-  const by = new Map(planLanes(runPlan(ctx, a.run)).filter(isObj).map((l) => [l.slug, l]));
+  const by = new Map(planLanes(runPlan(ctx, a.run)).filter(isObj2).map((l) => [l.slug, l]));
   const stateOf = new Map(states);
   const waitsOn = {};
   const outside = {};
@@ -3606,7 +3604,7 @@ async function cmdRecover(a, ctx) {
     commands: ctx.config.recoverCommands,
     plan_file: join18(runDir(ctx, run), "plan.json"),
     profile_file: join18(ctx.config.state, "profile.json"),
-    note: "Run commands first, then start the Workflows in order with scriptPath, each args plus plan (the JSON in plan_file) and profile (the JSON in profile_file); probe true only for the first (SKILL.md Step 3)",
+    note: `Run commands first, then \`lw engine --run ${String(run)} --epoch ${epoch2}${names.graph ? ` --workers ${names.workers.join(",")}` : ""} --out <file>\` and start the Workflows it prints, in order (SKILL.md Step 3)`,
     invocations
   });
 }
@@ -3984,7 +3982,7 @@ function ciFirstSeen(ctx, a) {
   const d = join23(laneDir(ctx, a.run, a.lane), "gates");
   const p = join23(d, `ci-${String(a.head).slice(0, 12)}.seen`);
   const s = readJson(p, null);
-  if (isObj(s) && typeof s.first_seen === "number") return s.first_seen;
+  if (isObj2(s) && typeof s.first_seen === "number") return s.first_seen;
   const now = nowSecs();
   writeAtomic(p, pyJson({ head: a.head, first_seen: now }));
   return now;
@@ -4175,7 +4173,7 @@ function gateScript(setup, run, timeoutMin, resF) {
 async function gateOwner(a, ctx) {
   const raw = readJson(join23(laneDir(ctx, a.run, a.lane), "owner-approval.json"), null);
   const ap = asObj(raw);
-  if (!pyTruthy(raw) || !isObj(raw) || pyTruthy(a.pr) && pyTruthy(ap.pr) && Number(ap.pr) !== Number(a.pr)) {
+  if (!pyTruthy(raw) || !isObj2(raw) || pyTruthy(a.pr) && pyTruthy(ap.pr) && Number(ap.pr) !== Number(a.pr)) {
     return { state: "awaiting_owner", notes: "no owner approval for this PR" };
   }
   if (ap.head === a.head) return { state: "pass", approved: a.head };

@@ -70,8 +70,8 @@ node <plugin>/cli/lw.mjs profile --write --file <project>/.lanewright/profile.js
 ```
 
 It prints the resolved profile (prompt fragments inlined, paths absolute, `state` and `cli` set)
-and writes it to `<state>/profile.json`. Keep the printed JSON: it is the `profile` argument of
-every Workflow below. Every `lw` command below is `node <plugin>/cli/lw.mjs --state <state> ...`
+and writes it to `<state>/profile.json`, which `lw engine` bakes into the engine copy the Workflows
+below run (Step 3). Every `lw` command below is `node <plugin>/cli/lw.mjs --state <state> ...`
 (written `lw` here).
 
 Check the agent types before the first launch: your agent list must show `lanewright:lw-coord`,

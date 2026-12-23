@@ -4,7 +4,6 @@
 // `.seq` is the authority for sequence numbers, read and written under the box's `.seq` lock:
 // `drain` renames messages to `.drained`, so allocating by file existence would reuse numbers.
 // Locks nest in one order only: `.seq` -> `.state` (send --set), as `.claim` -> `.state` in claims.
-import { staleEngine } from './baked.ts'
 import { mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { NAME_RE, SLUG_RE } from '../shared/names.ts'
@@ -18,6 +17,7 @@ import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { stopLaneJobs } from './jobstop.ts'
 import { blockerStatus, boundTouched, outsideTouches, planLanes, runPlan } from './plan.ts'
+import { staleEngine } from './baked.ts'
 import { parseData, parseSets, pyEq, pyGet, pyJson, pySortKeys, pyStr, pyTruthy } from './pycompat.ts'
 import { LockBudget, nowRounded, nowSecs, poll, sharedWait, waitSecs } from './wait.ts'
 

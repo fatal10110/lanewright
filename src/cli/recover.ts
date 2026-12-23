@@ -89,7 +89,7 @@ export async function cmdRecover(a: Args, ctx: Ctx): Promise<void> {
     commands: ctx.config.recoverCommands,
     plan_file: join(runDir(ctx, run), 'plan.json'),
     profile_file: join(ctx.config.state as string, 'profile.json'),
-    note: 'Run commands first, then start the Workflows in order with scriptPath, each args plus plan (the JSON in plan_file) and profile (the JSON in profile_file); probe true only for the first (SKILL.md Step 3)',
+    note: `Run commands first, then \`lw engine --run ${String(run)} --epoch ${epoch}${names.graph ? ` --workers ${names.workers.join(',')}` : ''} --out <file>\` and start the Workflows it prints, in order (SKILL.md Step 3)`,
     invocations,
   })
 }

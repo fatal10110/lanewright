@@ -8,6 +8,7 @@ import { test, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { checkEngine } from '../../scripts/check-engine.ts'
 import { main } from '../../src/cli/main.ts'
+import { BAKED_LINE } from '../../src/shared/baked.ts'
 import { PROFILE, engine, lane, within, world } from '../harness.ts'
 
 const CLI = fileURLToPath(new URL('../../cli/lw.mjs', import.meta.url))
@@ -22,12 +23,13 @@ function setup(t: TestContext, stored: unknown = PLAN) {
   writeFileSync(join(state, 'profile.json'), JSON.stringify(PROFILE))
   const planFile = join(state, 'sim', 'plan.json')
   writeFileSync(planFile, JSON.stringify(stored, null, 2))
-  const lw = async (...argv: string[]) => {
+  const lw = async (...argv: string[]) => lwAt(CLI, ...argv)
+  const lwAt = async (cliPath: string, ...argv: string[]) => {
     let stdout = '', stderr = ''
-    const code = await main(['--state', state, ...argv], { io: { stdout: s => { stdout += s }, stderr: s => { stderr += s } }, env: {}, cwd: tmp, cliPath: CLI })
+    const code = await main(['--state', state, ...argv], { io: { stdout: s => { stdout += s }, stderr: s => { stderr += s } }, env: {}, cwd: tmp, cliPath })
     return { code, stderr, json: stdout ? JSON.parse(stdout) : undefined }
   }
-  return { tmp, state, planFile, lw, file: join(tmp, 'lanes.js') }
+  return { tmp, state, planFile, lw, lwAt, file: join(tmp, 'lanes.js') }
 }
 
 // One launch: the prompts its agents got and what it logged.
@@ -104,4 +106,24 @@ test('68. lw status reports a copy that no longer matches the stored plan', asyn
   assert.notEqual(stale.stored_plan_hash, written.plan_hash)
   rmSync(c.file)
   assert.equal((await c.lw('status', '--run', 'sim')).json.stale_engine, undefined)
+})
+
+test('68. lw engine refuses a missing profile, a wrong placeholder count and --out on the plugin engine', async (t) => {
+  const c = setup(t)
+  // A plugin directory of its own, so the engine under test is never the repository's.
+  const source = join(c.tmp, 'plugin', 'engine', 'lanes.js')
+  mkdirSync(join(c.tmp, 'plugin', 'engine'), { recursive: true })
+  const refused = async (lines: string[], out: string, error: RegExp) => {
+    writeFileSync(source, lines.join('\n'))
+    const r = await c.lwAt(join(c.tmp, 'plugin', 'cli', 'lw.mjs'), 'engine', '--run', 'sim', '--out', out)
+    assert.equal(r.code, 1)
+    assert.match(r.stderr, error)
+    assert.equal(readFileSync(source, 'utf8'), lines.join('\n'))
+    assert.throws(() => readFileSync(c.file), /ENOENT/)
+  }
+  await refused(['return 1'], c.file, /exactly one placeholder line/)
+  await refused([BAKED_LINE, BAKED_LINE], c.file, /exactly one placeholder line/)
+  await refused([BAKED_LINE], source, /plugin's own engine/)
+  rmSync(join(c.state, 'profile.json'))
+  await refused([BAKED_LINE], c.file, /no resolved profile/)
 })

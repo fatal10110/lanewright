@@ -45,6 +45,7 @@ test('graph run: next epoch, workers from claims, stop cleared, merger first', (
   assert.deepEqual(r.invocations[0].args, { run: 'r', epoch: '4', role: 'merger', probe: true, workers: ['w1', 'w2'] })
   assert.deepEqual(r.invocations.map((i: any) => i.args.probe), [true, false, false])
   assert.equal(r.plan_file, join(rd, 'plan.json'))
+  assert.match(r.note, /`lw engine --run r --epoch 4 --workers w1,w2 --out <file>`/)
 })
 
 test('a fresh alive marker refuses, --force goes on, an old one does not count', (t) => {
