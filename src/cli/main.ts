@@ -27,7 +27,7 @@ import type { Ctx, Streams } from './io.ts'
 import { LockError } from './lock.ts'
 import { beginCall } from './metrics.ts'
 import { cmdMetrics } from './metrics-report.ts'
-import { cmdDrain, cmdRecv, cmdSend, cmdState, cmdStatus } from './mailbox.ts'
+import { cmdDrain, cmdNote, cmdRecv, cmdSend, cmdState, cmdStatus } from './mailbox.ts'
 import { cmdClaim, cmdGraph, cmdReleaseWorker, cmdValidate } from './plan.ts'
 import { cmdProfile } from './profile.ts'
 import { pyTruthy } from './pycompat.ts'
@@ -40,6 +40,7 @@ export type Handler = (a: Args, ctx: Ctx) => Promise<number | void>
 export const HANDLERS: Readonly<Record<string, Handler>> = {
   send: cmdSend,
   recv: cmdRecv,
+  note: cmdNote,
   drain: cmdDrain,
   state: cmdState,
   status: cmdStatus,

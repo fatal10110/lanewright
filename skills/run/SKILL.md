@@ -222,10 +222,18 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   lane a pending lane waits on, and the overlap) and `outside_touches` (paths a lane that declares
   `touches` changed outside them), and `retired_brokers` (a broker that ended on its own at the agent
   limit, see Step 4; listed until it is relaunched) and `base_red` (`base`, `commit`, `checks`,
-  `waiting`: the base branch is red; see below). A lane whose deps wait on an overlap waits with them: the epoch
+  `waiting`: the base branch is red; see below) and `unread_notes` (operator notes a lane's `impl`
+  or `review` agent has not read). A lane whose deps wait on an overlap waits with them: the epoch
   ends with both in the claim's `waiting_on`. Each lane directory
   (`<state>/<run>/lanes/<slug>/`) holds `brief.md`, `worklog.md`, `reviews/r<N>.md`, `ci/c<N>.md`
-  and the mailboxes.
+  `notes/` and the mailboxes.
+- **Note to a lane.** `lw note --run <run> --lane <slug> --text "..."` (or `--file <path>`) tells a
+  lane that has not finished a scope decision, a correction or a fact, before its first push too.
+  Its implementation and review agents read it at their next `recv`; a `ready` is held until the
+  implementation agent took it. A note cannot lift the plan's exclusions, approve a merge or replace
+  a gate. It is kept as `notes/<n>.json`, each agent's answer as `notes/<n>.impl.md` or
+  `<n>.review.md`. Send only what the user told you or what you verified. A note that arrives after
+  the last review may go unread: `unread_notes` shows it. A finished lane refuses the note.
 - **Watcher.** `lw watch --run <run> [--wait <s>]` blocks until something new happens, prints
   one JSON object and exits: `{"changes": [...], "ended": bool, "timeout": bool}`. A change is
   `{lane, event, status, stage, pr, round}` (plus `notes`, or `waits_on`) with `event` one of

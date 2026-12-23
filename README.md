@@ -21,14 +21,14 @@ Each lane gets:
   or squash into a local branch with no remote at all (`local`).
 
 The agents talk through a file mailbox (`cli/lw.mjs`, Node.js 22.13 or later), so a run survives restarts and resumes from
-its saved state.
+its saved state. The session that runs the run can send a running lane a message (`lw note`).
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
 | `engine/lanes.js` | the Workflow script: lane lifecycle, tracks, waves, the merger and the helper broker it starts on the first helper request, built from `src/engine/` (the run context and runtime passed in, `lw` command builders, agents, prompts, lifecycle, roles, brokers) and `src/shared/` (statuses, names, the prompt markers in `protocol.ts`) |
-| `cli/lw.mjs`, `cli/lw-main.mjs` | the mailbox and run-state CLI (lane boxes, request queues, lane claims, barrier, worktrees, gates, PR state, plan validation and graph view, profile resolution), built from `src/cli/` and `src/shared/`; `lw.mjs` is the entry point with the Node version check |
+| `cli/lw.mjs`, `cli/lw-main.mjs` | the mailbox and run-state CLI (lane boxes, operator notes, request queues, lane claims, barrier, worktrees, gates, PR state, plan validation and graph view, profile resolution), built from `src/cli/` and `src/shared/`; `lw.mjs` is the entry point with the Node version check |
 | `agents/lw-*.md` | slim agent types, one per role: only the tools it uses, a small model and a turn cap for the mechanical roles; `lw agents --install` copies them into a project |
 | `lw job` | a project's long commands (checks, test suites) without losing the agent's prompt cache: `lw job start --run <run> --lane <lane> -- <command>` runs one detached in the lane's worktree (`--review`: the review worktree), `lw job wait --id <id> --wait <secs>` collects its exit code and a capped tail in short waits ([long commands](docs/profile.md#long-commands)) |
 | `lw recover` | after the workflows died: `lw recover --run <run>` checks the brokers' alive markers, clears the stop, picks the next epoch and prints the profile's `recoverCommands` and the Workflow launches (merger first) for the main session to start; the CLI starts nothing |

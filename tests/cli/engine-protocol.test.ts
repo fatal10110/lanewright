@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { AUTHORITATIVE, CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, LANE_BRIEF, MERGED_OUTSIDE, NO_MERGER, OWNER_LANDS, REFUSED, RELAYED, RESUME, ROUND_LIMIT } from '../../src/shared/protocol.ts'
+import { AUTHORITATIVE, CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, LANE_BRIEF, MERGED_OUTSIDE, NO_MERGER, OPERATOR_NOTE, OWNER_LANDS, REFUSED, RELAYED, RESUME, ROUND_LIMIT } from '../../src/shared/protocol.ts'
 import { callAgent } from '../../src/engine/agents.ts'
 import { buildConfig, needsOwner } from '../../src/engine/context.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from '../../src/engine/prompts/lane.ts'
@@ -50,11 +50,11 @@ test('the simulation imports and uses every marker', () => {
   const imp = SIM.match(/^import \{([^}]*)\} from '\.\.\/src\/shared\/protocol\.ts'$/m)
   assert.ok(imp, 'sim/harness.ts imports its markers from src/shared/protocol.ts')
   const rest = SIM.replace(imp[0], '')
-  for (const name of ['RESUME', 'CHECKPOINTS', 'ROUND_LIMIT', 'FINAL_ONCE', 'GIVE_UP_ONCE', 'MERGED_OUTSIDE', 'OWNER_LANDS', 'RELAYED', 'NO_MERGER']) {
+  for (const name of ['RESUME', 'CHECKPOINTS', 'ROUND_LIMIT', 'FINAL_ONCE', 'GIVE_UP_ONCE', 'MERGED_OUTSIDE', 'OWNER_LANDS', 'RELAYED', 'NO_MERGER', 'OPERATOR_NOTE']) {
     assert.ok(imp[1].split(',').map((s) => s.trim()).includes(name), `sim/harness.ts does not import ${name}`)
     assert.ok(new RegExp(`\\b${name}\\b`).test(rest), `sim/harness.ts imports ${name} but never matches it`)
   }
-  for (const m of [RESUME.trim(), CHECKPOINTS, ROUND_LIMIT('(\\d+)'), FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, OWNER_LANDS, RELAYED.trim(), NO_MERGER]) {
+  for (const m of [RESUME.trim(), CHECKPOINTS, ROUND_LIMIT('(\\d+)'), FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, OWNER_LANDS, RELAYED.trim(), NO_MERGER, OPERATOR_NOTE]) {
     assert.ok(!rest.includes(m) && !rest.includes(reEscape(m)), `sim/harness.ts spells out ${JSON.stringify(m)} instead of importing it`)
   }
   const scenarios = readdirSync(new URL('../../sim/scenarios/', import.meta.url)).filter((f) => f.endsWith('.test.ts'))
