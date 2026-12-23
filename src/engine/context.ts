@@ -3,6 +3,7 @@
 // Workflow run and passes it down, so a prompt function is a pure function of (ctx, lane, ...).
 import { DEFAULT_BRANCH, INTEGRATE_MODES, MAX_WAIT, REPO_RE, SLUG_RE, AGENT_ROLES, NAME_RE, fullmatch, laneBranch, laneWorktreeName, normalizeGates, reviewWorktreeName } from '../shared/names.ts'
 import { ROLE_EFFORTS, laneAdvisor, resolveLaneModels, whenMatches } from '../shared/models.ts'
+import type { Baked } from '../shared/baked.ts'
 import type { Runtime } from './runtime.ts'
 import { sem, type Sem } from './sync.ts'
 
@@ -116,11 +117,12 @@ function waitSeconds(v: unknown): number | undefined {
   return n !== undefined && n <= MAX_WAIT ? n : undefined
 }
 
-/** The run's configuration from the Workflow args; throws on arguments the run cannot use. */
-export function buildConfig(args: any, log: Runtime['log']): RunConfig {
+/** The run's configuration from the Workflow args; throws on arguments the run cannot use.
+ *  `baked` (an `lw engine` copy) gives the plan and profile the args do not pass. */
+export function buildConfig(args: any, log: Runtime['log'], baked?: Baked | null): RunConfig {
   const A = args || {}
-  const P = A.profile || {}
-  const PLAN = A.plan || {}
+  const P = A.profile || baked?.profile || {}
+  const PLAN = A.plan || baked?.plan || {}
   const ROLE = A.role === 'broker' ? 'helper' : (A.role || (Array.isArray(PLAN.lanes) ? 'worker' : 'track'))
   // A plan is waves and tracks, or a dependency graph (`lanes` with deps) that worker workflows
   // claim lanes from (lw claim). Workers stand in for tracks in the brokers' end condition.
@@ -191,6 +193,7 @@ export function buildConfig(args: any, log: Runtime['log']): RunConfig {
   const { ROOT, WT, STATE, TOOL, RUN, GH_REPO, MODE, TRACKS, TRACK, EPOCH, LANES } = c
 
   if (!RUN) throw new Error('args.run is required')
+  if (baked && !A.plan && String(RUN) !== baked.run) throw new Error(`this engine copy holds the plan of run ${baked.run}, not of ${RUN}: write one for this run with lw engine, or pass args.plan`)
   if (!ROOT || !String(ROOT).startsWith('/') || !WT || !STATE || !TOOL) throw new Error('args.profile must be the resolved profile that `lw profile` prints (root, worktrees, state and cli are missing)')
   if (/\.py$/.test(String(TOOL))) throw new Error(`profile.cli ${TOOL} is the Python CLI, which this engine no longer runs: rerun \`lw profile --write\` with the updated plugin (node <plugin>/cli/lw.mjs profile --write) and pass the profile it prints`)
   if (!fullmatch(REPO_RE, GH_REPO || '')) throw new Error('profile.repo must be owner/name')
@@ -240,8 +243,8 @@ export function initialState(cfg: RunConfig): RunState {
 }
 
 /** args + profile -> RunContext, with the Workflow runtime the script was given. */
-export function buildContext(args: any, rt: Runtime): RunContext {
-  const cfg = buildConfig(args, rt.log)
+export function buildContext(args: any, rt: Runtime, baked?: Baked | null): RunContext {
+  const cfg = buildConfig(args, rt.log, baked)
   return Object.assign(cfg, initialState(cfg), { rt })
 }
 

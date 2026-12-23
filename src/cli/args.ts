@@ -271,6 +271,10 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--epoch', help: 'the epoch to launch with (default: one more than the highest epoch the run used)' },
     { name: '--workers', help: 'graph plan: comma-separated worker names (default: the workers that claimed lanes)' },
     { name: '--force', type: 'flag', help: 'recover although a broker looks alive (its alive marker is under an hour old and from this boot); also for workflows your session reported stopped after a restart' }] },
+  { name: 'engine', help: "write a copy of the engine with the run's plan and the resolved profile baked in, and print the Workflow launches for it", args: [
+    { name: '--out', required: true, help: 'the file to write (the session scratchpad: the Workflow tool refuses a script inside the plugin)' },
+    { name: '--epoch', help: 'the epoch to launch with (default: one more than the highest epoch the run used)' },
+    { name: '--workers', help: 'graph plan: comma-separated worker names (default: the workers that claimed lanes)' }] },
   { name: 'retire', help: 'record that a broker ended on its own (e.g. at its Workflow\'s agent limit); lw status shows it until the broker is relaunched', args: [
     { name: '--broker', choices: BROKERS, required: true }, { name: '--reason', required: true }] },
   { name: 'worktree', help: "create, reuse or remove a lane's worktree", args: [lane,

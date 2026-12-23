@@ -469,9 +469,9 @@ export function world(cap: number, scen: any) {
 // runs it (its source as an async function body).
 export type Engine = (args: any, agent: Agent, parallel: Runtime['parallel'], log: Runtime['log'], phase: Runtime['phase']) => Promise<any>
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
-export function engine(opts: { built?: boolean } = {}): Engine {
-  if (!opts.built) return (args, agent, parallel, log, phase) => main({ agent, parallel, log, phase }, args)
-  const src = readFileSync(new URL('../engine/lanes.js', import.meta.url), 'utf8').replace('export const meta =', 'const meta =')
+export function engine(opts: { built?: boolean, file?: string } = {}): Engine {
+  if (!opts.built && !opts.file) return (args, agent, parallel, log, phase) => main({ agent, parallel, log, phase }, args)
+  const src = readFileSync(opts.file ?? new URL('../engine/lanes.js', import.meta.url), 'utf8').replace('export const meta =', 'const meta =')
   return new AsyncFunction('args', 'agent', 'parallel', 'log', 'phase', src)
 }
 

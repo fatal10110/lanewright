@@ -152,7 +152,8 @@ launching unless they approved it already.
 The Workflow tool caps concurrent agents per workflow at `min(16, CPUs - 2)`; a lane needs 2 slots
 (implementation + review, or + watcher), so one worker or track runs `floor(slots / 2)` lanes at a
 time. Parallel PRs come from several worker (or track) workflows. Launch them and one merger, all
-in the same turn, with the same `run`, `epoch`, `plan` and `profile`.
+in the same turn, with the same `run` and `epoch`, all from one engine copy that holds the plan and
+the profile.
 
 Launch (and relaunch) only in one of these turns:
 - the user's message asks to start, resume or relaunch the run (the run request itself, "resume
@@ -177,28 +178,29 @@ other turn, a status question included, answer the message and launch in the nex
 kinds above, or ask the user to say when.
 
 A dependency graph: pick the number of workers from the widest level of `lw graph` and the
-machine, name them, and pass the same `workers` list to every Workflow:
+machine and name them. Then write the engine copy this launch runs, with the run's `plan.json` and
+the resolved profile baked in (waves and tracks: no `--workers`):
 
-```text
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "merger", workers: ["w1", "w2"], plan, profile}})
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w1", workers: ["w1", "w2"], plan, profile, probe: false}})
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w2", workers: ["w1", "w2"], plan, profile, probe: false}})
+```bash
+node <plugin>/cli/lw.mjs --state <state> engine --run <run> --workers w1,w2 --out <scratchpad>/lanes.js
 ```
 
-Waves and tracks:
+It validates the plan and prints `invocations`, the merger first and then each worker or track.
+Start one Workflow per invocation with its `scriptPath` and `args`, unchanged:
 
 ```text
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "merger", plan, profile}})
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "track", track: "A", plan, profile, probe: false}})
-Workflow({scriptPath: "<plugin>/engine/lanes.js", args: {run, epoch: "1", role: "track", track: "B", plan, profile, probe: false}})
+Workflow({scriptPath: "<scratchpad>/lanes.js", args: {run, epoch: "1", role: "merger", probe: true, workers: ["w1", "w2"]}})
+Workflow({scriptPath: "<scratchpad>/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w1", workers: ["w1", "w2"], probe: false}})
+Workflow({scriptPath: "<scratchpad>/lanes.js", args: {run, epoch: "1", role: "worker", worker: "w2", workers: ["w1", "w2"], probe: false}})
 ```
 
-`plan` and `profile` are JSON values, not strings. The Workflow tool refuses a `scriptPath`
-inside the plugin cache (it accepts the working directory and the session scratchpad), so copy
-the engine first and pass the copy: `cp <plugin>/engine/lanes.js <scratchpad>/lanes.js`, then
-`scriptPath: "<scratchpad>/lanes.js"` in every Workflow above. Passing the engine's text as
-`script` is the last resort: it costs about 90 KB of context for every launch (reuse the persisted
-path the result returns). `epoch` names the launch: a new value for every relaunch of the whole run.
+Do not pass `plan` or `profile`: the copy holds them, and passing them costs their text once per
+Workflow. A `plan` or `profile` in `args` still wins over the copy's. `--out` goes to the scratchpad
+because the Workflow tool refuses a `scriptPath` inside the plugin cache (it accepts the working
+directory and the session scratchpad). Write the copy again after the plan, the profile or the
+plugin changed (`lw status` shows `stale_engine` when `plan.json` no longer matches the last copy)
+and when the scratchpad no longer holds it. `epoch` names the launch: a new value for every relaunch
+of the whole run (`--epoch`; by default one more than the highest the run used).
 
 Agent types are session-wide, so probe them once per launch: the merger (the first Workflow of
 each example above) runs the probes, which cover every role the run uses (merge, deliver, brief,
@@ -296,12 +298,13 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   (`--epoch`, `--workers w1,w2` for a graph run no worker claimed in, `--force` when a broker's alive
   marker is under an hour old and from this boot, or your session reported the workflows stopped after a restart). It clears STOP and DRAIN, picks the next epoch and prints `commands` (the
   profile's `recoverCommands`: run them first) and `invocations` (merger first, then each worker or track,
-  `probe` true only for the first). It starts nothing: start each Workflow yourself with those `args`
-  plus `plan` and `profile` (the JSON in `plan_file` and `profile_file`), in a turn whose user message asks for the resume.
+  `probe` true only for the first). It starts nothing: write the engine copy with
+  `lw engine --run <run> --epoch <that epoch> --out <file>` (graph: plus `--workers`, the same list)
+  and start the Workflows it prints, in a turn whose user message asks for the resume.
 - **Upgrading the plugin under a run** (for example 0.1.x, the Python CLI, to 0.2.0, the Node CLI):
   `lw stop --run <run> --drain`, wait until every workflow of the run has ended, update the plugin,
   run `lw profile --write` again with the updated plugin, `lw resume --run <run>`, then relaunch with
-  a **new `epoch`** and the newly printed profile. The new profile matters: the old one's `cli` names
+  a **new `epoch`** and an engine copy written again (`lw engine`), which holds the newly printed profile. The new profile matters: the old one's `cli` names
   the old version's Python CLI, and the engine refuses a `cli` ending in `.py`. The resume is required:
   a drained run relaunched without it starts nothing (`worktree` refuses and `claim` returns drain),
   and a run the Python CLI started refuses new work until `lw resume` adopts it. This holds however

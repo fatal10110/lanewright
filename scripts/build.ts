@@ -5,7 +5,8 @@
 //   src/cli/entry.ts   -> cli/lw.mjs       shebang, executable, conservative syntax; loads ./lw-main.mjs
 //   src/cli/main.ts    -> cli/lw-main.mjs
 //   src/engine/main.ts -> engine/lanes.js  `export const meta = <src/engine/meta.json>`, an IIFE
-//                                          bundle, then `return await __lw.main({...}, args)`
+//                                          bundle, the placeholder `lw engine` replaces, then
+//                                          `return await __lw.main({...}, args, LW_BAKED)`
 //
 // Usage: node --import tsx scripts/build.ts [root]   (root defaults to the repository root)
 import { build } from 'esbuild'
@@ -13,6 +14,7 @@ import type { BuildOptions } from 'esbuild'
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { BAKED_LINE } from '../src/shared/baked.ts'
 
 export const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 
@@ -72,7 +74,7 @@ const builders: Record<Output['name'], (root: string, o: Output) => Promise<stri
       platform: 'neutral', format: 'iife', globalName: '__lw', target: 'es2022',
     })
     return `${HEADER}\nexport const meta = ${JSON.stringify(meta, null, 2)}\n\n${code}\n`
-      + `return await __lw.main(${WORKFLOW_API}, args)\n`
+      + `${BAKED_LINE}\nreturn await __lw.main(${WORKFLOW_API}, args, LW_BAKED)\n`
   },
 }
 

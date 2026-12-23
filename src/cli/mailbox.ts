@@ -4,6 +4,7 @@
 // `.seq` is the authority for sequence numbers, read and written under the box's `.seq` lock:
 // `drain` renames messages to `.drained`, so allocating by file existence would reuse numbers.
 // Locks nest in one order only: `.seq` -> `.state` (send --set), as `.claim` -> `.state` in claims.
+import { staleEngine } from './baked.ts'
 import { mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { NAME_RE, SLUG_RE } from '../shared/names.ts'
@@ -344,5 +345,7 @@ export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
   if (Object.keys(unread).length) res.unread_notes = unread
   const red = readBaseRed(ctx, a.run)
   if (red) res.base_red = { base: red.base, commit: red.sha, checks: red.checks, waiting: red.waiting }
+  const stale = staleEngine(ctx, a.run)
+  if (stale) res.stale_engine = stale
   out(ctx, res)
 }

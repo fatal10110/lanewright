@@ -1,4 +1,5 @@
 // The Workflow script: build the run context, run the preflight, then dispatch by role.
+import type { Baked } from '../shared/baked.ts'
 import { LINES_SCHEMA, MISSING, MISSING_TYPES, agentAs, confirmedStep, echoed } from './agents.ts'
 import { helperMain, mergerMain } from './brokers.ts'
 import { buildContext, type RunConfig, type RunContext } from './context.ts'
@@ -39,9 +40,14 @@ export async function preflight(ctx: RunContext) {
 }
 
 // The Workflow script's entry: the built engine/lanes.js ends with
-// `return await __lw.main({ agent, parallel, log, phase }, args)`.
-export async function main(rt: Runtime, args: any) {
-  const ctx = buildContext(args, rt)
+// `return await __lw.main({ agent, parallel, log, phase }, args, LW_BAKED)`; LW_BAKED is null unless
+// `lw engine` wrote the copy.
+export async function main(rt: Runtime, args: any, baked?: Baked | null) {
+  const ctx = buildContext(args, rt, baked)
+  if (baked) {
+    const own = ['plan', 'profile'].filter(k => ctx.A[k])
+    rt.log(`engine copy: lanewright ${baked.version}, run ${baked.run}, plan ${baked.planHash}` + (own.length ? ` (the launch args' ${own.join(' and ')} win over the copy's)` : ''))
+  }
   if (ctx.PROBE) await preflight(ctx)
 
   if (ctx.ROLE === 'merger') return await mergerMain(ctx)

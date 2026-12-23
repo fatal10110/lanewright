@@ -16,6 +16,7 @@ import { cmdAgents } from './agents.ts'
 import { cmdAnswer, cmdAnswerWait, cmdAsk, cmdRequest, cmdRetire, cmdTake } from './brokers.ts'
 import { cmdBarrier, cmdFinishTrack, cmdLock, cmdPause, cmdResume, cmdStop, cmdStopcheck } from './coord.ts'
 import { cmdRecover } from './recover.ts'
+import { cmdEngine } from './engine.ts'
 import { CliError, UsageError } from './errors.ts'
 import { cmdExec } from './exec.ts'
 import { cmdJob } from './job.ts'
@@ -57,6 +58,7 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   stop: cmdStop,
   resume: cmdResume,
   recover: cmdRecover,
+  engine: cmdEngine,
   stopcheck: cmdStopcheck,
   pause: cmdPause,
   validate: cmdValidate,
