@@ -138,6 +138,8 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
   }
   const integrate = setdefault('integrate', 'squash')
   if (!pyIn(integrate, INTEGRATE_MODES)) errs.push(`integrate must be one of ${INTEGRATE_MODES.join(', ')}`)
+  const ub = prof.updateBranch
+  if (ub !== null && ub !== undefined && !pyIn(ub, ['always', 'required'])) errs.push('updateBranch must be one of always, required')
   let gates: GateSpec[] = []
   if (prof.gates !== null && prof.gates !== undefined) {
     try {

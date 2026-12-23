@@ -53,6 +53,8 @@ export interface RunConfig {
   RETRY: string[]
   HELPERS_DEF: Record<string, any>
   MODE: string
+  /** Profile `updateBranch`: when the merge agent updates a PR branch that is behind. */
+  UPDATE_BRANCH: string
   LOCAL: boolean
   MB: string // `node <cli> --state <state>`: the start of every lw command line (lw.ts builds them)
   ALL_LANES: any[]
@@ -179,6 +181,7 @@ export function buildConfig(args: any, log: Runtime['log']): RunConfig {
     // How a clean lane lands: squash (merge the PR), pr-only (leave it open, reviewed and gated: status
     // ready), local (no remote: squash the lane branch into the local base with lw local-merge).
     MODE: PLAN.integrate || P.integrate || 'squash',
+    UPDATE_BRANCH: P.updateBranch || 'always',
   }
   c.RUNDIR = c.STATE + '/' + c.RUN
   c.LOCAL = c.MODE === 'local'
