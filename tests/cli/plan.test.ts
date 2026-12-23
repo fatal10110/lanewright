@@ -51,3 +51,8 @@ test('touch paths compare in one spelling', () => {
   assert.equal(touchOverlap(['src/a'], ['src/ab']), null)
   assert.equal(touchOverlap(['.'], ['docs']), '/ ~ docs')
 })
+
+test('a lane field brief must be a boolean', () => {
+  for (const brief of [true, false]) assert.deepEqual(validate({ lanes: [lane('a', { brief })] }, noState), [])
+  for (const brief of ['no', 0, null]) assert.deepEqual(validate({ lanes: [lane('a', { brief })] }, noState), ['a: brief must be true or false'])
+})

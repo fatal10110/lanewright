@@ -73,6 +73,8 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
   const fails: any = { impl: 0, review: 0 } // early exits that are not checkpoints
   let checkpoints = 0
   let brief: any = null
+  // The run arg brief: false switches the brief off for every lane, a lane's brief: false for that lane (#157).
+  const briefOn = BRIEF && L.brief !== false
   // Set once the PR exists; agents started after it get a pointer to the brief, not the brief.
   let pushed = !!(resuming && resuming.stage !== 'impl')
   const live: any = { impl: null, review: null }
@@ -96,7 +98,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     if (model) opts.model = model
     const effort = role === 'impl' ? lm.implEffort : lm.reviewEffort
     if (effort) opts.effort = effort
-    const prompt = role === 'impl' ? implPrompt(ctx, L, resume, pushed ? null : brief, checkpoints < MAX_CHECKPOINTS) : reviewerPrompt(ctx, L, resume, roundLimit, BRIEF && !!(brief || resuming))
+    const prompt = role === 'impl' ? implPrompt(ctx, L, resume, pushed ? null : brief, checkpoints < MAX_CHECKPOINTS) : reviewerPrompt(ctx, L, resume, roundLimit, briefOn && !!(brief || resuming))
     live[role] = agentAs(ctx, role, prompt, opts).catch(e => { log(`${slug}: ${role} agent failed: ${String(e).slice(0, 200)}`); return null }).then(r => {
       if (r && r.pr_number) pushed = true
       done[role] = r || { status: 'died', summary: `${role} agent died` }
@@ -135,7 +137,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     const dr = await confirmedStep(ctx, { label: `drain:${slug}`, phase: 'Coordinate', model: M.coord, who: slug, output: 'lw state', field: 'status', prompt: retryDrainPrompt(ctx, L), schema: STATE_SCHEMA, check: e => echoed(e, 'status', v => v === 'active') })
     if (!dr.confirmed) throw new Error(`${slug}: the retry drain agent twice returned without the output of lw state${missWhy(dr.end)}, so the messages of the earlier run may remain and the lane is not run; run the retry again`)
   }
-  if (BRIEF && !resuming) {
+  if (briefOn && !resuming) {
     const b = await agentAs(ctx, 'brief', briefPrompt(ctx, L), { label: `brief:${slug}`, phase: 'Implement', model: M.brief })
     if (typeof b === 'string' && b.trim() === 'STOP') { ctx.STOPPING = true; return { slug, status: 'stopped', history } }
     if (typeof b === 'string' && b.trim() === REFUSED) return refusedEnd('brief')

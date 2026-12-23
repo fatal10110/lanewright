@@ -77,6 +77,9 @@ A lane is one PR, reviewed as one change.
 - `fixesBase: true`: the lane repairs a red base branch. While the base is red, it is the only kind
   of new lane that starts, and its own failed checks are fixed like any lane's. Set it only on such a
   lane.
+- `brief: false`: no brief agent for this lane; its implementation agent reads the issues and finds the
+  code itself. Unset: the run arg `brief` decides (on by default), and `brief: false` there switches it
+  off for every lane, whatever a lane sets.
 - `note`: one or two lines the lane's agents read first: the intent, the trap, the boundary with
   the next lane.
 - Optional per lane: `implModel`, `reviewModel`, `implEffort`, `reviewEffort`, `gates`, `branch`.
