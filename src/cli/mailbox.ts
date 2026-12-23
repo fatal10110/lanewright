@@ -7,7 +7,7 @@
 import { mkdirSync, renameSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { NAME_RE } from '../shared/names.ts'
-import { FINISHED, SATISFIED } from '../shared/status.ts'
+import { FINISHED, SATISFIED, TERMINAL_STATUSES } from '../shared/status.ts'
 import type { Args } from './args.ts'
 import { readBaseRed } from './basered.ts'
 import { CliError } from './errors.ts'
@@ -15,9 +15,10 @@ import { globSorted, listSorted, readJson, readStdin, writeAtomic } from './fsx.
 import { logStateChange } from './metrics.ts'
 import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
+import { stopLaneJobs } from './jobstop.ts'
 import { boundTouched, outsideTouches, planLanes, runPlan } from './plan.ts'
 import { parseData, parseSets, pyEq, pyGet, pyJson, pySortKeys, pyStr, pyTruthy } from './pycompat.ts'
-import { LockBudget, nowRounded, nowSecs, poll, waitSecs } from './wait.ts'
+import { LockBudget, nowRounded, nowSecs, poll, sharedWait, waitSecs } from './wait.ts'
 
 export type Obj = Record<string, unknown>
 export const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -50,7 +51,8 @@ const MERGED_KEYS = ['status', 'merge_sha', 'pr']
 export async function updateState(ctx: Ctx, run: unknown, lane: unknown, changes: Obj, budget: LockBudget): Promise<Obj> {
   const ld = laneDir(ctx, run, lane)
   const file = join(ld, 'state.json')
-  return budget.with(join(ld, '.state.lock'), () => {
+  const endsLane = Object.hasOwn(changes, 'status') && TERMINAL_STATUSES.has(String(changes.status))
+  const state = await budget.with(join(ld, '.state.lock'), () => {
     const st = readJson(file, { lane })
     if (!isObj(st)) throw new CliError(`${file}: the lane state must be a JSON object`)
     let kept: Obj | null = null
@@ -73,6 +75,9 @@ export async function updateState(ctx: Ctx, run: unknown, lane: unknown, changes
     writeAtomic(file, pyJson(pySortKeys(st), 1))
     return kept ? { ...st, kept_merged: kept } : st
   })
+  // A lane that ended collects no job: end what it left running (outside the lock, it can take seconds).
+  if (endsLane) await stopLaneJobs(ctx, run, lane)
+  return state
 }
 
 const seqName = (seq: unknown) => `${String(seq).padStart(6, '0')}.json`
@@ -129,21 +134,26 @@ export async function cmdRecv(a: Args, ctx: Ctx): Promise<void> {
   const bd = boxDir(ctx, a.run, a.lane, a.box)
   const cursorFile = join(bd, '.cursor')
   const explicit = a.after !== null && a.after !== undefined
-  const deadline = nowSecs() + waitSecs(a.wait)
+  const turn = sharedWait(ctx, a.run, `${String(a.lane)}.${String(a.box)}`, a.wait)
+  const deadline = nowSecs() + turn.secs
+  const done = (res: Obj) => {
+    turn.end()
+    out(ctx, res)
+  }
   for (;;) {
     const after = explicit ? a.after : readJson(cursorFile, 0)
     const msgs = pendingMessages(bd, after)
     if (msgs.length) {
       if (!explicit && !a.peek) writeAtomic(cursorFile, String(msgs[msgs.length - 1]!.seq))
-      out(ctx, { messages: msgs, timeout: false })
+      done({ messages: msgs, timeout: false })
       return
     }
     if (stopRequested(ctx, a.run)) {
-      out(ctx, { messages: [], timeout: false, stop: true })
+      done({ messages: [], timeout: false, stop: true })
       return
     }
     if (nowSecs() >= deadline) {
-      out(ctx, { messages: [], timeout: true })
+      done({ messages: [], timeout: true, ...turn.note() })
       return
     }
     await poll(ctx.env)

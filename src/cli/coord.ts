@@ -11,6 +11,7 @@ import type { Args } from './args.ts'
 import { exists, globSorted, readJson, resolvePath, touch, touchAlive, writeAtomic } from './fsx.ts'
 import { check, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
+import { stopRunJobs } from './jobstop.ts'
 import { CliError } from './errors.ts'
 import { STATE_REQUIRED } from './config.ts'
 import { allStates, isObj, statusLines } from './mailbox.ts'
@@ -180,6 +181,8 @@ export async function cmdStop(a: Args, ctx: Ctx): Promise<void> {
     return
   }
   touch(join(runDir(ctx, a.run), 'STOP'))
+  // A job nobody waits on would run on: end every one (`job start` refuses from here on).
+  await stopRunJobs(ctx, a.run)
   out(ctx, { stop: true })
 }
 

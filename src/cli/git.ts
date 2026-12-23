@@ -14,6 +14,7 @@ import { setupTimeoutSecs } from './config.ts'
 import { CliError } from './errors.ts'
 import { exists, readJson, writeAtomic } from './fsx.ts'
 import { stopLaneGates } from './gatestop.ts'
+import { stopLaneJobs } from './jobstop.ts'
 import { dig, ghApi, ghRepo, isGhFailure } from './github.ts'
 import { check, laneDir, out, runDir } from './io.ts'
 import type { Ctx } from './io.ts'
@@ -190,6 +191,8 @@ export async function cmdWorktree(a: Args, ctx: Ctx): Promise<number | void> {
       if (r.code === 0 || !exists(p)) removed.push(p)
       else kept.push(p)
     }
+    // Jobs still running in a worktree that goes end first: the lane's, or the review agent's.
+    await stopLaneJobs(ctx, a.run, slug, a.review === true)
     drop(path, true)
     if (!a.review) {
       // The lane is done: its review worktree and its gate worktree go with it, after any gate

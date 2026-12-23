@@ -66,8 +66,36 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `maxCheckpoints` | 6 | a whole number of at least 0: handovers per lane; once they are spent the next agent is told none are left and finishes the lane. `0` never hands over. The `maxCheckpoints` run arg wins |
 | `metrics` | `false` | `true` makes the CLI append one JSON line per `lw` call that has a `--run`, and one per change of a lane's `status`, `stage`, `round` or `pr`, to `<state>/<run>/metrics.jsonl` (each line one `O_APPEND` write, no lock). A call line has `ts` (when it ended, in seconds), `cmd`, `lane` and `role` when the command names them (`--lane`; `--box`, `--from`, `--broker` or `--worker` for the role, so a `recv` on the `impl` box is the implementation agent and `recv --peek` the watcher, which also carries `peek`), `kind` (`send`), `id` (`ask`, `answer`, `answer-wait`), the requested `wait`, `took` (seconds), `outcome` (`messages`, `timeout`, `pending`, `stop`, `ok` or `error`) and the exit `code`. A state line has `ev: "state"`, `ts`, `lane` and the changed keys. Names and ids only: never prompt text, questions, answers or notes. Off: no file is created and every output is the same; a failed write is dropped |
 | `pricing` | none | `lw metrics` shows a cost only when this is set: an object of model name (as the transcripts hold it) to its prices per million tokens, `{"input": n, "output": n, "cacheRead": n}` and optionally `"cacheWrite"` (a 5-minute cache write, default 1.25 times `input`) and `"cacheWrite1h"` (a 1-hour one, default `cacheWrite` when that is set, else 2 times `input`); numbers of at least 0. An entry with `cacheWrite` alone prices both lifetimes at it; add `cacheWrite1h` to price 1-hour writes apart. `cacheRead` is required, because its price is not a fixed ratio of `input` across models, so `lw profile` refuses an entry without it and no rate is assumed. A model with no entry, or (in a stored `profile.json`) an entry without `cacheRead`, adds no cost and is listed in `unpriced_models`, with the reason in `unpriced_reasons`. The `--w-cache-read` token weight (0.1) is not a price. Without the field the report is tokens only |
-| `waitSecs` | 270 | a whole number of seconds from 1 to 570 (the CLI's longest `--wait`): the wait every prompt asks for (`recv`, `take`, `claim`, `barrier`, `gate`, `answer-wait`, and the pause after a merge broker error). Workflow subagents' prompt cache lives 5 minutes or 1 hour, depending on the session, so a wait under 300 s keeps it warm in either; where it lives 5 minutes, a longer one makes the next turn rewrite the agent's whole context. `lw metrics` shows which lifetime a run's cache writes had (`cache_write_5m`, `cache_write_1h`). The default `waitCalls` and `takeCalls` scale with it so one polling agent still covers about 57 minutes (12 waits at 270 s, 6 at 570 s). The `waitSecs` run arg wins |
+| `waitSecs` | 270 | a whole number of seconds from 1 to 570 (the CLI's longest `--wait`): the wait every prompt asks for (`recv`, `take`, `claim`, `barrier`, `gate`, `answer-wait`, `job wait`, and the pause after a merge broker error). Workflow subagents' prompt cache lives 5 minutes or 1 hour, depending on the session, so a wait under 300 s keeps it warm in either; where it lives 5 minutes, a longer one makes the next turn rewrite the agent's whole context. `lw metrics` shows which lifetime a run's cache writes had (`cache_write_5m`, `cache_write_1h`). The default `waitCalls` and `takeCalls` scale with it so one polling agent still covers about 57 minutes (12 waits at 270 s, 6 at 570 s). The `waitSecs` run arg wins |
 | `text` | `{}` | prompt fragments (below) |
+
+## Long commands
+
+Keep every command an agent runs in one Bash call under 5 minutes. A subagent's prompt cache can
+live only 5 minutes: after a longer call, the next turn writes the agent's whole context again, at
+the cache write price. A project's checks often take longer, so the implementation and review
+prompts tell agents to run such a command (one that may take longer than `waitSecs`) as a job, and
+never to shorten or skip a check to fit:
+
+- `lw job start --run <run> --lane <lane> [--review] -- <command>` starts it detached at the root of
+  the lane's worktree (with `--review`, its review worktree) and prints `{"ok": true, "id", "log"}`
+  at once. One argument after `--` is a shell command line (`-- 'make lint && make test'`);
+  several are the words of one command. Output goes to the log. It refuses in a stopping run,
+  without the worktree, and while the same command already runs as a job there (it prints that id).
+- `lw job wait --run <run> --id <id> --wait <secs>` returns when the command ends or after `secs`
+  seconds (default 270): `{"done": true, "ok", "exit", "secs", "log", "tail"}`, else
+  `{"done": false, "pending": true}`. The tail is at most 40 lines and 4096 bytes. `ok` is true only
+  for exit code 0; a command that was killed left no exit code and is reported failed (`"killed":
+  true`).
+- A job still running when its lane ends (any final status, or the worktree removed) or the run
+  stops (`lw stop`) is ended with every process of its session. A process that opens a session of
+  its own (`setsid`) escapes, as for `lw exec`. `lw stop --drain` ends nothing.
+
+The waits an agent sends in one response (`job wait`, `recv`, `answer-wait`, `ask`, `gate`) run one
+after another, so they share one time budget, the first one's `--wait`: a wait that starts within
+0.8 s of the end of the previous one by the same agent counts as the same response. Once the budget
+is used up, a wait looks once, answers at once with `"running": true` if there is still nothing, and
+says to send the next wait alone.
 
 ## Lane models
 
@@ -245,7 +273,7 @@ context to the cache; its cause is the tool call of that previous response whose
 | `after_wait` | the misses after a wait | the sum of the three keys below them: `by_cmd`, `own_command`, `unmatched` |
 | `rewritten`, `cost` | the tokens those misses wrote again (the first request's cache write) and, with `pricing`, what that cost over reading them: the tokens at the write price (5-minute or 1-hour, as written) minus the read price. Every group below has its own | the groups with the most are worth fixing first |
 | `by_cmd` | misses after the agent's own `lw` call, by subcommand: `{misses, wait_secs, rewritten, cost}`; `wait_secs` is the wall time of those calls. A command counts as `lw` when all it runs is `lw` (`cd`, `echo` and output filters aside) | `recv` and the other waits: lower `waitSecs` below the cache lifetime (under 300 where it is 5 minutes) |
-| `own_command` | misses after any other tool call of the agent (a check, a test suite, a build; a tool that is not a shell counts under its name): the same four numbers, `by_program` with them per first program or script path, and `longest`, the longest few as `{lane, role, secs, command}` (the first 80 characters) | shorten the command (run the checks closest to the change) or run it detached and wait for it in slices under `waitSecs` |
+| `own_command` | misses after any other tool call of the agent (a check, a test suite, a build; a tool that is not a shell counts under its name): the same four numbers, `by_program` with them per first program or script path, and `longest`, the longest few as `{lane, role, secs, command}` (the first 80 characters) | shorten the command (run the checks closest to the change) or run it detached with `lw job` and wait for it in slices under `waitSecs` ([Long commands](#long-commands)) |
 | `unmatched` | misses with no tool call result of the previous response before them (the agent was idle, or sent a message in the meantime) | nothing to change in a command |
 | `other` | cache-write-heavy responses that did not follow a wait above `--gap`; not part of `after_wait`, `rewritten` or `cost` | raise or lower `--gap` to match the cache lifetime of the run (`cache_write_5m`, `cache_write_1h`) |
 

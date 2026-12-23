@@ -20,7 +20,7 @@ import { recoverableLanes, runEnded, tracksFinished } from './coord.ts'
 import { allStates, asObj, isObj } from './mailbox.ts'
 import type { Obj } from './mailbox.ts'
 import { pyJson, pyStrip, pyTruthy } from './pycompat.ts'
-import { nowRounded, nowSecs, poll, waitSecs } from './wait.ts'
+import { nowRounded, nowSecs, poll, sharedWait, waitSecs } from './wait.ts'
 
 /** A broker whose alive marker is older than this is gone. */
 const BROKER_STALE_SEC = 60 * 60
@@ -98,8 +98,15 @@ function takenRecently(ctx: Ctx, run: unknown, rid: string): boolean {
   return age !== null && age < TAKEN_MAX_SEC
 }
 
-async function waitAnswer(ctx: Ctx, run: unknown, rid: string, secs: unknown, broker: string): Promise<Obj> {
-  const deadline = nowSecs() + waitSecs(secs)
+async function waitAnswer(ctx: Ctx, run: unknown, rid: string, secs: unknown, broker: string, from: unknown): Promise<Obj> {
+  const turn = sharedWait(ctx, run, String(from ?? rid).replace('/', '.'), secs)
+  const res = await awaitAnswer(ctx, run, rid, turn.secs, broker)
+  turn.end()
+  return res.pending === true ? { ...res, ...turn.note() } : res
+}
+
+async function awaitAnswer(ctx: Ctx, run: unknown, rid: string, secs: number, broker: string): Promise<Obj> {
+  const deadline = nowSecs() + secs
   const p = answerPath(ctx, run, rid)
   for (;;) {
     if (exists(p)) return { id: rid, answer: readFileSync(p, 'utf8') }
@@ -132,14 +139,14 @@ export async function cmdAsk(a: Args, ctx: Ctx): Promise<void> {
     out(ctx, { id: rid, pending: true })
     return
   }
-  out(ctx, await waitAnswer(ctx, a.run, rid, a.wait, broker))
+  out(ctx, await waitAnswer(ctx, a.run, rid, a.wait, broker, sender))
 }
 
 export async function cmdAnswerWait(a: Args, ctx: Ctx): Promise<void> {
   const id = check(a.id, ID_RE, 'request id')
   const taken = readJson(join(reqDir(ctx, a.run, 'taken'), `${id}.json`), null)
   const req = pyTruthy(taken) ? taken : readJson(join(reqDir(ctx, a.run, 'new'), `${id}.json`), {})
-  out(ctx, await waitAnswer(ctx, a.run, id, a.wait, brokerOf(asObj(req).type)))
+  out(ctx, await waitAnswer(ctx, a.run, id, a.wait, brokerOf(asObj(req).type), asObj(req).from))
 }
 
 export async function cmdAnswer(a: Args, ctx: Ctx): Promise<void> {

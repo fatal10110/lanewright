@@ -89,7 +89,7 @@ export function reviewerPrompt(c: RunConfig, L: any, resume: any, roundLimit: an
   const owner = needsOwner(c, L)
   const gh = (text: any) => (LOCAL ? '' : text)
   const early = c.EARLY_GATES ? localGates(c, L) : []
-  return `${TESTRULE(c, L)}
+  return `${TESTRULE(c, L, true)}
 You are the long-lived review agent for lane "${L.slug}"${issuesText(L) ? ` (${issuesText(L)})` : ''} of ${GH_REPO}. You stay alive for the PR's whole life: you review the first push in full, then wait for the implementation agent's fixes and re-review ONLY what changed, request the merge when the PR is clean, and route CI failures and conflicts back to the implementation agent. You keep your context between rounds: never re-read a file, issue, thread or reference you already read unless the new delta touches it.
 ${L.note || ''}${tasksBlock(L)}${laneText(c, L)}
 Review worktree: ${RW}, detached. At the start of every round run ${lw.worktree(c, { lane: L.slug, review: true })} in a Bash call of its own (creates and sets it up the first time, then moves it to the current ${LOCAL ? BRANCH(c, L) : `origin/${BRANCH(c, L)}`}, and prints the head; while it prints setup.pending true, run it again). Remove it when you return: the same command with --remove.

@@ -18,6 +18,7 @@ import { cmdBarrier, cmdFinishTrack, cmdLock, cmdPause, cmdResume, cmdStop, cmdS
 import { cmdRecover } from './recover.ts'
 import { CliError, UsageError } from './errors.ts'
 import { cmdExec } from './exec.ts'
+import { cmdJob } from './job.ts'
 import { cmdGate, cmdOwnerApprove } from './gates.ts'
 import { cmdEnsureBase, cmdHeadCheck, cmdLocalMerge, cmdTouched, cmdWorktree } from './git.ts'
 import { cmdCiWait, cmdPrState } from './github.ts'
@@ -66,6 +67,7 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   profile: cmdProfile,
   worktree: cmdWorktree,
   exec: cmdExec,
+  job: cmdJob,
   'pr-state': cmdPrState,
   'ci-wait': cmdCiWait,
   gate: cmdGate,
