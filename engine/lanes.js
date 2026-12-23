@@ -177,10 +177,10 @@ ${lane}`;
     const n = wholeNumber(v, 1);
     return n !== void 0 && n <= MAX_WAIT ? n : void 0;
   }
-  function buildConfig(args, log) {
+  function buildConfig(args, log, baked) {
     const A = args || {};
-    const P = A.profile || {};
-    const PLAN = A.plan || {};
+    const P = A.profile || baked?.profile || {};
+    const PLAN = A.plan || baked?.plan || {};
     const ROLE = A.role === "broker" ? "helper" : A.role || (Array.isArray(PLAN.lanes) ? "worker" : "track");
     const GRAPH = Array.isArray(PLAN.lanes);
     const SLOTS = A.slots || 2;
@@ -251,6 +251,7 @@ ${lane}`;
     c.LOCAL = c.MODE === "local";
     const { ROOT, WT, STATE, TOOL, RUN, GH_REPO, MODE, TRACKS, TRACK, EPOCH, LANES } = c;
     if (!RUN) throw new Error("args.run is required");
+    if (baked && !A.plan && String(RUN) !== baked.run) throw new Error(`this engine copy holds the plan of run ${baked.run}, not of ${RUN}: write one for this run with lw engine, or pass args.plan`);
     if (!ROOT || !String(ROOT).startsWith("/") || !WT || !STATE || !TOOL) throw new Error("args.profile must be the resolved profile that `lw profile` prints (root, worktrees, state and cli are missing)");
     if (/\.py$/.test(String(TOOL))) throw new Error(`profile.cli ${TOOL} is the Python CLI, which this engine no longer runs: rerun \`lw profile --write\` with the updated plugin (node <plugin>/cli/lw.mjs profile --write) and pass the profile it prints`);
     if (!fullmatch(REPO_RE, GH_REPO || "")) throw new Error("profile.repo must be owner/name");
@@ -290,8 +291,8 @@ ${lane}`;
     for (const L of cfg.ALL_LANES) for (const h of L.hot || []) if (!hotLocks[h]) hotLocks[h] = sem(1);
     return { AT, DEFAULT_OK, TRIED, STOPPING: false, hotLocks, RETAKE: /* @__PURE__ */ new Set(), AGENTS: { n: 0 } };
   }
-  function buildContext(args, rt) {
-    const cfg = buildConfig(args, rt.log);
+  function buildContext(args, rt, baked) {
+    const cfg = buildConfig(args, rt.log, baked);
     return Object.assign(cfg, initialState(cfg), { rt });
   }
   var LANE_DIR = (c, slug) => `${c.RUNDIR}/lanes/${slug}`;
@@ -1703,8 +1704,12 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     }
     throw new Error(MISSING + missing.map((r) => MISSING_TYPES(ctx, r)).join(" "));
   }
-  async function main(rt, args) {
-    const ctx = buildContext(args, rt);
+  async function main(rt, args, baked) {
+    const ctx = buildContext(args, rt, baked);
+    if (baked) {
+      const own = ["plan", "profile"].filter((k) => ctx.A[k]);
+      rt.log(`engine copy: lanewright ${baked.version}, run ${baked.run}, plan ${baked.planHash}` + (own.length ? ` (the launch args' ${own.join(" and ")} win over the copy's)` : ""));
+    }
     if (ctx.PROBE) await preflight(ctx);
     if (ctx.ROLE === "merger") return await mergerMain(ctx);
     if (ctx.ROLE === "helper") return await helperMain(ctx);
@@ -1714,4 +1719,5 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
   return __toCommonJS(main_exports);
 })();
 
-return await __lw.main({ agent, parallel, log, phase }, args)
+const LW_BAKED = null
+return await __lw.main({ agent, parallel, log, phase }, args, LW_BAKED)

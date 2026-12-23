@@ -215,7 +215,8 @@ test('builds each output from its source', { skip }, (t) => {
   assert.ok(lines[0]!.includes('Do not edit'))
   assert.equal(lines[1], 'export const meta = {')
   assert.ok(engine.includes('var __lw = (() => {'))
-  assert.equal(lines.at(-1), 'return await __lw.main({ agent, parallel, log, phase }, args)')
+  assert.equal(lines.at(-2), 'const LW_BAKED = null') // the line lw engine replaces
+  assert.equal(lines.at(-1), 'return await __lw.main({ agent, parallel, log, phase }, args, LW_BAKED)')
   assert.equal(node(['--import', 'tsx', 'scripts/check-engine.ts', join(c.tmp, 'engine', 'lanes.js')]).status, 0)
 
   // Run it the way the Workflow tool (and the simulation) does: a script body with the globals.

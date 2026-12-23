@@ -300,7 +300,7 @@ export function graphLevels(lanes: readonly Obj[]): string[][] {
 }
 
 /** The plan file's JSON (a missing file or bad JSON is an error, exit 1). */
-function readPlan(path: string, cwd: string): unknown {
+export function readPlan(path: string, cwd: string): unknown {
   let text: string
   try {
     text = readFileSync(path.startsWith('/') ? path : `${cwd}/${path}`, 'utf8')

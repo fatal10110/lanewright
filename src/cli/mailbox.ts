@@ -17,6 +17,7 @@ import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { stopLaneJobs } from './jobstop.ts'
 import { blockerStatus, boundTouched, outsideTouches, planLanes, runPlan } from './plan.ts'
+import { staleEngine } from './baked.ts'
 import { parseData, parseSets, pyEq, pyGet, pyJson, pySortKeys, pyStr, pyTruthy } from './pycompat.ts'
 import { LockBudget, nowRounded, nowSecs, poll, sharedWait, waitSecs } from './wait.ts'
 
@@ -344,5 +345,7 @@ export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
   if (Object.keys(unread).length) res.unread_notes = unread
   const red = readBaseRed(ctx, a.run)
   if (red) res.base_red = { base: red.base, commit: red.sha, checks: red.checks, waiting: red.waiting }
+  const stale = staleEngine(ctx, a.run)
+  if (stale) res.stale_engine = stale
   out(ctx, res)
 }
