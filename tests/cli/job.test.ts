@@ -172,6 +172,11 @@ test('waits sent together share one budget; a wait after a pause gets the full t
   // Another kind of wait by the same agent shares the budget; another agent's does not.
   assert.equal(c.cli(['recv', '--run', 'r', '--lane', 'a', '--box', 'impl', '--wait', '2']).running, true)
   assert.equal(c.cli(['recv', '--run', 'r', '--lane', 'a', '--box', 'review', '--wait', '1']).running, undefined)
+  // A mailbox watcher's --peek recv is outside the budget: it waits its full time and leaves the budget used up.
+  const tp = Date.now()
+  const peek = c.cli(['recv', '--run', 'r', '--lane', 'a', '--box', 'impl', '--peek', '--wait', '1'])
+  assert.ok(Date.now() - tp >= 1000)
+  assert.equal(peek.running, undefined)
   await sleep(1200)
   const t1 = Date.now()
   const later = c.wait(id, 2)

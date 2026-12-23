@@ -95,7 +95,7 @@ The waits an agent sends in one response (`job wait`, `recv`, `answer-wait`, `as
 after another, so they share one time budget, the first one's `--wait`: a wait that starts within
 0.8 s of the end of the previous one by the same agent counts as the same response. Once the budget
 is used up, a wait looks once, answers at once with `"running": true` if there is still nothing, and
-says to send the next wait alone.
+says to send the next wait alone. A `recv --peek` (the mailbox watchers) is outside this budget.
 
 ## Lane models
 

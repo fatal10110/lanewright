@@ -134,7 +134,11 @@ export async function cmdRecv(a: Args, ctx: Ctx): Promise<void> {
   const bd = boxDir(ctx, a.run, a.lane, a.box)
   const cursorFile = join(bd, '.cursor')
   const explicit = a.after !== null && a.after !== undefined
-  const turn = sharedWait(ctx, a.run, `${String(a.lane)}.${String(a.box)}`, a.wait)
+  // --peek is the mailbox watchers' wait, one command per response: outside the shared budget, so a
+  // watcher run again right away still waits.
+  const turn = a.peek
+    ? { secs: waitSecs(a.wait), end: () => {}, note: () => ({}) }
+    : sharedWait(ctx, a.run, `${String(a.lane)}.${String(a.box)}`, a.wait)
   const deadline = nowSecs() + turn.secs
   const done = (res: Obj) => {
     turn.end()

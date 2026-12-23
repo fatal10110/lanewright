@@ -3259,7 +3259,8 @@ async function cmdRecv(a, ctx) {
   const bd = boxDir(ctx, a.run, a.lane, a.box);
   const cursorFile = join15(bd, ".cursor");
   const explicit = a.after !== null && a.after !== void 0;
-  const turn = sharedWait(ctx, a.run, `${String(a.lane)}.${String(a.box)}`, a.wait);
+  const turn = a.peek ? { secs: waitSecs(a.wait), end: () => {
+  }, note: () => ({}) } : sharedWait(ctx, a.run, `${String(a.lane)}.${String(a.box)}`, a.wait);
   const deadline = nowSecs() + turn.secs;
   const done = (res) => {
     turn.end();
