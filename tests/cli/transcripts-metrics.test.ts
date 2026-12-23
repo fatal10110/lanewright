@@ -291,7 +291,9 @@ test('the report joins merge data: cost per merged PR, rounds, times, miss cause
   assert.equal(r.merge_summary.merged_prs, 1)
   assert.equal(r.merge_summary.cost_per_merged_pr, r.lanes[0].cost)
   assert.equal(r.cache_miss_causes.after_wait, 1)
-  assert.deepEqual(r.cache_miss_causes.by_cmd, { recv: { misses: 1, wait_secs: 270 } })
+  // the agent's transcript has no tool call before the miss, so the event log's `recv` is not charged with it
+  assert.equal(r.cache_miss_causes.unmatched, 1)
+  assert.deepEqual(r.cache_miss_causes.by_cmd, {})
   assert.equal(r.cache_miss_causes.other, 0)
   const table = r.compare.delta.table
   assert.deepEqual(table.map((x: Json) => [x.kind, x.name]), [['total', 'total'], ['role', 'impl'], ['role', 'review'], ['model', 'model-a'], ['model', 'model-b']])
