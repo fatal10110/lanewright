@@ -3734,7 +3734,7 @@ async function cmdOwnerApprove(a, ctx) {
 
 // src/cli/metrics-report.ts
 import { readdirSync as readdirSync5, readFileSync as readFileSync9 } from "node:fs";
-import { join as join18 } from "node:path";
+import { basename as basename5, join as join18 } from "node:path";
 
 // src/shared/protocol.ts
 var HELPER_READS = "Read the request file";
@@ -4007,8 +4007,9 @@ function parseResponse(rec, ts) {
     calls: callsOf2(rec)
   };
 }
-function readAgent(file) {
-  const meta = readJson(file.replace(/\.jsonl$/, ".meta.json"), null);
+var metaFile = (file) => file.replace(/\.jsonl$/, ".meta.json");
+function readAgent(file, metaPath) {
+  const meta = readJson(metaPath, null);
   const m = isObj3(meta) ? meta : {};
   const label = typeof m.description === "string" ? m.description : "";
   const responses = [];
@@ -4048,7 +4049,22 @@ function readAgent(file) {
   }
   const prompt = prompts.join("\n");
   const type = typeof m.agentType === "string" && m.agentType ? m.agentType : attribution;
-  return { file, role: roleOf(type), lane: laneOf(label, prompt), run: runOf(prompt), responses };
+  return { file, size: text.length, role: roleOf(type), lane: laneOf(label, prompt), run: runOf(prompt), responses };
+}
+function loadAgents(dir) {
+  const byName = /* @__PURE__ */ new Map();
+  const files = agentFiles(dir);
+  for (const f of files) {
+    const same = byName.get(basename5(f));
+    if (same) same.push(f);
+    else byName.set(basename5(f), [f]);
+  }
+  const agents = [...byName.values()].map((same) => {
+    const spare = same.map(metaFile).find(exists);
+    const read = (f) => readAgent(f, spare === void 0 || exists(metaFile(f)) ? metaFile(f) : spare);
+    return same.map(read).reduce((best, c) => (c.responses.length - best.responses.length || c.size - best.size) > 0 ? c : best);
+  });
+  return { agents, copies: files.length - agents.length };
 }
 var Tally = class {
   agents = 0;
@@ -4440,27 +4456,29 @@ async function cmdMetrics(a, ctx) {
   const pricing = isObj3(profile) ? profile.pricing : null;
   const rates = ratesOf(pricing);
   const unusable = unusableRates(pricing);
-  const load = (d) => agentFiles(d).map(readAgent);
-  const agents = load(dir);
+  const first = loadAgents(dir);
+  const agents = first.agents;
   const base = { weights, gap: Number(a.gap), rates, unusable };
   const res = report(run, agents, { ...base, events: readEvents(state, run) });
   res.transcripts = dir;
   res.files = agents.length;
+  res.copies_left_out = first.copies;
   res.skipped = { other_runs: agents.filter((x) => x.run !== null && x.run !== run).length, no_run: agents.filter((x) => x.run === null).length };
   res.weights = { input: weights.input, cache_read: weights.cacheRead, cache_write: weights.cacheWrite, output: weights.output };
   res.gap_secs = base.gap;
   if (compare !== null) {
     const dir2 = typeof a.compare_transcripts === "string" && a.compare_transcripts ? resolvePath(a.compare_transcripts, ctx.cwd) : dir;
     if (!exists(dir2)) throw new CliError(`lw metrics: no such directory: ${dir2}`);
-    const second = report(compare, dir2 === dir ? agents : load(dir2), { ...base, events: readEvents(state, compare) });
-    res.compare = { ...second, delta: delta(res, second) };
+    const other = dir2 === dir ? first : loadAgents(dir2);
+    const second = report(compare, other.agents, { ...base, events: readEvents(state, compare) });
+    res.compare = { ...second, copies_left_out: other.copies, delta: delta(res, second) };
   }
   out(ctx, res);
 }
 
 // src/cli/profile.ts
 import { mkdirSync as mkdirSync12, readFileSync as readFileSync10 } from "node:fs";
-import { basename as basename5, dirname as dirname6, isAbsolute as isAbsolute2, join as join19 } from "node:path";
+import { basename as basename6, dirname as dirname6, isAbsolute as isAbsolute2, join as join19 } from "node:path";
 var isObj4 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function readText2(path) {
   try {
@@ -4473,7 +4491,7 @@ var stripNewlines = (s) => s.replace(/^\n+|\n+$/g, "");
 function resolveProfile(file, cliPath, cwd = process.cwd()) {
   const f = resolvePath(file, cwd);
   const dir = dirname6(f);
-  const proj = basename5(dir) === ".lanewright" ? dirname6(dir) : dir;
+  const proj = basename6(dir) === ".lanewright" ? dirname6(dir) : dir;
   let raw;
   try {
     raw = JSON.parse(readText2(f));

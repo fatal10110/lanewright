@@ -7,6 +7,9 @@
 // printed as the data holds them. The event log (`metrics.jsonl`, profile `metrics`) is joined when
 // the run has one: weighted tokens per lane stage and review round, and the calls per command.
 //
+// A directory can hold several copies of one agent's transcript (a session's files copied elsewhere,
+// e.g. under `remote-control/`): an agent is its file name, read once, from its most complete copy.
+//
 // What a transcript holds (checked on a real run): a response is written as one record per
 // content block, each repeating the response's `message.id` and an identical `usage`; this reader
 // counts a response once, by that id, at the timestamp of its first record. A response's `usage`
@@ -16,7 +19,7 @@
 // the advisor is the sum of its `message` iterations (the model's own requests): its context is
 // taken from the last of them.
 import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { NAME_RE, SLUG_RE, fullmatch } from '../shared/names.ts'
 import { DELIVER_WRITES, HELPER_READS } from '../shared/protocol.ts'
 import type { Args } from './args.ts'
@@ -98,7 +101,7 @@ interface Resp {
   calls: { name: string, command: string | null, files: string[] }[]
 }
 
-interface Agent { file: string, role: string, lane: string | null, run: string | null, responses: Resp[] }
+interface Agent { file: string, size: number, role: string, lane: string | null, run: string | null, responses: Resp[] }
 
 /** Every `agent-*.jsonl` under a directory, sorted (a workflow's `journal.jsonl` is not an agent). */
 function agentFiles(dir: string): string[] {
@@ -404,9 +407,11 @@ function parseResponse(rec: Obj, ts: number | null): Resp {
   }
 }
 
+const metaFile = (file: string): string => file.replace(/\.jsonl$/, '.meta.json')
+
 /** One agent's transcript, each response once. An unreadable file or line is skipped. */
-function readAgent(file: string): Agent {
-  const meta = readJson(file.replace(/\.jsonl$/, '.meta.json'), null)
+function readAgent(file: string, metaPath: string): Agent {
+  const meta = readJson(metaPath, null)
   const m = isObj(meta) ? meta : {}
   const label = typeof m.description === 'string' ? m.description : ''
   const responses: Resp[] = []
@@ -449,7 +454,28 @@ function readAgent(file: string): Agent {
   const prompt = prompts.join('\n')
   // the meta's agentType first; a meta without one (or none) falls back to the records' attributionAgent
   const type = typeof m.agentType === 'string' && m.agentType ? m.agentType : attribution
-  return { file, role: roleOf(type), lane: laneOf(label, prompt), run: runOf(prompt), responses }
+  return { file, size: text.length, role: roleOf(type), lane: laneOf(label, prompt), run: runOf(prompt), responses }
+}
+
+/**
+ * The agents of a directory, each once: the transcripts with one file name are copies of one agent's.
+ * The copy with the most responses is read, of equal ones the longest (then the first found). A copy
+ * without a `.meta.json` takes the one beside another copy. `copies` counts the files left out.
+ */
+function loadAgents(dir: string): { agents: Agent[], copies: number } {
+  const byName = new Map<string, string[]>()
+  const files = agentFiles(dir)
+  for (const f of files) {
+    const same = byName.get(basename(f))
+    if (same) same.push(f)
+    else byName.set(basename(f), [f])
+  }
+  const agents = [...byName.values()].map((same) => {
+    const spare = same.map(metaFile).find(exists)
+    const read = (f: string) => readAgent(f, spare === undefined || exists(metaFile(f)) ? metaFile(f) : spare)
+    return same.map(read).reduce((best, c) => (c.responses.length - best.responses.length || c.size - best.size) > 0 ? c : best)
+  })
+  return { agents, copies: files.length - agents.length }
 }
 
 /** The tokens and counts of a group of agents; `row()` turns them into the printed object. */
@@ -865,20 +891,22 @@ export async function cmdMetrics(a: Args, ctx: Ctx): Promise<void> {
   const pricing = isObj(profile) ? profile.pricing : null
   const rates = ratesOf(pricing)
   const unusable = unusableRates(pricing)
-  const load = (d: string) => agentFiles(d).map(readAgent)
-  const agents = load(dir)
+  const first = loadAgents(dir)
+  const agents = first.agents
   const base: Omit<Options, 'events'> = { weights, gap: Number(a.gap), rates, unusable }
   const res = report(run, agents, { ...base, events: readEvents(state, run) })
   res.transcripts = dir
   res.files = agents.length
+  res.copies_left_out = first.copies
   res.skipped = { other_runs: agents.filter((x) => x.run !== null && x.run !== run).length, no_run: agents.filter((x) => x.run === null).length }
   res.weights = { input: weights.input, cache_read: weights.cacheRead, cache_write: weights.cacheWrite, output: weights.output }
   res.gap_secs = base.gap
   if (compare !== null) {
     const dir2 = typeof a.compare_transcripts === 'string' && a.compare_transcripts ? resolvePath(a.compare_transcripts, ctx.cwd) : dir
     if (!exists(dir2)) throw new CliError(`lw metrics: no such directory: ${dir2}`)
-    const second = report(compare, dir2 === dir ? agents : load(dir2), { ...base, events: readEvents(state, compare) })
-    res.compare = { ...second, delta: delta(res, second) }
+    const other = dir2 === dir ? first : loadAgents(dir2)
+    const second = report(compare, other.agents, { ...base, events: readEvents(state, compare) })
+    res.compare = { ...second, copies_left_out: other.copies, delta: delta(res, second) }
   }
   out(ctx, res)
 }
