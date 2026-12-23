@@ -450,8 +450,13 @@ var COMMANDS = [
     lane,
     { name: "--box", required: true },
     { name: "--after", type: "int", help: "explicit seq; omit to consume from the box cursor" },
-    { name: "--peek", type: "flag", help: "read from the cursor without advancing it" },
+    { name: "--peek", type: "flag", help: "read from the cursor without advancing it; notes are left out" },
     wait(0)
+  ] },
+  { name: "note", help: "send an operator note to a lane's implementation and review agents (scope and facts; read at their next recv, and before the next ready)", args: [
+    lane,
+    { name: "--text", help: "the note" },
+    { name: "--file", help: "a file holding the note" }
   ] },
   { name: "drain", help: "discard unread messages of a lane box", args: [
     lane,
@@ -921,7 +926,7 @@ function refuseNewWork(ctx, run) {
 }
 
 // src/cli/agents.ts
-import { readFileSync as readFileSync6, mkdirSync as mkdirSync10 } from "node:fs";
+import { readFileSync as readFileSync7, mkdirSync as mkdirSync10 } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename as basename4, dirname as dirname5, join as join16 } from "node:path";
 
@@ -960,8 +965,8 @@ function out(ctx, obj) {
 }
 
 // src/cli/mailbox.ts
-import { mkdirSync as mkdirSync9, renameSync as renameSync4 } from "node:fs";
-import { basename as basename3, dirname as dirname4, join as join15 } from "node:path";
+import { mkdirSync as mkdirSync9, readFileSync as readFileSync6, renameSync as renameSync4 } from "node:fs";
+import { basename as basename3, dirname as dirname4, join as join15, resolve as resolve2 } from "node:path";
 
 // src/shared/status.ts
 var TERMINAL_STATUSES = /* @__PURE__ */ new Set([
@@ -1130,14 +1135,14 @@ function spawnDetached(script, opts) {
     closeSync(fd);
   }
   let finished = false;
-  const exited = new Promise((resolve3) => {
+  const exited = new Promise((resolve4) => {
     child.once("exit", () => {
       finished = true;
-      resolve3();
+      resolve4();
     });
     child.once("error", () => {
       finished = true;
-      resolve3();
+      resolve4();
     });
   });
   child.unref();
@@ -3229,25 +3234,81 @@ function pendingMessages(bd, after) {
 function keptMerged(st, lane2) {
   return isObj2(st.kept_merged) ? { kept_merged: st.kept_merged, warning: `lane ${pyStr(lane2)} is merged: it keeps its status, merge_sha and pr` } : {};
 }
+function appendMessage(bd, kind, data) {
+  const seq = Number(readJson(join15(bd, ".seq"), 0)) + 1;
+  writeAtomic(join15(bd, seqName(seq)), pyJson({ seq, kind, data, ts: nowRounded() }));
+  writeAtomic(join15(bd, ".seq"), String(seq));
+  return seq;
+}
+var NOTE_BOXES = ["impl", "review"];
+function unreadNotes(ld, box) {
+  const bd = join15(ld, "box", box);
+  if (!exists(bd)) return [];
+  return pendingMessages(bd, readJson(join15(bd, ".cursor"), 0)).filter((m) => m.kind === "note");
+}
+async function takeNotes(ctx, run, lane2, budget) {
+  const ld = laneDir(ctx, run, lane2);
+  if (!unreadNotes(ld, "impl").length) return [];
+  const bd = join15(ld, "box", "impl");
+  return budget.with(join15(bd, ".seq.lock"), () => unreadNotes(ld, "impl").map((m) => {
+    const p = join15(bd, seqName(m.seq));
+    renameSync4(p, p.replace(/\.json$/, ".drained"));
+    return asObj(m.data);
+  }));
+}
+async function cmdNote(a, ctx) {
+  const given = [a.text, a.file].filter((v) => v !== null && v !== void 0);
+  if (given.length !== 1) throw new CliError("note needs exactly one of --text and --file");
+  let text = a.text;
+  if (a.file !== null && a.file !== void 0) {
+    const file2 = resolve2(ctx.cwd, String(a.file));
+    if (!exists(file2)) throw new CliError(`no such note file: ${file2}`);
+    text = readFileSync6(file2, "utf8");
+  }
+  if (!text.trim()) throw new CliError("the note is empty");
+  const slug = check(a.lane, SLUG_RE, "lane slug");
+  const inPlan = planLanes(runPlan(ctx, a.run)).filter(isObj2).some((l) => l.slug === slug);
+  if (!inPlan && !exists(join15(runDir(ctx, a.run), "lanes", slug))) throw new CliError(`run ${pyStr(a.run)} has no lane ${slug}`);
+  const ld = laneDir(ctx, a.run, slug);
+  const status = asObj(readJson(join15(ld, "state.json"), {})).status;
+  if (FINISHED.has(status)) throw new CliError(`lane ${slug} is finished (${pyStr(status)}): no agent of it will read a note`);
+  const budget = new LockBudget();
+  const nd = join15(ld, "notes");
+  mkdirSync9(nd, { recursive: true });
+  const n = await budget.with(join15(nd, ".lock"), () => {
+    const next = globSorted(nd, "*.json").length + 1;
+    writeAtomic(join15(nd, `${next}.json`), pyJson({ n: next, text, ts: nowRounded() }));
+    return next;
+  });
+  for (const box of NOTE_BOXES) {
+    const bd = boxDir(ctx, a.run, slug, box);
+    await budget.with(join15(bd, ".seq.lock"), () => appendMessage(bd, "note", { n, text, answer: join15(nd, `${n}.${box}.md`) }));
+  }
+  out(ctx, { note: n, lane: slug, file: join15(nd, `${n}.json`) });
+}
 async function cmdSend(a, ctx) {
   const budget = new LockBudget();
   const bd = boxDir(ctx, a.run, a.lane, a.box);
   const data = await parseData(a.data, () => readStdin());
+  if (a.box === "review" && a.kind === "ready") {
+    const notes = await takeNotes(ctx, a.run, a.lane, budget);
+    if (notes.length) {
+      out(ctx, { held: true, reason: "nothing was sent: handle these operator notes, then run the same line again", notes });
+      return;
+    }
+  }
   let seq = 0;
   const skipped = await budget.with(join15(bd, ".seq.lock"), async () => {
     if (a.once) {
-      const last = messageFiles(bd);
-      if (last.length && asObj(readJson(last[last.length - 1], {})).kind === a.kind) {
+      const last = messageFiles(bd).map((p) => asObj(readJson(p, {})).kind).filter((k) => k !== "note");
+      if (last.length && last[last.length - 1] === a.kind) {
         const sets2 = parseSets(a.set);
         const kept2 = Object.keys(sets2).length ? keptMerged(await updateState(ctx, a.run, a.lane, sets2, budget), a.lane) : {};
         out(ctx, { skipped: true, reason: `the newest message is already a ${pyStr(a.kind)}`, ...kept2 });
         return true;
       }
     }
-    seq = Number(readJson(join15(bd, ".seq"), 0)) + 1;
-    const msg = { seq, kind: a.kind, data, ts: nowRounded() };
-    writeAtomic(join15(bd, seqName(seq)), pyJson(msg));
-    writeAtomic(join15(bd, ".seq"), String(seq));
+    seq = appendMessage(bd, a.kind, data);
     return false;
   });
   if (skipped) return;
@@ -3268,7 +3329,7 @@ async function cmdRecv(a, ctx) {
   };
   for (; ; ) {
     const after = explicit ? a.after : readJson(cursorFile, 0);
-    const msgs = pendingMessages(bd, after);
+    const msgs = pendingMessages(bd, after).filter((x) => !a.peek || x.kind !== "note");
     if (msgs.length) {
       if (!explicit && !a.peek) writeAtomic(cursorFile, String(msgs[msgs.length - 1].seq));
       done({ messages: msgs, timeout: false });
@@ -3348,6 +3409,19 @@ async function cmdStatus(a, ctx) {
     retired[basename3(f).slice("broker-".length, -".retired".length)] = pyGet(asObj(readJson(f, {})), "reason", "");
   }
   if (Object.keys(retired).length) res.retired_brokers = retired;
+  const unread = {};
+  for (const nd of globSorted(join15(runDir(ctx, a.run), "lanes"), "*/notes")) {
+    const ld = dirname4(nd);
+    const boxes = /* @__PURE__ */ new Map();
+    for (const box of NOTE_BOXES) {
+      for (const msg of unreadNotes(ld, box)) {
+        const n = asObj(msg.data).n;
+        boxes.set(n, [...boxes.get(n) ?? [], box]);
+      }
+    }
+    if (boxes.size) unread[basename3(ld)] = [...boxes].map(([n, b]) => `note ${pyStr(n)} (${b.join(", ")})`);
+  }
+  if (Object.keys(unread).length) res.unread_notes = unread;
   const red = readBaseRed(ctx, a.run);
   if (red) res.base_red = { base: red.base, commit: red.sha, checks: red.checks, waiting: red.waiting };
   out(ctx, res);
@@ -3372,7 +3446,7 @@ async function cmdAgents(a, ctx) {
   const shipped = globSorted(dir, "lw-*.md");
   if (!a.install) {
     const rows = shipped.map((p) => {
-      const f = agentFront(readFileSync6(p, "utf8"));
+      const f = agentFront(readFileSync7(p, "utf8"));
       return Object.fromEntries(FIELDS.map((k) => [k, Object.hasOwn(f, k) ? f[k] : null]));
     });
     out(ctx, { agents: rows, dir });
@@ -3387,9 +3461,9 @@ async function cmdAgents(a, ctx) {
   for (const p of shipped) {
     const name = basename4(p);
     const dst = join16(root, name);
-    const text = readFileSync6(p, "utf8");
+    const text = readFileSync7(p, "utf8");
     const had = exists(dst);
-    const cur = had ? readFileSync6(dst, "utf8") : null;
+    const cur = had ? readFileSync7(dst, "utf8") : null;
     if (cur === text) {
       done.unchanged.push(stem(p));
     } else if (cur !== null && !a.force && record[name] !== digest(cur)) {
@@ -3470,8 +3544,8 @@ async function cmdRecover(a, ctx) {
 }
 
 // src/cli/exec.ts
-import { closeSync as closeSync2, fstatSync, mkdirSync as mkdirSync11, openSync as openSync2, readFileSync as readFileSync7, readSync, readdirSync as readdirSync5, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { join as join18, resolve as resolve2 } from "node:path";
+import { closeSync as closeSync2, fstatSync, mkdirSync as mkdirSync11, openSync as openSync2, readFileSync as readFileSync8, readSync, readdirSync as readdirSync5, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { join as join18, resolve as resolve3 } from "node:path";
 var TAIL_LINES = 40;
 var TAIL_BYTES = 4096;
 var BASE_ENV = [
@@ -3532,7 +3606,7 @@ function callsOf(dir) {
     const m = /^(\d+)\.json$/.exec(f);
     if (!m) continue;
     try {
-      const meta = JSON.parse(readFileSync7(join18(dir, f), "utf8"));
+      const meta = JSON.parse(readFileSync8(join18(dir, f), "utf8"));
       calls.push({ n: Number(m[1]), executor: String(meta.executor) });
     } catch {
     }
@@ -3568,7 +3642,7 @@ async function cmdExec(a, ctx) {
   const ex = known;
   const modes = ex.modes ?? EXECUTOR_MODES;
   if (!pyIn(mode, modes)) return refuse(ctx, slug, `executor ${name} has no mode ${JSON.stringify(mode)}`, { modes });
-  const taskFile = resolve2(ctx.cwd, String(a.task_file));
+  const taskFile = resolve3(ctx.cwd, String(a.task_file));
   if (!exists(taskFile)) return refuse(ctx, slug, `task file ${taskFile} does not exist`);
   const worktree = join18(worktreesRoot(ctx), laneWorktreeName(slug));
   if (!exists(join18(worktree, ".git"))) return refuse(ctx, slug, `lane ${slug} has no worktree at ${worktree}: run lw worktree first`);
@@ -3622,7 +3696,7 @@ async function cmdExec(a, ctx) {
 }
 
 // src/cli/job.ts
-import { mkdirSync as mkdirSync12, readFileSync as readFileSync8, statSync as statSync3 } from "node:fs";
+import { mkdirSync as mkdirSync12, readFileSync as readFileSync9, statSync as statSync3 } from "node:fs";
 import { join as join19 } from "node:path";
 import { setTimeout as sleep7 } from "node:timers/promises";
 var DEFAULT_WAIT = 270;
@@ -3697,7 +3771,7 @@ async function wait2(a, ctx) {
     await stopLaneJobs(ctx, a.run, slug);
   }
   const ended = exists(rc);
-  const code = ended ? Number(readFileSync8(rc, "utf8").trim()) : null;
+  const code = ended ? Number(readFileSync9(rc, "utf8").trim()) : null;
   await killJob(job);
   turn.end();
   out(ctx, {
@@ -3717,7 +3791,7 @@ async function cmdJob(a, ctx) {
 
 // src/cli/gates.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
-import { mkdirSync as mkdirSync13, readFileSync as readFileSync9, rmSync as rmSync7 } from "node:fs";
+import { mkdirSync as mkdirSync13, readFileSync as readFileSync10, rmSync as rmSync7 } from "node:fs";
 import { join as join21 } from "node:path";
 import { setTimeout as sleep8 } from "node:timers/promises";
 
@@ -3888,7 +3962,7 @@ ${message}`, repo));
 }
 function readLines(p) {
   try {
-    return pySplitlines(readFileSync9(p, "utf8"));
+    return pySplitlines(readFileSync10(p, "utf8"));
   } catch {
     return [];
   }
@@ -4130,7 +4204,7 @@ async function cmdOwnerApprove(a, ctx) {
 }
 
 // src/cli/metrics-report.ts
-import { readdirSync as readdirSync6, readFileSync as readFileSync10 } from "node:fs";
+import { readdirSync as readdirSync6, readFileSync as readFileSync11 } from "node:fs";
 import { basename as basename5, join as join22 } from "node:path";
 
 // src/shared/protocol.ts
@@ -4434,7 +4508,7 @@ function readAgent(file2, metaPath) {
   let attribution = "";
   let text = "";
   try {
-    text = readFileSync10(file2, "utf8");
+    text = readFileSync11(file2, "utf8");
   } catch {
   }
   for (const line of text.split("\n")) {
@@ -4630,7 +4704,7 @@ function readEvents(state, run) {
   const cur = /* @__PURE__ */ new Map();
   let text = "";
   try {
-    text = readFileSync10(file2, "utf8");
+    text = readFileSync11(file2, "utf8");
   } catch {
     return null;
   }
@@ -5001,12 +5075,12 @@ async function cmdMetrics(a, ctx) {
 }
 
 // src/cli/profile.ts
-import { mkdirSync as mkdirSync14, readFileSync as readFileSync11 } from "node:fs";
+import { mkdirSync as mkdirSync14, readFileSync as readFileSync12 } from "node:fs";
 import { basename as basename6, dirname as dirname6, isAbsolute as isAbsolute2, join as join23 } from "node:path";
 var isObj4 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function readText2(path) {
   try {
-    return readFileSync11(path, "utf8");
+    return readFileSync12(path, "utf8");
   } catch (e) {
     throw new CliError(`cannot read ${path}: ${e.message}`);
   }
@@ -5249,7 +5323,7 @@ async function cmdProfile(a, ctx) {
 }
 
 // src/cli/watch.ts
-import { existsSync as existsSync2, readdirSync as readdirSync7, readFileSync as readFileSync12 } from "node:fs";
+import { existsSync as existsSync2, readdirSync as readdirSync7, readFileSync as readFileSync13 } from "node:fs";
 import { join as join24 } from "node:path";
 var RUNNING = /* @__PURE__ */ new Set(["active", "claimed"]);
 var str = (v) => v === null || v === void 0 ? "" : pyStr(v);
@@ -5274,7 +5348,7 @@ function mergeRetries(ctx, run) {
     const id = f.slice(0, -3);
     let notes = "";
     try {
-      const a = asObj(JSON.parse(readFileSync12(join24(dir, f), "utf8")));
+      const a = asObj(JSON.parse(readFileSync13(join24(dir, f), "utf8")));
       if (a.status !== "retry" || !MERGE_RETRY_NOTES.includes(a.notes)) continue;
       notes = a.notes;
     } catch {
@@ -5345,6 +5419,7 @@ async function cmdWatch(a, ctx) {
 var HANDLERS = {
   send: cmdSend,
   recv: cmdRecv,
+  note: cmdNote,
   drain: cmdDrain,
   state: cmdState,
   status: cmdStatus,

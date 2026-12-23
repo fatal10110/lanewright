@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { main } from '../src/engine/main.ts'
 import type { Agent, Runtime } from '../src/engine/runtime.ts'
-import { CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, NO_MERGER, OWNER_LANDS, REFUSED, RELAYED, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
+import { CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, NO_MERGER, OPERATOR_NOTE, OWNER_LANDS, REFUSED, RELAYED, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
 import { claimGrant } from '../src/shared/names.ts'
 
 export const tick = (ms = 2) => new Promise<void>(r => setTimeout(r, ms))
@@ -44,7 +44,29 @@ export function world(cap: number, scen: any) {
     while (!lane(slug)[b].length) await new Promise<void>(r => { lane(slug).wake[b] = r })
     return lane(slug)[b].shift()!
   }
+  const peeked = (slug: string, b: Box) => lane(slug)[b].filter(m => m.kind !== 'note')
   const set = (slug: string, kv: any) => Object.assign((state[slug] ||= {}), kv)
+
+  // lw note: the message both boxes get.
+  const note = (slug: string, text: string) => { for (const b of ['impl', 'review'] as const) post(slug, b, 'note', { text }) }
+  // The implementation agent's side of a note: it records what it did, in order with its readys. A note
+  // that names something on its prompt's `Never touch` line is declined: not acted on, and reported.
+  const takeNote = (slug: string, prompt: string, data: any) => {
+    assert.ok(prompt.includes(OPERATOR_NOTE), 'the implementation prompt says what a note is')
+    const sc = (scen[slug] ||= {})
+    const excluded = prompt.match(/^- Never touch \(other sessions \/ owner decisions\): (.+)$/m)?.[1]
+    if (excluded && data.text.includes(excluded)) {
+      ;(sc.declined ||= []).push(data.text)
+      ;(sc.log ||= []).push('declined: ' + data.text)
+    } else (sc.log ||= []).push('note: ' + data.text)
+  }
+  // lw send ... ready: held while notes wait in the implementation box, which the agent handles first.
+  const ready = (slug: string, prompt: string, data: any) => {
+    const box = lane(slug).impl
+    for (let i = box.findIndex(m => m.kind === 'note'); i >= 0; i = box.findIndex(m => m.kind === 'note')) takeNote(slug, prompt, box.splice(i, 1)[0]!.data)
+    ;((scen[slug] ||= {}).log ||= []).push('ready: ' + data.reason)
+    post(slug, 'review', 'ready', data)
+  }
 
   async function fakeImpl(slug: string, prompt: string) {
     const sc = scen[slug] || {}
@@ -68,7 +90,7 @@ export function world(cap: number, scen: any) {
     const resume = prompt.includes(RESUME.trim())
     sc.prompts = (sc.prompts || []).concat(prompt)
     // work: what the agent does with its prompt before its first push (a scenario's own commands).
-    if (sc.work && !resume) await sc.work(prompt)
+    if (sc.work && !resume) await sc.work(prompt, (text: string) => note(slug, text))
     // Implements for a long time: the first push comes only after this many watcher timeouts.
     while (sc.slowWatches && (scen.$watches || 0) < sc.slowWatches) {
       const fin = lane(slug).impl.find(m => m.kind === 'final')
@@ -92,16 +114,21 @@ export function world(cap: number, scen: any) {
     }
     // A fresh agent pushes its first head; a resumed one finishes the saved stage and pushes again;
     // an agent taking over after a checkpoint past the push only serves rounds.
-    if (!resume) post(slug, 'review', 'ready', { reason: 'initial', pr: sc.pr || 100, head: 'h1' })
-    else if (!sc.checkpoints && !sc.ckptWhenAllowed) post(slug, 'review', 'ready', { reason: 'review-fix', head: 'hr' })
+    if (!resume) ready(slug, prompt, { reason: 'initial', pr: sc.pr || 100, head: 'h1' })
+    else if (!sc.checkpoints && !sc.ckptWhenAllowed) ready(slug, prompt, { reason: 'review-fix', head: 'hr' })
     let head = 1
     for (;;) {
       const m = await recv(slug, 'impl')
+      if (m.kind === 'note') { takeNote(slug, prompt, m.data); continue }
       head++
-      if (m.kind === 'review') post(slug, 'review', 'ready', { reason: 'review-fix', head: 'h' + head })
-      if (m.kind === 'ci') post(slug, 'review', 'ready', { reason: 'ci-fix', head: 'h' + head })
-      if (m.kind === 'conflict') post(slug, 'review', 'ready', { reason: 'conflict', head: 'h' + head, semantic: false })
-      if (m.kind === 'final') return { status: m.data.reason, summary: 'done ' + slug }
+      if (m.kind === 'review') sc.fixing?.((text: string) => note(slug, text))
+      if (m.kind === 'review') ready(slug, prompt, { reason: 'review-fix', head: 'h' + head })
+      if (m.kind === 'ci') ready(slug, prompt, { reason: 'ci-fix', head: 'h' + head })
+      if (m.kind === 'conflict') ready(slug, prompt, { reason: 'conflict', head: 'h' + head, semantic: false })
+      if (m.kind === 'final') {
+        const declined = (scen[slug]?.declined || []).map((t: string) => `; declined operator note (excluded): ${t}`).join('')
+        return { status: m.data.reason, summary: 'done ' + slug + declined }
+      }
     }
   }
 
@@ -120,6 +147,11 @@ export function world(cap: number, scen: any) {
       const m = await recv(slug, 'review')
       // blocked: the engine's notice that the implementation agent gave up (no fix will come).
       if (m.kind === 'blocked') { (scen.$blocked ||= []).push({ slug, ...m.data }); return { status: 'blocked', summary: m.data.reason } }
+      if (m.kind === 'note') {
+        assert.ok(prompt.includes(OPERATOR_NOTE), 'the review prompt says what a note is')
+        ;(r.notes ||= []).push(m.data.text); (sc.reviewNotes ||= []).push(m.data.text)
+        continue
+      }
       if (m.kind !== 'ready') continue
       for (let i = 0; i < (sc.reviewDelay || 0); i++) await tick() // a review takes longer than the push's worklog update
       if (m.data.reason !== 'conflict') {
@@ -247,8 +279,8 @@ export function world(cap: number, scen: any) {
       return realWatch()
       async function realWatch() {
       if (/ drain /.test(prompt)) lane(slug).review = lane(slug).review.filter(m => m.kind !== 'no_change' && m.kind !== 'blocked')
-      for (let i = 0; i < 20 && !lane(slug).review.length; i++) await tick()
-      const msgs = lane(slug).review.map((m, i) => ({ seq: i + 1, kind: m.kind, data: JSON.stringify(m.data) }))
+      for (let i = 0; i < 20 && !peeked(slug, 'review').length; i++) await tick()
+      const msgs = peeked(slug, 'review').map((m, i) => ({ seq: i + 1, kind: m.kind, data: JSON.stringify(m.data) }))
       return { messages: msgs, timeout: msgs.length === 0 }
       }
     }
@@ -257,8 +289,8 @@ export function world(cap: number, scen: any) {
       scen.$implWatches = (scen.$implWatches || 0) + 1
       assert.ok(/ recv .*--box impl .*--peek/.test(prompt), 'the implementation-box watcher peeks')
       if (scen.$stop) return { messages: [], timeout: false, stop: true }
-      for (let i = 0; i < 20 && !lane(slug).impl.length; i++) await tick()
-      const msgs = lane(slug).impl.map((m, i) => ({ seq: i + 1, kind: m.kind, data: JSON.stringify(m.data) }))
+      for (let i = 0; i < 20 && !peeked(slug, 'impl').length; i++) await tick()
+      const msgs = peeked(slug, 'impl').map((m, i) => ({ seq: i + 1, kind: m.kind, data: JSON.stringify(m.data) }))
       const ans = { messages: msgs, timeout: msgs.length === 0 }
       // $implWatchTamper(answer): what an implementation-box watcher that adds fields to lw recv's answer returns instead.
       return scen.$implWatchTamper ? scen.$implWatchTamper(ans) : ans

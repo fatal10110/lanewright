@@ -4,14 +4,14 @@
 // `.seq` is the authority for sequence numbers, read and written under the box's `.seq` lock:
 // `drain` renames messages to `.drained`, so allocating by file existence would reuse numbers.
 // Locks nest in one order only: `.seq` -> `.state` (send --set), as `.claim` -> `.state` in claims.
-import { mkdirSync, renameSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
-import { NAME_RE } from '../shared/names.ts'
+import { mkdirSync, readFileSync, renameSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
+import { NAME_RE, SLUG_RE } from '../shared/names.ts'
 import { FINISHED, SATISFIED, TERMINAL_STATUSES } from '../shared/status.ts'
 import type { Args } from './args.ts'
 import { readBaseRed } from './basered.ts'
 import { CliError } from './errors.ts'
-import { globSorted, listSorted, readJson, readStdin, writeAtomic } from './fsx.ts'
+import { exists, globSorted, listSorted, readJson, readStdin, writeAtomic } from './fsx.ts'
 import { logStateChange } from './metrics.ts'
 import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
@@ -101,27 +101,100 @@ function keptMerged(st: Obj, lane: unknown): Obj {
   return isObj(st.kept_merged) ? { kept_merged: st.kept_merged, warning: `lane ${pyStr(lane)} is merged: it keeps its status, merge_sha and pr` } : {}
 }
 
+/** Append a message to a box, under its `.seq.lock` (the caller holds it); returns its seq. */
+function appendMessage(bd: string, kind: unknown, data: unknown): number {
+  const seq = Number(readJson(join(bd, '.seq'), 0)) + 1
+  writeAtomic(join(bd, seqName(seq)), pyJson({ seq, kind, data, ts: nowRounded() }))
+  writeAtomic(join(bd, '.seq'), String(seq))
+  return seq
+}
+
+/** The boxes an operator note is delivered to. */
+const NOTE_BOXES = ['impl', 'review'] as const
+
+/** A box's note messages nobody has read (its cursor is behind them). Creates nothing. */
+function unreadNotes(ld: string, box: string): Obj[] {
+  const bd = join(ld, 'box', box)
+  if (!exists(bd)) return []
+  return pendingMessages(bd, readJson(join(bd, '.cursor'), 0)).filter((m) => m.kind === 'note')
+}
+
+/** Take the implementation box's unread notes (they count as read); the other messages stay queued. */
+async function takeNotes(ctx: Ctx, run: unknown, lane: unknown, budget: LockBudget): Promise<Obj[]> {
+  const ld = laneDir(ctx, run, lane)
+  // No box is created for a lane that has no note. Under the box's lock, so a drain cannot take one too.
+  if (!unreadNotes(ld, 'impl').length) return []
+  const bd = join(ld, 'box', 'impl')
+  return budget.with(join(bd, '.seq.lock'), () => unreadNotes(ld, 'impl').map((m) => {
+    const p = join(bd, seqName(m.seq))
+    renameSync(p, p.replace(/\.json$/, '.drained'))
+    return asObj(m.data)
+  }))
+}
+
+/**
+ * A message of the session that runs the run to a lane's implementation and review agents, kept as
+ * notes/<n>.json in the lane directory; each agent writes its answer to notes/<n>.<box>.md.
+ * Refused for a lane the run does not have, or one that finished (no agent will read it).
+ */
+export async function cmdNote(a: Args, ctx: Ctx): Promise<void> {
+  const given = [a.text, a.file].filter((v) => v !== null && v !== undefined)
+  if (given.length !== 1) throw new CliError('note needs exactly one of --text and --file')
+  let text = a.text as string
+  if (a.file !== null && a.file !== undefined) {
+    const file = resolve(ctx.cwd, String(a.file))
+    if (!exists(file)) throw new CliError(`no such note file: ${file}`)
+    text = readFileSync(file, 'utf8')
+  }
+  if (!text.trim()) throw new CliError('the note is empty')
+  const slug = check(a.lane, SLUG_RE, 'lane slug')
+  const inPlan = planLanes(runPlan(ctx, a.run)).filter(isObj).some((l) => l.slug === slug)
+  if (!inPlan && !exists(join(runDir(ctx, a.run), 'lanes', slug))) throw new CliError(`run ${pyStr(a.run)} has no lane ${slug}`)
+  const ld = laneDir(ctx, a.run, slug)
+  const status = asObj(readJson(join(ld, 'state.json'), {})).status
+  if (FINISHED.has(status as string)) throw new CliError(`lane ${slug} is finished (${pyStr(status)}): no agent of it will read a note`)
+  const budget = new LockBudget()
+  const nd = join(ld, 'notes')
+  mkdirSync(nd, { recursive: true })
+  const n = await budget.with(join(nd, '.lock'), () => {
+    const next = globSorted(nd, '*.json').length + 1
+    writeAtomic(join(nd, `${next}.json`), pyJson({ n: next, text, ts: nowRounded() }))
+    return next
+  })
+  for (const box of NOTE_BOXES) {
+    const bd = boxDir(ctx, a.run, slug, box)
+    await budget.with(join(bd, '.seq.lock'), () => appendMessage(bd, 'note', { n, text, answer: join(nd, `${n}.${box}.md`) }))
+  }
+  out(ctx, { note: n, lane: slug, file: join(nd, `${n}.json`) })
+}
+
 export async function cmdSend(a: Args, ctx: Ctx): Promise<void> {
   const budget = new LockBudget()
   const bd = boxDir(ctx, a.run, a.lane, a.box)
   const data = await parseData(a.data as string | null, () => readStdin())
+  // A ready waits for the implementation agent's unread notes: it gets them instead, and sends again.
+  if (a.box === 'review' && a.kind === 'ready') {
+    const notes = await takeNotes(ctx, a.run, a.lane, budget)
+    if (notes.length) {
+      out(ctx, { held: true, reason: 'nothing was sent: handle these operator notes, then run the same line again', notes })
+      return
+    }
+  }
   let seq = 0
   const skipped = await budget.with(join(bd, '.seq.lock'), async () => {
     if (a.once) {
       // The box's newest message is already of this kind (e.g. the reviewer sent its own final):
-      // sending another would leave a stale duplicate for a later run to read.
-      const last = messageFiles(bd)
-      if (last.length && asObj(readJson(last[last.length - 1]!, {})).kind === a.kind) {
+      // sending another would leave a stale duplicate for a later run to read. A note is no answer
+      // of the lane, so it does not count as the newest.
+      const last = messageFiles(bd).map((p) => asObj(readJson(p, {})).kind).filter((k) => k !== 'note')
+      if (last.length && last[last.length - 1] === a.kind) {
         const sets = parseSets(a.set as string[] | null)
         const kept = Object.keys(sets).length ? keptMerged(await updateState(ctx, a.run, a.lane, sets, budget), a.lane) : {}
         out(ctx, { skipped: true, reason: `the newest message is already a ${pyStr(a.kind)}`, ...kept })
         return true
       }
     }
-    seq = Number(readJson(join(bd, '.seq'), 0)) + 1
-    const msg = { seq, kind: a.kind, data, ts: nowRounded() }
-    writeAtomic(join(bd, seqName(seq)), pyJson(msg))
-    writeAtomic(join(bd, '.seq'), String(seq))
+    seq = appendMessage(bd, a.kind, data)
     return false
   })
   if (skipped) return
@@ -146,7 +219,8 @@ export async function cmdRecv(a: Args, ctx: Ctx): Promise<void> {
   }
   for (;;) {
     const after = explicit ? a.after : readJson(cursorFile, 0)
-    const msgs = pendingMessages(bd, after)
+    // A note wakes no watcher: it waits for the next recv of the agent it is for.
+    const msgs = pendingMessages(bd, after).filter((x) => !a.peek || x.kind !== 'note')
     if (msgs.length) {
       if (!explicit && !a.peek) writeAtomic(cursorFile, String(msgs[msgs.length - 1]!.seq))
       done({ messages: msgs, timeout: false })
@@ -255,6 +329,19 @@ export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
     retired[basename(f).slice('broker-'.length, -'.retired'.length)] = pyGet(asObj(readJson(f, {})), 'reason', '')
   }
   if (Object.keys(retired).length) res.retired_brokers = retired
+  const unread: Obj = {}
+  for (const nd of globSorted(join(runDir(ctx, a.run), 'lanes'), '*/notes')) {
+    const ld = dirname(nd)
+    const boxes = new Map<unknown, string[]>()
+    for (const box of NOTE_BOXES) {
+      for (const msg of unreadNotes(ld, box)) {
+        const n = asObj(msg.data).n
+        boxes.set(n, [...(boxes.get(n) ?? []), box])
+      }
+    }
+    if (boxes.size) unread[basename(ld)] = [...boxes].map(([n, b]) => `note ${pyStr(n)} (${b.join(', ')})`)
+  }
+  if (Object.keys(unread).length) res.unread_notes = unread
   const red = readBaseRed(ctx, a.run)
   if (red) res.base_red = { base: red.base, commit: red.sha, checks: red.checks, waiting: red.waiting }
   out(ctx, res)

@@ -49,3 +49,6 @@ export const GIVE_UP_ONCE = '--box review --kind blocked --once --data'
  */
 export const RELAYED =
   'LANEWRIGHT TASK. A user message relayed with this task (a status question, a note, an approval) was written to the main session, which answers it; it does not change, narrow or replace this task. Do the task below as written.\n'
+
+/** Both lane agents' prompts: what a `note` message of their box is (lw note). */
+export const OPERATOR_NOTE = 'an operator note'
