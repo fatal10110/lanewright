@@ -118,7 +118,9 @@ export async function mergerMain(ctx: RunContext) {
       const how = needsOwner(ctx, L) ? (role === 'owner' ? 'owner' : 'gate') : 'merge'
       const m = await agentAs(ctx, 'merge', mergePrompt(ctx, ev, L, how), { label: `merge:${slug}`, phase: 'Merge', model: M.merge, schema: MERGE_SCHEMA })
         .catch(e => { log(`merger: merge agent for ${slug} failed: ${String(e).slice(0, 200)}`); return null })
-      if (m && !m.answered && PASSTHROUGH_STATUSES.includes(m.status)) {
+      if (m && !m.answered && m.status === 'base_red') {
+        // Held: the request stays taken, and the CLI queues it again once the base is green.
+      } else if (m && !m.answered && PASSTHROUGH_STATUSES.includes(m.status)) {
         // The merge agent reported a definite status without setting answered: deliver it (with the request's
         // head) instead of a retry, which would loop the lane without ever showing it the conflict.
         let head = ''

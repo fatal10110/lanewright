@@ -118,6 +118,8 @@ export interface CheckSummary {
   pending: string[]
   failed: Obj[]
   passed: string[]
+  /** The passed checks that were skipped. */
+  skipped: string[]
   missing: string[]
   /** True when the head has no check run and no commit status at all: nothing started. */
   none: boolean
@@ -151,11 +153,14 @@ export function checkSummary(ctx: Ctx, head: unknown): CheckSummary {
     const prev = latest.get(n)
     if (prev === undefined || runId(r) > runId(prev)) latest.set(n, r)
   }
-  const res: CheckSummary = { pending: [], failed: [], passed: [], missing: [], none: false }
+  const res: CheckSummary = { pending: [], failed: [], passed: [], skipped: [], missing: [], none: false }
   for (const n of pySorted(latest.keys())) {
     const r = latest.get(n) as Obj
     if (r.status !== 'completed') res.pending.push(n)
-    else if (r.conclusion === 'success' || r.conclusion === 'neutral' || r.conclusion === 'skipped') res.passed.push(n)
+    else if (r.conclusion === 'success' || r.conclusion === 'neutral' || r.conclusion === 'skipped') {
+      res.passed.push(n)
+      if (r.conclusion === 'skipped') res.skipped.push(n)
+    }
     else {
       const url = pyTruthy(r.details_url) ? String(r.details_url) : ''
       const m = /\/actions\/runs\/(\d+)\/job\/(\d+)/.exec(url)

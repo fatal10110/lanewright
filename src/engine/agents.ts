@@ -78,7 +78,7 @@ export const WAIT_SCHEMA = {
 export const MERGE_SCHEMA = {
   type: 'object',
   properties: {
-    status: { type: 'string', enum: ['merged', 'ready', 'conflict', 'ci_failed', 'threads_open', 'awaiting_owner', 'head_moved', 'merge_blocked', 'retry'] },
+    status: { type: 'string', enum: ['merged', 'ready', 'conflict', 'ci_failed', 'threads_open', 'awaiting_owner', 'head_moved', 'merge_blocked', 'retry', 'base_red'] },
     answered: { type: 'boolean', description: 'true once the answer file was written' },
     merge_sha: { type: 'string' },
     notes: { type: 'string' },

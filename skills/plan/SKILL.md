@@ -74,6 +74,9 @@ A lane is one PR, reviewed as one change.
   When the profile has `executors`, a `laneModels` rule with `implExecutor` or `reviewExecutor` routes the
   lanes its `when` matches to that tool: set the `labels` (or slug) such a rule matches on the lanes whose
   work suits it (well-bounded edits for `implExecutor`), and on no others.
+- `fixesBase: true`: the lane repairs a red base branch. While the base is red, it is the only kind
+  of new lane that starts, and its own failed checks are fixed like any lane's. Set it only on such a
+  lane.
 - `note`: one or two lines the lane's agents read first: the intent, the trap, the boundary with
   the next lane.
 - Optional per lane: `implModel`, `reviewModel`, `implEffort`, `reviewEffort`, `gates`, `branch`.

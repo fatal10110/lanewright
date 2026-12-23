@@ -8,12 +8,13 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { CLOSING_GATE, NAME_RE, SLUG_RE, gateWorktreeName } from '../shared/names.ts'
 import type { GateSpec } from '../shared/names.ts'
 import type { Args } from './args.ts'
+import { baseChecks, noteBaseRed } from './basered.ts'
 import { brokerAlive, reqDir } from './brokers.ts'
 import { ciPollSecs, pollSecs } from './config.ts'
 import { CliError } from './errors.ts'
 import { exists, readJson, writeAtomic } from './fsx.ts'
 import { stopGate, stopGates } from './gatestop.ts'
-import { branchOf, cleanUpdate, fetchOrigin, git, isLocal, laneState, runGates, worktreesRoot } from './git.ts'
+import { branchOf, cleanUpdate, fetchOrigin, git, isLocal, laneState, runBase, runGates, worktreesRoot } from './git.ts'
 import { checkSummary, closingRefs, defuse, ghRepo, isGhFailure, keepBrokerAlive, mergeTexts, openIssue, unresolvedThreads } from './github.ts'
 import type { IssueRef } from './github.ts'
 import { check, laneDir, out, stopRequested } from './io.ts'
@@ -63,9 +64,50 @@ async function gateCi(a: Args, ctx: Ctx): Promise<GateResult> {
     if (!required.length) return { state: 'pass', passed: 0, notes: `no CI started within ${grace}s of the first check; no checks are required` }
     return { state: 'fail', failed, missing: required, notes: `no CI started: no check run or status on ${String(a.head)} ${grace}s after the gate first saw it; required: ${required.join(', ')}` }
   }
-  if (failed.length && !pending.length) return { state: 'fail', failed }
-  if (!pending.length && !missing.length) return { state: 'pass', passed: passed.length }
+  if (failed.length && !pending.length) return ciFailed(a, ctx, failed)
+  if (!pending.length && !missing.length) {
+    await noteBaseRed(ctx, a.run, a.lane as string, new Map(), false)
+    return { state: 'pass', passed: passed.length }
+  }
   return { state: 'pending', pending, missing }
+}
+
+/**
+ * A failed ci gate, compared with the base branch. Every failed check red on the base too: state
+ * base_red, and the lane waits. The plan's base fix lane (fixesBase) never does: its failures are its
+ * own. A head that waited and still shows the same runs once the base is green: stale_base, rerun them.
+ */
+async function ciFailed(a: Args, ctx: Ctx, failed: Obj[]): Promise<GateResult> {
+  const lane = a.lane as string
+  if (planLanes(runPlan(ctx, a.run)).map(asObj).some((l) => l.slug === lane && l.fixesBase === true)) return { state: 'fail', failed }
+  const base = pyStr(runBase(ctx, a.run))
+  const names = failed.map((f) => pyStr(f.name))
+  let red = new Map<string, string>()
+  try {
+    red = baseChecks(ctx, base, names).red
+  } catch (e) {
+    // The base cannot be read: the failure counts as the lane's own.
+    if (!isGhFailure(e)) throw e
+  }
+  const onBase = names.filter((n) => red.has(n))
+  const waits = onBase.length === names.length
+  await noteBaseRed(ctx, a.run, lane, red, waits)
+  const d = join(laneDir(ctx, a.run, lane), 'gates')
+  const heldFile = join(d, `base-red-${(a.head as string).slice(0, 12)}.json`)
+  const runs = failed.map((f) => `${pyStr(f.name)}:${pyStr(f.job_id)}`)
+  if (waits) {
+    mkdirSync(d, { recursive: true })
+    writeAtomic(heldFile, pyJson({ runs }))
+    return { state: 'base_red', failed, base_red: onBase, base: { branch: base, sha: red.get(onBase[0]!)! }, notes: `red on ${base} too: ${onBase.join(', ')}` }
+  }
+  if (onBase.length) return { state: 'fail', failed, base_red: onBase }
+  const held = asObj(readJson(heldFile, null)).runs
+  // Only a job can be rerun: a commit status has none.
+  if (Array.isArray(held) && failed.every((f) => f.job_id) && runs.every((r) => held.includes(r))) {
+    rmSync(heldFile, { force: true })
+    return { state: 'fail', failed, stale_base: names }
+  }
+  return { state: 'fail', failed }
 }
 
 async function gateThreads(a: Args, ctx: Ctx): Promise<GateResult> {
@@ -236,7 +278,8 @@ const onGitHub = (g: GateSpec) => g.kind === 'ci' || g.kind === 'threads' || g.k
 /**
  * Run the named gates on a head until they all pass, one fails, or --wait runs out.
  *
- * state: pass (all passed) | fail (the first failing gate, in order) | awaiting_owner | pending
+ * state: pass (all passed) | fail (the first failing gate, in order) | base_red (ci failed only on
+ * checks that are red on the base too) | awaiting_owner | pending
  * (still running at the deadline: run it again) | error.
  */
 export async function cmdGate(a: Args, ctx: Ctx): Promise<void> {
@@ -275,7 +318,7 @@ export async function cmdGate(a: Args, ctx: Ctx): Promise<void> {
         localBusy = localBusy || (g.kind === 'local' && r0.state === 'pending')
         const r: GateResult = { ...r0, gate: g.name, kind: g.kind }
         results.push(r)
-        if (r.state === 'fail' || r.state === 'awaiting_owner' || r.state === 'error') {
+        if (r.state === 'fail' || r.state === 'base_red' || r.state === 'awaiting_owner' || r.state === 'error') {
           out(ctx, { state: r.state, gate: g.name, kind: g.kind, head: a.head, result: r, gates: results })
           return
         }

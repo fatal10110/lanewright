@@ -23,7 +23,8 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
 
 - **worker** (one Workflow per worker; for a dependency-graph plan) claims the next ready lane
   (`lw claim`: its deps merged, no `hot` or `touches` overlap with a running lane or with an unmerged
-  lane that has a PR or a pushed head; such a lane waits for a later epoch, never skipped) and runs it, until
+  lane that has a PR or a pushed head; such a lane waits for a later epoch, never skipped; no new lane
+  while the base branch is red, except one marked `fixesBase`) and runs it, until
   nothing is left. One coordinator agent runs between two lanes: it delivers the finished lane's
   final message, reports the lane (`--done`) and claims the next. While a lane runs and a slot is free, one claim agent keeps polling for the next lane
   for up to `WAIT_CALLS` x `WAIT_SECS` (about 57 minutes at the defaults) instead of one agent per wait;
@@ -220,7 +221,8 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
 - `lw status --run <run>` prints `slug|status|stage|pr|round` per lane that began, `waits_on` (the
   lane a pending lane waits on, and the overlap) and `outside_touches` (paths a lane that declares
   `touches` changed outside them), and `retired_brokers` (a broker that ended on its own at the agent
-  limit, see Step 4; listed until it is relaunched). A lane whose deps wait on an overlap waits with them: the epoch
+  limit, see Step 4; listed until it is relaunched) and `base_red` (`base`, `commit`, `checks`,
+  `waiting`: the base branch is red; see below). A lane whose deps wait on an overlap waits with them: the epoch
   ends with both in the claim's `waiting_on`. Each lane directory
   (`<state>/<run>/lanes/<slug>/`) holds `brief.md`, `worklog.md`, `reviews/r<N>.md`, `ci/c<N>.md`
   and the mailboxes.
@@ -231,7 +233,11 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   first PR), `merge_retry` (a merge request was answered `retry` because its merge agent did not
   answer or failed, with `id` and `notes`; the lane stays active and the merger retries, so tell
   the user it is a failed merge step, not an owner wait) or `waiting` (a lane waits on a holder that has not merged: the same text as
-  `lw status`'s `waits_on`). `ended` is true when every planned lane is finished (a stopped lane is
+  `lw status`'s `waits_on`). One event is for the run, not a lane: `{event: "base_red", base, commit,
+  checks, waiting}`, once per red spell. The lanes in `waiting` passed review and hold their merge
+  until those checks pass on the base, and no new lane starts except a plan's `fixesBase` lane: tell
+  the user the base needs fixing (nothing to relaunch; the run goes on by itself once it is green).
+  `ended` is true when every planned lane is finished (a stopped lane is
   not: a relaunch resumes it); `timeout` is true when `--wait` (at most 570 s, default 570) ran out
   with nothing new; a stopping run returns with `"stop": true`. The cursor `<state>/<run>/watch.json` keeps a change from being
   reported twice, so the first call reports every lane already past active. After launching,

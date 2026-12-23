@@ -9,6 +9,7 @@ import { basename, dirname, join } from 'node:path'
 import { NAME_RE } from '../shared/names.ts'
 import { FINISHED, SATISFIED } from '../shared/status.ts'
 import type { Args } from './args.ts'
+import { readBaseRed } from './basered.ts'
 import { CliError } from './errors.ts'
 import { globSorted, listSorted, readJson, readStdin, writeAtomic } from './fsx.ts'
 import { logStateChange } from './metrics.ts'
@@ -213,7 +214,7 @@ export function statusLine(slug: string, st: Obj): string {
 /**
  * Every lane's status line; with a plan, also the lane each unfinished lane waits on (an overlap
  * with a running lane or an open PR, recorded by lw claim) and the paths a lane changed outside its
- * declared touches (recorded by lw touched).
+ * declared touches (recorded by lw touched). base_red: the base branch is red (basered.ts).
  */
 export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
   const states = allStates(ctx, a.run)
@@ -240,5 +241,7 @@ export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
     retired[basename(f).slice('broker-'.length, -'.retired'.length)] = pyGet(asObj(readJson(f, {})), 'reason', '')
   }
   if (Object.keys(retired).length) res.retired_brokers = retired
+  const red = readBaseRed(ctx, a.run)
+  if (red) res.base_red = { base: red.base, commit: red.sha, checks: red.checks, waiting: red.waiting }
   out(ctx, res)
 }

@@ -54,7 +54,8 @@ its saved state.
 3. Ask Claude to "plan" a spec or epic (the `plan` skill shows you the graph to approve), then to
    "run the lanes". For a ready list of issues, "run the lanes" plans and runs in one go.
    While the lanes run, the skill keeps `lw watch` going in the background: it wakes Claude when a
-   lane ends, opens its first PR, waits on an unmerged lane or has a merge agent that did not answer, so a stuck lane is reported at once
+   lane ends, opens its first PR, waits on an unmerged lane or has a merge agent that did not answer, or
+   when the base branch turns red (lanes then wait instead of failing), so a stuck lane is reported at once
    instead of when the whole workflow ends. Before launching, the skill also checks that the
    project allows the merge call, and copies the engine to the session scratchpad (the Workflow
    tool refuses a script inside the plugin cache).
