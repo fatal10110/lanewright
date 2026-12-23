@@ -227,6 +227,13 @@ that ended in the wait before each miss, of its lane or, for an agent with no la
 `delta.models` and `delta.table`: one row per total, role and model with `first`, `second` and
 `delta` of turns, weighted, share and cost.
 
+An agent is counted once, however often its transcript is under `--transcripts` (a copy of a
+session's files, e.g. under `remote-control/`): transcripts with the same file name (the agent id)
+are one agent's, read from the copy with the most responses, of equal ones the longest. A copy
+without a `.meta.json` takes the one beside another copy. `files` counts the agents read,
+`copies_left_out` (also under `compare`, for its transcripts) the other copies, and `skipped` the
+agents of other runs or of no run.
+
 `share` in `lw metrics` is a share of the weighted token count across all models (`--w-*` weights,
 where `--w-cache-read` is a token weight, not a price), so a run that mixes models of different
 prices reads differently by cost. With `pricing`, every `roles[]` and `lanes[]` row also has
