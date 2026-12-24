@@ -337,12 +337,12 @@ or body flag, a method other than GET, or the `graphql` endpoint) never counts, 
   project's own long command); `other` is everything else. Summed over the agents, so it is
   agent-minutes, and parallel calls each count. A call with no result adds nothing.
 - `stage_minutes`, per lane and for the run (needs the event log, profile `metrics`): minutes per
-  stage (`impl`, `review`, `fix`, `ci-fix`, `conflict`, `merge`, `owner`) from the state lines. No
-  time counts while a lane is ended (merged, stopped, awaiting the owner, and the other final
-  statuses) until a resume sets it active again; a stage still open runs to the lane's last line in
-  the log. A run that died without recording a status is not told apart from one still working: the
-  time until its resume counts in the stage it died in. The run's figure sums the lanes, so it is
-  lane-minutes.
+  stage (`impl`, `review`, `fix`, `ci-fix`, `conflict`, `merge`, `owner`) from the state lines
+  (`owner` is set just as the lane ends `awaiting_owner`, so it holds about no time). No time counts
+  while a lane is ended (merged, stopped, awaiting the owner, and the other final statuses) until a
+  resume sets it active again; a stage still open runs to the lane's last line in the log. A run that
+  died without recording a status is not told apart from one still working: the time until its resume
+  counts in the stage it died in. The run's figure sums the lanes, so it is lane-minutes.
 - `metrics_commands`, only with `metricsCommands` in the profile: per name `{calls, unfinished,
   total_minutes, covered_minutes, overlap_minutes}`. `covered_minutes` is the time during which at
   least one of the calls was running, `overlap_minutes` the difference from `total_minutes`. Counted

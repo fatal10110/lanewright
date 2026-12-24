@@ -184,10 +184,13 @@ machine and name them. When an earlier run has a report (`lw metrics`, see `docs
 the time goes"), read it first. For a command the profile names in `metricsCommands`, compare
 `total_minutes` with `covered_minutes`: a total well above the covered time (about twice, say) means
 the calls ran on top of each other; if they queue on a lock or share the machine's cores, more
-workers only lengthen the queue, so keep the number or lower it. Lanes that spend their
-`stage_minutes` in `review` and `merge`, and roles whose `command_minutes` are mostly `lw_wait`, are
-waiting rather than working: another worker helps only if the graph has lanes ready for it. Then write the engine copy this launch runs, with the run's `plan.json` and
-the resolved profile baked in (waves and tracks: no `--workers`):
+workers only lengthen the queue, so keep the number or lower it. A lane's time in the `review` and
+`merge` stages holds its worker while no new code is written (merges are serial), and a role whose
+`command_minutes` are mostly `lw_wait` is waiting: another worker helps only if the graph has lanes
+ready for it and the merge queue is not the limit.
+
+Then write the engine copy this launch runs, with the run's `plan.json` and the resolved profile
+baked in (waves and tracks: no `--workers`):
 
 ```bash
 node <plugin>/cli/lw.mjs --state <state> engine --run <run> --workers w1,w2 --out <scratchpad>/lanes.js
