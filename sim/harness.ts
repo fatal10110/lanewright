@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { main } from '../src/engine/main.ts'
 import type { Agent, Runtime } from '../src/engine/runtime.ts'
-import { CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, NO_MERGER, OPERATOR_NOTE, OWNER_LANDS, REFUSED, RELAYED, RESUME, ROUND_LIMIT } from '../src/shared/protocol.ts'
+import { CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, NO_MERGER, OPERATOR_NOTE, OWNER_LANDS, REFUSED, RELAYED, RESUME, ROUND_LIMIT, HELD, HELD_RESUME } from '../src/shared/protocol.ts'
 import { claimGrant } from '../src/shared/names.ts'
 
 export const tick = (ms = 2) => new Promise<void>(r => setTimeout(r, ms))
@@ -138,13 +138,16 @@ export function world(cap: number, scen: any) {
     r.starts++
     const maxRounds = Number((prompt.match(ROUND_LIMIT_RE) || [])[1])
     r.prompts = (r.prompts || []).concat(prompt)
+    // The agent that takes over a held lane waits on the open merge request: no ready comes.
+    let takeover = prompt.includes(HELD_RESUME)
     const merge = () => {
       const seq = sc.merges || ['merged']
       return seq[Math.min(++r.merges, seq.length) - 1]
     }
     for (;;) {
       if (sc.reviewerDiesAfter && r.round === sc.reviewerDiesAfter && r.starts === 1) return null
-      const m = await recv(slug, 'review')
+      const m = takeover ? { kind: 'ready', data: { reason: 'conflict' } } : await recv(slug, 'review')
+      takeover = false
       // blocked: the engine's notice that the implementation agent gave up (no fix will come).
       if (m.kind === 'blocked') { (scen.$blocked ||= []).push({ slug, ...m.data }); return { status: 'blocked', summary: m.data.reason } }
       if (m.kind === 'note') {
@@ -164,7 +167,12 @@ export function world(cap: number, scen: any) {
         }
       }
       let out = merge()
-      // base_red: the merger holds the request (no answer, no new round) until the base is green.
+      // base_red: the merger holds the request (no answer, no new round) until the base is green. A
+      // prompt that says so hears "held": true once, while the plan's base fix is unclaimed.
+      if (out === 'base_red' && prompt.includes(HELD) && !r.held && (scen.$plan.lanes || []).some((l: any) => l.fixesBase && !claimed[l.slug])) {
+        r.held = true
+        return { status: 'held', rounds: r.round, summary: 'held for a red base' }
+      }
       while (out === 'base_red') {
         while (scen.$baseRed) await tick()
         out = merge()
@@ -394,6 +402,8 @@ export function world(cap: number, scen: any) {
     }
     if (/--record-only/.test(prompt)) return { recorded: true }
     if (scen.$stop) return { stop: true }
+    const baseFix = / --base-fix /.test(prompt)
+    if (baseFix && !scen.$baseRed) return { done: true, skipped: [] }
     const lanes: any[] = scen.$plan.lanes
     const st = (s: string) => (state[s] || {}).status || ''
     const running = lanes.filter(l => claimed[l.slug] === 'run' && !['merged', 'no_change', 'unresolved', 'failed', 'stopped', 'awaiting_owner', 'ready', 'merge_blocked'].includes(st(l.slug)))
@@ -414,6 +424,7 @@ export function world(cap: number, scen: any) {
     let heldByBase = 0
     for (const l of scen.$baseRed ? [...lanes].sort((x, y) => Number(!!y.fixesBase) - Number(!!x.fixesBase)) : lanes) {
       const deps: string[] = l.deps || []
+      if (baseFix && !l.fixesBase) continue
       const recovered = st(l.slug) === 'skipped' && !deps.some(dead)
       if (claimed[l.slug] || ['merged', 'no_change', 'skipped', 'unresolved', 'failed', 'awaiting_owner', 'ready', 'merge_blocked'].includes(st(l.slug)) && !(scen.$retry || []).includes(l.slug) && !recovered) continue
       if (deps.some(dead)) { set(l.slug, { status: 'skipped' }); skipped.push(l.slug); continue }
@@ -427,6 +438,7 @@ export function world(cap: number, scen: any) {
       const grant = claimGrant(prompt.match(/ --run (\S+)/)![1], l.slug, prompt.match(/ --worker (\S+)/)![1], prompt.match(/ --epoch (\S+)/)![1])
       return { lane: l.slug, grant, prev_line: prev ? `${l.slug}|${prev.status || 'active'}|${prev.stage || ''}|${prev.pr || ''}|${prev.round || ''}` : '', retried: (scen.$retry || []).includes(l.slug), skipped }
     }
+    if (baseFix) return depPending.length || waits.length ? { wait: true, skipped } : { done: true, skipped }
     // Nothing runs: a lane that waits only on an open PR's overlap waits for a later epoch.
     // A lane pending on deps that (transitively) wait on an overlap waits with them (plan order is dep order).
     for (const l of depPending) {

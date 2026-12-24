@@ -11,7 +11,7 @@ import { TERMINAL_STATUSES } from '../shared/status.ts'
 import { ID_RE, MERGE_RETRY_NOTES, NAME_RE, SLUG_RE, fullmatch } from '../shared/names.ts'
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
-import { readBaseRed, refreshBaseRed } from './basered.ts'
+import { readBaseRed, refreshBaseRed, tellHeld } from './basered.ts'
 import { CliError } from './errors.ts'
 import { exists, listSorted, readJson, otherBoot, readStdin, touchAlive, writeAtomic } from './fsx.ts'
 import { check, out, runDir, scratchDir, stopRequested } from './io.ts'
@@ -100,18 +100,19 @@ function takenRecently(ctx: Ctx, run: unknown, rid: string): boolean {
 
 async function waitAnswer(ctx: Ctx, run: unknown, rid: string, secs: unknown, broker: string, from: unknown): Promise<Obj> {
   const turn = sharedWait(ctx, run, String(from ?? rid).replace('/', '.'), secs)
-  const res = await awaitAnswer(ctx, run, rid, turn.secs, broker)
+  const res = await awaitAnswer(ctx, run, rid, turn.secs, broker, from)
   turn.end()
   return res.pending === true ? { ...res, ...turn.note() } : res
 }
 
-async function awaitAnswer(ctx: Ctx, run: unknown, rid: string, secs: number, broker: string): Promise<Obj> {
+async function awaitAnswer(ctx: Ctx, run: unknown, rid: string, secs: number, broker: string, from: unknown): Promise<Obj> {
   const deadline = nowSecs() + secs
   const p = answerPath(ctx, run, rid)
   for (;;) {
     if (exists(p)) return { id: rid, answer: readFileSync(p, 'utf8') }
     if (stopRequested(ctx, run)) return { id: rid, stop: true }
     if (!brokerServing(ctx, run, broker) && !takenRecently(ctx, run, rid)) return { id: rid, error: `${broker} broker not running` }
+    if (broker === 'merge' && tellHeld(ctx, run, rid, from)) return { id: rid, pending: true, held: true }
     if (nowSecs() >= deadline) return { id: rid, pending: true }
     await poll(ctx.env)
   }

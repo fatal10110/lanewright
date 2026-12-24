@@ -434,7 +434,11 @@ past). No finished run means not red.
 - While the base is red, `lw claim` grants no new lane (a lane that already has a worktree is still
   resumed), except a lane the plan marks `"fixesBase": true`, the base's fix. That lane goes first,
   does not wait on the `hot` or `touches` of the held lanes, and its own failures are never
-  `base_red`. It needs a free worker slot: when held lanes fill every slot, fix the base by hand.
+  `base_red`. It also starts when held lanes fill every worker slot: one claim goes beyond them, for
+  it alone. To make that possible, in a plan with a `fixesBase` lane a held lane's review agent is
+  told `"held": true` and returns, and a fresh one waits for the merge once the fix lane has ended (at
+  once when no claim is needed). The fix lane's agents still need slots under the Workflow
+  concurrency cap next to whatever agents the held lanes keep.
 - `lw watch` reports the red base once per spell (event `base_red`) and `lw status` lists it under
   `base_red` (`base`, `commit`, `checks`, `waiting`).
 - `lw claim` and the merger's `lw take` look again. Once the checks are green on the base, the held

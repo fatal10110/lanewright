@@ -28,6 +28,8 @@ export interface RunConfig {
   PLAN: any
   BASE: string
   GRAPH: boolean
+  /** A worker whose plan has a base fix lane (fixesBase): held lanes let it start beyond the slots. */
+  BASE_FIX: boolean
   TRACKS: string[]
   TRACK: string
   RUNDIR: string
@@ -211,6 +213,7 @@ export function buildConfig(args: any, log: Runtime['log'], baked?: Baked | null
   if (LANES * 2 > SLOTS) log(`warning: ${LANES} lanes need ${LANES * 2} agent slots but slots=${SLOTS}; lanes will stall on the concurrency cap`)
 
   c.MB = `node ${TOOL} --state ${STATE}`
+  c.BASE_FIX = ROLE === 'worker' && PLAN.lanes.some((l: any) => l.fixesBase === true)
   c.ALL_LANES = GRAPH ? PLAN.lanes : (PLAN.waves || []).flatMap((w: any) => w.lanes || [])
   c.LANE_BY = Object.fromEntries(c.ALL_LANES.map((l: any) => [l.slug, l]))
   // What lanes branch from and compare against: the remote base, or in local mode the local branch.

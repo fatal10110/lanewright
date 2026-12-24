@@ -1,6 +1,6 @@
-import { IMPL_SCHEMA, REVIEWER_SCHEMA, SEND_SCHEMA, STATE_SCHEMA, WAIT_SCHEMA, agentAs, confirmedStep, echoed } from './agents.ts'
+import { HELD_REVIEWER_SCHEMA, IMPL_SCHEMA, REVIEWER_SCHEMA, SEND_SCHEMA, STATE_SCHEMA, WAIT_SCHEMA, agentAs, confirmedStep, echoed } from './agents.ts'
 import { DONE_BEFORE, FINAL } from '../shared/status.ts'
-import { NO_MERGER_NOTE, REFUSED } from '../shared/protocol.ts'
+import { HELD_RESUME, NO_MERGER_NOTE, REFUSED } from '../shared/protocol.ts'
 import { laneModels, type RunContext } from './context.ts'
 import { GIVE_UP_REASON, deliverFinalPrompt, giveUpPrompt, implWatchPrompt, laneEndPrompt, retryDrainPrompt, watchPrompt } from './prompts/coord.ts'
 import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } from './prompts/lane.ts'
@@ -62,7 +62,9 @@ export async function notifyGaveUp(ctx: RunContext, slug: string) {
 // A deferred final (a worker's lane): the lane returns with `final` (the message's data) and `exit`
 // (the implementation agent's run) instead of sending it and waiting; the worker's next coordinator
 // agent delivers it.
-export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any, deferFinal = false) {
+// onHeld: the review agent returned held (the base is red and its fix needs this lane's slot); it
+// resolves when a new review agent may start waiting for the merge.
+export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any, deferFinal = false, onHeld?: (slug: string) => Promise<void>) {
   const { BRIEF, M, MAX_CHECKPOINTS, MAX_IMPL_MIN, MAX_ROUNDS, RESTARTS, WAIT_CALLS, WAIT_SECS, rt: { log } } = ctx
   const slug = L.slug
   const history: any = []
@@ -94,7 +96,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     const model = role === 'impl' ? lm.implModel : lm.reviewModel
     const opts: any = role === 'impl'
       ? { label: `impl:${slug}${n > 1 ? '#' + n : ''}`, phase: 'Implement', schema: IMPL_SCHEMA }
-      : { label: `review:${slug}${n > 1 ? '#' + n : ''}`, phase: 'Review', schema: REVIEWER_SCHEMA }
+      : { label: `review:${slug}${n > 1 ? '#' + n : ''}`, phase: 'Review', schema: ctx.BASE_FIX ? HELD_REVIEWER_SCHEMA : REVIEWER_SCHEMA }
     if (model) opts.model = model
     const effort = role === 'impl' ? lm.implEffort : lm.reviewEffort
     if (effort) opts.effort = effort
@@ -272,6 +274,14 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
     const { role, r } = ev
     seen[role] = ev.n
     if (role === 'review') {
+      if (r.status === 'held' && onHeld) {
+        guard-- // a hold is no round and no failure
+        history.push(`review#${runs.review} held: the base is red`)
+        log(`${slug}: held for a red base; making room for the base fix`)
+        await onHeld(slug)
+        start('review', reviewerResume(ctx, L, `${HELD_RESUME}: its merge request waits for a green base.`))
+        continue
+      }
       if (FINAL.includes(r.status)) {
         history.push(`review: ${r.status} — ${(r.summary || '').slice(0, 300)}`)
         log(`${slug}: ${r.status}${r.pr_number ? ' (PR #' + r.pr_number + ')' : ''}${r.merge_sha ? ' ' + r.merge_sha : ''}`)

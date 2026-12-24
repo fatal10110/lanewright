@@ -538,16 +538,20 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
     return v
   }
 
+  const baseFix = a.base_fix === true
+  const draining = () => exists(join(runDir(ctx, a.run), 'DRAIN'))
+  // --base-fix: the worker's slots are full of held lanes, and only the base's fix may start.
+  if (baseFix && (!red || draining())) return { done: true, skipped: [] }
+
   // This worker claimed a lane in this epoch that it is not running (the answer was lost on the
   // way to the workflow): offer it again before anything else.
   for (const s of running) {
-    if (pyEq(claim(s).worker, a.worker) && !holding.has(s)) {
+    if (pyEq(claim(s).worker, a.worker) && !holding.has(s) && (!baseFix || by.get(s)!.fixesBase === true)) {
       // The claim set a retried lane active: show the status it was retried from, as the first answer did.
       const from = claim(s).retried_from
       return claimAnswer(a, s, by.get(s), { ...state(s), ...(pyTruthy(from) ? { status: from } : {}) }, pyTruthy(claim(s).retried), { reclaimed: true })
     }
   }
-  const draining = () => exists(join(runDir(ctx, a.run), 'DRAIN'))
   const pending: string[] = []
   const waitingOwner: string[] = []
   const skipped: string[] = []
@@ -570,7 +574,7 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
     const st = status(s)
     const ds = pyGet(l, 'deps', []) as string[]
     const retried = retryable(s) && !pyEq(claim(s).epoch, a.epoch)
-    if (running.includes(s) || worked(s)) continue
+    if (running.includes(s) || worked(s) || (baseFix && !fixes(l))) continue
     // A skipped lane runs after all once no dep of it is dead any more (retried, or landed by hand).
     const recovered = st === 'skipped' && !retried && !ds.some(dead)
     if (FINISHED.has(st) && !retried && !recovered) continue
@@ -636,6 +640,8 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
   // A lane pending on deps that (transitively) wait on an overlap waits with them. So does one behind
   // a dep that ended stopped in this epoch (its review agent found no merge broker, #136): only a
   // relaunch resumes that dep, so the worker finishes instead of claiming forever.
+  // A base fix that only waits (deps, an overlap with a running lane) is asked for again.
+  if (baseFix) return pending.length ? null : { done: true, skipped, waiting_owner: waitingOwner }
   const stoppedHere = (d: string) => status(d) === 'stopped' && worked(d)
   const memoWaiting = new Map<string, boolean>()
   const waiting = (s: string): boolean => {

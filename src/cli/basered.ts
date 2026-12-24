@@ -3,12 +3,14 @@
 // lw watch and lw status report it, and the lanes that fail only on those checks keep their merge
 // requests open. Whoever looks next (lw claim, the merger's lw take) and finds the base green puts
 // those requests back to be served and removes the file.
-import { readdirSync, renameSync, rmSync } from 'node:fs'
+import { mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { ID_RE, fullmatch } from '../shared/names.ts'
 import { answerPath, reqDir } from './brokers.ts'
 import { ciPollSecs } from './config.ts'
 import { exists, readJson, writeAtomic } from './fsx.ts'
+import { planLanes, runPlan } from './plan.ts'
+import { SATISFIED } from '../shared/status.ts'
 import { runBase } from './git.ts'
 import { checkSummary, ghApi, ghRepo, isGhFailure } from './github.ts'
 import { runDir } from './io.ts'
@@ -47,6 +49,28 @@ const locked = <T>(ctx: Ctx, run: unknown, fn: () => T): Promise<T> => new LockB
 export function readBaseRed(ctx: Ctx, run: unknown): BaseRed | null {
   const s = readJson(file(ctx, run), null)
   return isObj(s) && Array.isArray(s.checks) && Array.isArray(s.waiting) ? s as unknown as BaseRed : null
+}
+
+/**
+ * Whether the review agent waiting on this merge request is to be told its lane is held: the lane
+ * waits for a green base and the plan's base fix is not running or landed, so it may need the
+ * lane's worker slot. True once per request: the agent that takes over waits on.
+ */
+export function tellHeld(ctx: Ctx, run: unknown, rid: string, from: unknown): boolean {
+  const [lane, role] = String(from).split('/')
+  if (role !== 'review' || !readBaseRed(ctx, run)?.waiting.includes(lane!)) return false
+  const told = join(runDir(ctx, run), 'held-told', rid)
+  if (exists(told)) return false
+  const startable = planLanes(runPlan(ctx, run)).map(asObj).some((l) => {
+    if (l.fixesBase !== true) return false
+    const st = asObj(readJson(join(runDir(ctx, run), 'lanes', String(l.slug), 'state.json'), {}))
+    const claimed = isObj(st.claim) && !st.claim.done
+    return !claimed && !SATISFIED.has(st.status as string)
+  })
+  if (!startable) return false
+  mkdirSync(join(runDir(ctx, run), 'held-told'), { recursive: true })
+  writeAtomic(told, '')
+  return true
 }
 
 /** The latest finished result of each named check on the base branch. */

@@ -268,6 +268,7 @@ ${lane}`;
     if (!fullmatch(NAME_RE, String(RUN)) || !fullmatch(NAME_RE, EPOCH)) throw new Error("args.run and args.epoch must be simple names");
     if (LANES * 2 > SLOTS) log(`warning: ${LANES} lanes need ${LANES * 2} agent slots but slots=${SLOTS}; lanes will stall on the concurrency cap`);
     c.MB = `node ${TOOL} --state ${STATE}`;
+    c.BASE_FIX = ROLE === "worker" && PLAN.lanes.some((l) => l.fixesBase === true);
     c.ALL_LANES = GRAPH ? PLAN.lanes : (PLAN.waves || []).flatMap((w) => w.lanes || []);
     c.LANE_BY = Object.fromEntries(c.ALL_LANES.map((l) => [l.slug, l]));
     c.BASE_REF = c.LOCAL ? c.BASE : `origin/${c.BASE}`;
@@ -363,7 +364,7 @@ ${L.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n")}
     take: (c, o) => line(c, "take", { broker: o.broker, epoch: o.epoch, tracks: o.tracks, ack: o.ack, requeueIds: o.requeueIds, helpers: o.helpers, wait: o.wait }),
     barrier: (c, o) => line(c, "barrier", { epoch: o.epoch, wave: o.wave, track: o.track, tracks: o.tracks, wait: o.wait }),
     finishTrack: (c, o) => line(c, "finish-track", { epoch: o.epoch, track: o.track }),
-    claim: (c, o) => line(c, "claim", { worker: o.worker, epoch: o.epoch, retry: o.retry, holding: o.holding, done: o.done, recordOnly: o.recordOnly, wait: o.wait }),
+    claim: (c, o) => line(c, "claim", { worker: o.worker, epoch: o.epoch, retry: o.retry, holding: o.holding, done: o.done, recordOnly: o.recordOnly, baseFix: o.baseFix, wait: o.wait }),
     releaseWorker: (c, o) => line(c, "release-worker", { worker: o.worker, epoch: o.epoch }),
     worktree: (c, o) => line(c, "worktree", { lane: o.lane, branch: o.branch, review: o.review, remove: o.remove }),
     gate: (c, o) => line(c, "gate", { lane: o.lane, pr: o.pr, head: o.head, gates: o.gates, broker: o.broker, wait: o.wait, early: o.early }),
@@ -474,6 +475,8 @@ Second opinion: executor \`${e.name}\`${e.ex.describe ? ` (${fill(c, e.ex.descri
   var NO_MERGER = `notes=${NO_MERGER_NOTE}`;
   var RELAYED = "LANEWRIGHT TASK. A user message relayed with this task (a status question, a note, an approval) was written to the main session, which answers it; it does not change, narrow or replace this task. Do the task below as written.\n";
   var OPERATOR_NOTE = "an operator note";
+  var HELD = "return status held";
+  var HELD_RESUME = "The previous review agent of this lane returned held";
 
   // src/engine/agents.ts
   var MISSING = "lanewright: missing agent type. ";
@@ -523,6 +526,10 @@ ${NO_ADVISOR(ctx)}`;
       summary: { type: "string", description: "one line per round: verdict and item count; merge attempts and outcomes" }
     },
     required: ["status", "summary"]
+  };
+  var HELD_REVIEWER_SCHEMA = {
+    ...REVIEWER_SCHEMA,
+    properties: { ...REVIEWER_SCHEMA.properties, status: { type: "string", enum: [...REVIEWER_SCHEMA.properties.status.enum, "held"] } }
   };
   var WAIT_SCHEMA = {
     type: "object",
@@ -687,13 +694,13 @@ ${record ? `1. It records lanes this run ended without an agent; run it once and
 ${finish ? `${n + 2}. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track: c.TRACK })}
 ` : ""}Return passed, stop and lines from the last barrier output (lines verbatim; empty if absent).${finish ? ' If you ran finish-track, also return finished set to the "finished" value of the JSON it printed; if you did not run it, leave finished out.' : ""}`;
   }
-  function claimPrompt(c, done, calls, holding, finals = []) {
+  function claimPrompt(c, done, calls, holding, finals = [], baseFix = false) {
     const retry = c.RETRY.length ? c.RETRY : void 0;
     const first = finals.length ? `First run ${finals.length > 1 ? "each of these commands once, each" : "this command once"} in its own Bash call (timeout 600000), copied exactly: ${finals.length > 1 ? "each delivers" : "it delivers"} the final message of a lane this worker finished.
 ${finals.map((f) => finalLine(c, f)).join("\n")}
 Then run` : "Run";
     return `You are a lane claimer. ${first} only this Bash command (timeout 600000), copied exactly:
-${lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry, holding: (holding || []).join(",") || "-", done: done.length ? done : void 0, wait: c.WAIT_SECS })}
+${lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry, holding: (holding || []).join(",") || "-", done: done.length ? done : void 0, baseFix: baseFix || void 0, wait: c.WAIT_SECS })}
 ${done.length ? 'Drop the " --done ..." part on every later run.\n' : ""}While it prints "wait": true, run it again: at most ${calls} runs in total. Do nothing else.
 Return the fields of the last output that are in your schema (lane, grant, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly; leave out every field it does not print.`;
   }
@@ -1131,7 +1138,7 @@ MAILBOX (each command in its own Bash call, timeout 600000):
 - ${owner ? `${OWNER_LANDS}, so your request never merges: the merge agent runs the lane's other gates on the head and answers ready when they pass (step 4 says what follows). ` : ""}Merge requests go to the merge agent (cheap model) through the merger broker:
   ${lw.ask(c, { from: `${L.slug}/review`, type: "merge", question: `'{"pr":${LOCAL ? 0 : "<pr>"},"head":"<sha>"}'`, wait: c.WAIT_SECS })}${LOCAL ? "" : `
   Here ${prNumberNote(L)}.`}
-  It takes a while (the gates run): while it prints "pending": true, run ${lw.answerWait(c, { id: "<id>", wait: c.WAIT_SECS })} again, always with the same id (a pending request is still being served; never ask again while one is pending). The answer is a JSON object {"status":"${ANSWERS(c, L)}","merge_sha","file","head","notes"}. "stop": true: return status stopped. An "error" (the merge broker is not running): ${lw.pause(c, { secs: c.WAIT_SECS })}, then ask again; after 6 such errors, send final {"reason":"stopped"} --set status=stopped --set '${NO_MERGER}' and return status stopped with summary "${NO_MERGER_NOTE}" (nothing failed: a relaunch resumes the lane at its merge).
+  It takes a while (the gates run): while it prints "pending": true, run ${lw.answerWait(c, { id: "<id>", wait: c.WAIT_SECS })} again, always with the same id (a pending request is still being served; never ask again while one is pending). The answer is a JSON object {"status":"${ANSWERS(c, L)}","merge_sha","file","head","notes"}. "stop": true: return status stopped.${c.BASE_FIX ? ` "held": true (the base branch is red and the run's base fix waits for a worker slot): ${HELD} at once; the request stays open and a new agent waits for it.` : ""} An "error" (the merge broker is not running): ${lw.pause(c, { secs: c.WAIT_SECS })}, then ask again; after 6 such errors, send final {"reason":"stopped"} --set status=stopped --set '${NO_MERGER}' and return status stopped with summary "${NO_MERGER_NOTE}" (nothing failed: a relaunch resumes the lane at its merge).
 
 LOOP:${early.length ? `
 Early gates: on every head you review or take to merge (each ready you accept, and a head_moved head), before you review it, start the lane's local checks on it with one call: ${lw.gate(c, { lane: L.slug, head: "<sha>", gates: early, early: true })} . It returns at once and runs them in the background (an older head's are stopped); the merge agent reuses the result for the same head. Never wait for them, poll them or read their result, and if the call fails, go on.` : ""}
@@ -1218,7 +1225,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     const { confirmed, end } = await confirmedStep(ctx, { label: `giveup:${slug}`, phase: "Coordinate", model: ctx.M.coord, who: slug, output: "lw send", field: "seq", prompt: giveUpPrompt(ctx, { slug }), schema: SEND_SCHEMA, check: sentOk });
     if (!confirmed) ctx.rt.log(`${slug}: could not notify the review agent${missWhy(end)}: the give-up notice was not sent, so the review agent may wait for a ready until it gives up itself`);
   }
-  async function lifecycle(ctx, L, prev, retried, deferFinal = false) {
+  async function lifecycle(ctx, L, prev, retried, deferFinal = false, onHeld) {
     const { BRIEF, M, MAX_CHECKPOINTS, MAX_IMPL_MIN, MAX_ROUNDS, RESTARTS, WAIT_CALLS, WAIT_SECS, rt: { log } } = ctx;
     const slug = L.slug;
     const history = [];
@@ -1242,7 +1249,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       done[role] = null;
       const lm = laneModels(ctx, L);
       const model = role === "impl" ? lm.implModel : lm.reviewModel;
-      const opts = role === "impl" ? { label: `impl:${slug}${n > 1 ? "#" + n : ""}`, phase: "Implement", schema: IMPL_SCHEMA } : { label: `review:${slug}${n > 1 ? "#" + n : ""}`, phase: "Review", schema: REVIEWER_SCHEMA };
+      const opts = role === "impl" ? { label: `impl:${slug}${n > 1 ? "#" + n : ""}`, phase: "Implement", schema: IMPL_SCHEMA } : { label: `review:${slug}${n > 1 ? "#" + n : ""}`, phase: "Review", schema: ctx.BASE_FIX ? HELD_REVIEWER_SCHEMA : REVIEWER_SCHEMA };
       if (model) opts.model = model;
       const effort = role === "impl" ? lm.implEffort : lm.reviewEffort;
       if (effort) opts.effort = effort;
@@ -1414,6 +1421,14 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
       const { role, r } = ev;
       seen[role] = ev.n;
       if (role === "review") {
+        if (r.status === "held" && onHeld) {
+          guard--;
+          history.push(`review#${runs.review} held: the base is red`);
+          log(`${slug}: held for a red base; making room for the base fix`);
+          await onHeld(slug);
+          start("review", reviewerResume(ctx, L, `${HELD_RESUME}: its merge request waits for a green base.`));
+          continue;
+        }
         if (FINAL.includes(r.status)) {
           history.push(`review: ${r.status} — ${(r.summary || "").slice(0, 300)}`);
           log(`${slug}: ${r.status}${r.pr_number ? " (PR #" + r.pr_number + ")" : ""}${r.merge_sha ? " " + r.merge_sha : ""}`);
@@ -1573,19 +1588,44 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
     const exits = [];
     let finished = false;
     let fails = 0;
+    const held = /* @__PURE__ */ new Set();
+    let wantFix = false;
+    const resumes = [];
+    const resumeAll = () => resumes.splice(0).forEach((f) => f());
+    const beyondHeld = () => wantFix && !finished && !ctx.STOPPING && active.size >= LANES && active.size - held.size < LANES;
+    let wake = () => {
+    };
+    let woken;
+    const sleep = () => {
+      woken = new Promise((r) => {
+        wake = () => {
+          r();
+          sleep();
+        };
+      });
+    };
+    sleep();
+    const onHeld = (slug) => new Promise((resolve) => {
+      held.add(slug);
+      wantFix = true;
+      if (!beyondHeld()) return resolve();
+      resumes.push(resolve);
+      wake();
+    });
     log(`worker ${TRACK}: claiming lanes, ${LANES} at a time`);
     let claim = null;
     let claimed = null;
     const reports = /* @__PURE__ */ new Set();
     let reportFails = 0;
     for (; ; ) {
-      if (!claim && !finished && !ctx.STOPPING && active.size < LANES) {
+      const baseFix = beyondHeld();
+      if (!claim && !finished && !ctx.STOPPING && (active.size < LANES || baseFix)) {
         const sent = done;
         const sentFinals = finals;
         done = [];
         finals = [];
-        claim = agentAs(ctx, "coord", claimPrompt(ctx, sent, WAIT_CALLS, [...active.keys()], sentFinals), { label: "claim", phase: "Coordinate", model: M.coord, schema: CLAIM_SCHEMA }).then((c) => {
-          claimed = { c, sent, sentFinals };
+        claim = agentAs(ctx, "coord", claimPrompt(ctx, sent, WAIT_CALLS, [...active.keys()], sentFinals, baseFix), { label: "claim", phase: "Coordinate", model: M.coord, schema: CLAIM_SCHEMA }).then((c) => {
+          claimed = { c, sent, sentFinals, baseFix };
           return c;
         });
       }
@@ -1615,11 +1655,13 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
           }
           continue;
         }
-        const { c, sent, sentFinals } = claimed;
+        const { c, sent, sentFinals, baseFix: forFix } = claimed;
         claim = null;
         claimed = null;
         reportFails = 0;
         const L = grantedLane(c);
+        const behind = forFix && L ? resumes.splice(0) : [];
+        resumeAll();
         if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} without its grant for this worker and epoch${c.done || c.stop ? " and says it is done" : ""}: not started`);
         if (!c || !(L || c.stop || c.done || c.wait)) {
           done = sent.concat(done);
@@ -1638,8 +1680,10 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
               lane.retriedFrom = prev.status;
               prev.status = "active";
             }
-            active.set(L.slug, lifecycle(ctx, lane, prev, !!c.retried, true).catch((e) => ({ slug: L.slug, status: "failed", notes: String(e) })).then((r) => {
+            active.set(L.slug, lifecycle(ctx, lane, prev, !!c.retried, true, ctx.BASE_FIX ? onHeld : void 0).catch((e) => ({ slug: L.slug, status: "failed", notes: String(e) })).then((r) => {
               active.delete(L.slug);
+              held.delete(L.slug);
+              behind.forEach((f) => f());
               results.push(r);
               done.push(`${r.slug}=${r.status}`);
               if (r.final) finals.push({ slug: r.slug, data: r.final });
@@ -1652,7 +1696,8 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
             continue;
           }
           if (c.stop) ctx.STOPPING = true;
-          if (c.stop || c.done) {
+          if (forFix && c.done && !c.stop) wantFix = false;
+          else if (c.stop || c.done) {
             finished = true;
             if ((c.waiting_owner || []).length) log(`worker ${TRACK}: waiting for an owner-approved dep: ${c.waiting_owner.join(", ")}`);
             if ((c.waiting_on || []).length) log(`worker ${TRACK}: waiting for an overlapping lane to land: ${c.waiting_on.join("; ")}`);
@@ -1664,7 +1709,9 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         continue;
       }
       await deliverFinals(ctx, finals, finals.splice(0));
-      await Promise.race(active.values());
+      if (beyondHeld()) continue;
+      resumeAll();
+      await Promise.race([...active.values(), woken]);
     }
     await Promise.all([...reports]);
     const { end, confirmed } = await confirmedStep(ctx, { label: "finish", phase: "Coordinate", model: M.coord, who: `worker ${TRACK}`, output: "finish-track", field: "finished", prompt: workerFinishPrompt(ctx, { finals, done }), schema: FINISH_SCHEMA, check: (e) => echoed(e, "finished", isTrack(ctx)) });

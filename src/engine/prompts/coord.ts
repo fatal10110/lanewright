@@ -89,7 +89,7 @@ ${finish ? `${n + 2}. If it passed: ${lw.finishTrack(c, { epoch: c.EPOCH, track:
 // since its last claim (engine-only outcomes such as failed or skipped reach the state that way).
 // The claim also delivers the finals of those lanes first, so one coordinator agent runs between
 // two lanes of a worker.
-export function claimPrompt(c: RunConfig, done: any, calls: any, holding?: any, finals: readonly Final[] = []) {
+export function claimPrompt(c: RunConfig, done: any, calls: any, holding?: any, finals: readonly Final[] = [], baseFix = false) {
   const retry = c.RETRY.length ? c.RETRY : undefined
   const first = finals.length
     ? `First run ${finals.length > 1 ? 'each of these commands once, each' : 'this command once'} in its own Bash call (timeout 600000), copied exactly: ${finals.length > 1 ? 'each delivers' : 'it delivers'} the final message of a lane this worker finished.
@@ -97,7 +97,7 @@ ${finals.map(f => finalLine(c, f)).join('\n')}
 Then run`
     : 'Run'
   return `You are a lane claimer. ${first} only this Bash command (timeout 600000), copied exactly:
-${lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry, holding: (holding || []).join(',') || '-', done: done.length ? done : undefined, wait: c.WAIT_SECS })}
+${lw.claim(c, { worker: c.TRACK, epoch: c.EPOCH, retry, holding: (holding || []).join(',') || '-', done: done.length ? done : undefined, baseFix: baseFix || undefined, wait: c.WAIT_SECS })}
 ${done.length ? 'Drop the " --done ..." part on every later run.\n' : ''}While it prints "wait": true, run it again: at most ${calls} runs in total. Do nothing else.
 Return the fields of the last output that are in your schema (lane, grant, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly; leave out every field it does not print.`
 }
