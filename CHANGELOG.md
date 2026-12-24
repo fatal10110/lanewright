@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.6.9
+
+### Added
+- **`lw job start` and `lw job wait` run long commands detached (#161, #174; part of #163).** A check or test suite
+  that takes longer than one wait now runs in the background and is collected in waits under the prompt cache's
+  lifetime, so the agent's cache stays warm. A killed command counts as failed, a second start of a running command
+  is refused with its job id, and jobs end with their lane or run. Waits sent in one response (`job wait`, `recv`,
+  `answer-wait`, `ask`, `gate`) share one time budget, and the prompts say one wait per response.
+- **A red base branch pauses the run instead of failing every lane (#164).** When every failed check of a lane is
+  also red on the base, `lw gate` reports `base_red`: the lane keeps its approval and waits, `lw claim` grants no new
+  lane except one marked `"fixesBase": true` in the plan, and `lw watch` and `lw status` report it. On green the held
+  merges go on. The merge prompt no longer calls a failure that is also on the base a flake. A fix lane needs a free
+  worker slot (#182).
+- **A `closing-refs` gate refuses a merge that would close an issue outside the lane (#166).** The PR body and the
+  squash message may close only the lane's plan issues and the ones it recorded with `lw state --set closes=...`.
+  It works with REST only, and the lane prompt now says never to put a closing keyword before an issue that stays open.
+- **`lw note` sends an operator message to a running lane (#167).** The note reaches the implementation and review
+  agents at their next `recv`; `ready` waits until the implementation agent has handled it. `lw status` shows
+  `unread_notes`. A note cannot lift the plan's exclusions, approve a merge or replace a gate.
+- **`lw engine` writes an engine copy with the plan and profile baked in (#169).** A launch no longer passes the plan
+  and the profile in every Workflow's args. The copy logs the plugin version, the run and a plan hash, launch args
+  still win, and `lw status` shows `stale_engine` when the plan changed since. The run skill uses it.
+- **Profile field `updateBranch` (#158).** `"always"` (default, as before) or `"required"`: the merge agent updates a
+  branch only when GitHub requires it. `docs/profile.md` explains when that is safe.
+- **Profile fields `earlyGates` and `localGateSlots` (part of #162).** With `earlyGates`, the review agent starts the
+  lane's local gates on every head it reviews, so the merge step usually finds the result ready; `localGateSlots`
+  (default 1) caps how many run at once. `lw metrics` gains `request_to_merge_secs` per merged lane.
+- **A lane field `brief: false` (part of #157)** skips the brief agent for that lane only.
+- **`lw metrics` shows where a run's time goes (#173):** `command_minutes` (inside commands: `lw` waits, job waits,
+  the rest), `stage_minutes` per lane and for the run, and, with the new profile field `metricsCommands`, calls and
+  minutes per named command with overlaps counted once.
+- **An unavailable advisor is reported (#172).** The implementation agent records `advisor=consulted|unavailable` in
+  the lane state; `lw watch` reports the first `advisor_unavailable` of a run, `lw status` counts them, and
+  `lw metrics` shows `advisor_lanes` (expected against consulted).
+
+### Changed
+- **`lw claim` respects the active lanes of other runs in the same state directory (part of #168).** A second run
+  beside a running one no longer edits the same files at the same time; `waits_on` names such a holder
+  `<run>/<lane>`. With one run, nothing changes.
+- **`lw metrics` prices 1-hour cache writes at 2 x input (#171)** and shows `cache_write_5m` and `cache_write_1h`.
+  A profile's `cacheWrite` alone still prices both; the new `cacheWrite1h` prices 1-hour writes. `weighted` follows
+  the split (new `--w-cache-write-1h`, default 2), so old and new `weighted` and `share` do not compare for runs with
+  1-hour writes; `--w-cache-write-1h 1.25` gives the old count. The docs now say the cache lives 5 minutes or 1 hour,
+  depending on the session.
+
+### Fixed
+- **`head-check` reports a commit it cannot find as `unknown` (#159)** instead of "not an ancestor", so a mistyped
+  SHA no longer becomes `head_moved` and costs a review round. `head-check --pr <n>` reads the PR head itself, and the
+  merge prompt uses it. `lw gate` now prints a gate's `error` state.
+- **`lw metrics` takes a cache miss's cause from the agent's own transcript (#160, #165).** Misses caused by an
+  agent's own long command were charged to another role's `recv`. They now count under `own_command`, with the
+  longest calls listed; each cause has its rewritten tokens and, with `pricing`, its cost.
+- **`lw metrics` counts each agent once (#170)**, however many copies of its transcript the directory holds, and
+  reports `copies_left_out`.
+
 ## 0.6.8
 
 ### Changed
