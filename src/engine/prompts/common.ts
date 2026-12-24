@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // Shared prompt blocks
 // ---------------------------------------------------------------------------
-import { LANE_DIR, LWT, advisorText, commitTrailer, fill, type RunConfig } from '../context.ts'
+import { LANE_DIR, LWT, SCRATCH_DIR, advisorText, commitTrailer, fill, type RunConfig } from '../context.ts'
 import { laneExecutors, profileAdvisor } from '../../shared/models.ts'
 import { lw } from '../lw.ts'
 
@@ -27,10 +27,13 @@ ${c.HELPER_NAMES.map((n: any) => `- ${n}: ${fill(c, c.HELPERS_DEF[n].describe)}$
 The call prints {"answer": ...}, or {"pending": true, "id": ...} (keep waiting with \`${lw.answerWait(c, { id: '<id>', wait: c.WAIT_SECS })}\`, or work on and check later with --wait 0), or {"error": ...} (broker down: do it inline), or {"stop": true} (the run is stopping: wrap up as your stop rule says). Add --nowait to fire a request and keep working. Answer inline when a search or a targeted read settles it in a few calls. Verify a helper's evidence paths before relying on them.
 ` : ''
 
-export const ENV = (c: RunConfig, L: any) => `
+// Every agent that writes files of its own gets one; `name` is its role, or a helper's request id.
+export const SCRATCH = (c: RunConfig, slug: any, name: string) => `- Temporary files: ${SCRATCH_DIR(c, slug, name)}/ is your scratch directory and the only place for your temporary files, PR bodies, scripts and logs. Never use a shared name in /tmp or in the session's scratch directory: agents working at once overwrite each other's files. It is removed with the lane's worktrees after a merge, and kept otherwise.`
+export const ENV = (c: RunConfig, L: any, role: 'impl' | 'brief' | 'review') => `
 Environment rules (all agents):
 - Repository: ${c.ROOT} is the primary checkout of GitHub ${c.GH_REPO} (base branch ${c.BASE}). Never write in the primary checkout; edits happen only in lane worktrees under ${c.WT}/, based on ${c.BASE_REF}. Your inherited cwd may be an unrelated worktree: ignore it and use absolute paths.
 - Working directory: start every shell call with \`cd <worktree> &&\` (the worktree ROOT, never a subdirectory) and write every path root-relative, or use \`git -C <worktree>\`. Tools are always called by the absolute paths in this prompt.
+${SCRATCH(c, L.slug, role)}
 - Never guess a path. When you do not know a file's location, find it in the same call (\`rg --files <dir> -g '<Name>*'\`). "No such file" means look it up, not try a variant.
 ${fill(c, c.T.env, L)}
 - GitHub: the gh CLI with REST calls (\`gh api repos/${c.GH_REPO}/...\`), Bash timeout 300000, up to two retries on HTTP 401 or a network error. gh porcelain (gh pr view/list/ready/checks, gh issue view/list) goes through GraphQL, which some environments refuse with HTTP 403 "GraphQL is not available": use the REST calls named here. Issues: \`gh api repos/${c.GH_REPO}/issues/<issue> --jq '{number,title,state,body,labels:[.labels[].name]}' and gh api repos/${c.GH_REPO}/issues/<issue>/comments --jq '.[]|{user:.user.login,created_at,body}'\`. A PR: \`gh api repos/${c.GH_REPO}/pulls/<pr> --jq '{number,state,draft,head:.head.sha,body}'\`. Review threads (list, resolve): \`gh api graphql\` where it is allowed; where GraphQL is refused, gh api repos/${c.GH_REPO}/pulls/<pr>/ccr/review_threads and gh api -X POST repos/${c.GH_REPO}/pulls/<pr>/ccr/comments/<comment id>/resolve. Read each issue once per agent and keep what you need in your notes or worklog.

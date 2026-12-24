@@ -957,6 +957,11 @@ function laneDir(ctx, run, lane2) {
   mkdirSync2(d, { recursive: true });
   return d;
 }
+function scratchDir(ctx, run, lane2, name) {
+  const d = join4(laneDir(ctx, run, lane2), "scratch", name);
+  mkdirSync2(d, { recursive: true });
+  return d;
+}
 function stopRequested(ctx, run) {
   return exists(join4(runDir(ctx, run), "STOP"));
 }
@@ -2334,6 +2339,8 @@ async function cmdTake(a, ctx) {
         continue;
       }
       if (!moveIfThere(p, join9(reqDir(ctx, a.run, "taken"), basename2(p)))) continue;
+      const lane2 = String(ev.from).split("/")[0];
+      if (fullmatch(SLUG_RE, lane2)) scratchDir(ctx, a.run, lane2, a.broker === "merge" ? "merge" : String(ev.id));
       events.push({ id: ev.id, type: ev.type, from: ev.from, worktree: Object.hasOwn(ev, "worktree") ? ev.worktree : "", question: ev.question });
     }
     if (events.length) {
@@ -2809,6 +2816,7 @@ async function cmdWorktree(a, ctx) {
       drop(join12(wtRoot, reviewWorktreeName(slug)), false);
       drop(join12(wtRoot, gateWorktreeName(slug)), false);
       git(["-C", go, "branch", "-D", br], { check: false });
+      rmSync5(join12(laneDir(ctx, a.run, slug), "scratch"), { recursive: true, force: true });
     }
     git(["-C", go, "worktree", "prune"], { check: false });
     out(ctx, { removed: path, worktrees: removed, ...kept.length ? { kept } : {} });
@@ -2828,6 +2836,7 @@ async function cmdWorktree(a, ctx) {
       return 1;
     }
   }
+  for (const role of a.review ? ["review"] : ["impl", "brief"]) scratchDir(ctx, a.run, slug, role);
   let remote = false;
   let reviewRef;
   if (localMode) {

@@ -252,6 +252,9 @@ export function buildContext(args: any, rt: Runtime, baked?: Baked | null): RunC
 // Pure helpers of the configuration
 // ---------------------------------------------------------------------------
 export const LANE_DIR = (c: RunConfig, slug: any) => `${c.RUNDIR}/lanes/${slug}`
+// A role's own directory for temporary files, so agents at work at once never pick the same file.
+// The CLI creates it (lw worktree, lw take) and removes it with the lane's worktrees (src/cli/io.ts).
+export const SCRATCH_DIR = (c: RunConfig, slug: any, name: string) => `${LANE_DIR(c, slug)}/scratch/${name}`
 export const BRANCH = (c: RunConfig, L: any) => L.branch || laneBranch(c.P.branch || DEFAULT_BRANCH, L.slug)
 export const LWT = (c: RunConfig, L: any) => `${c.WT}/${laneWorktreeName(L.slug)}`
 export const sq = (obj: any) => JSON.stringify(obj).replace(/'/g, '\\u0027')

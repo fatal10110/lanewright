@@ -16,7 +16,7 @@ import { exists, readJson, writeAtomic } from './fsx.ts'
 import { stopLaneGates } from './gatestop.ts'
 import { stopLaneJobs } from './jobstop.ts'
 import { dig, ghApi, ghRepo, isGhFailure } from './github.ts'
-import { check, laneDir, out, runDir } from './io.ts'
+import { check, laneDir, out, runDir, scratchDir } from './io.ts'
 import type { Ctx } from './io.ts'
 import { asObj, isObj, updateState } from './mailbox.ts'
 import type { Obj } from './mailbox.ts'
@@ -162,6 +162,8 @@ export async function runSetup(ctx: Ctx, path: string, run: unknown, slug: strin
  * from origin/<base>). A new worktree (implementation or review) runs the profile's worktreeSetup.
  * --review: the detached review worktree review-<slug>, moved to the current origin/<branch>
  * (in local mode: the local branch). The base is the run plan's "base", else the profile's.
+ * Also makes the scratch directory of the agents that start with this command (impl and brief, or
+ * review); removing the implementation worktree removes all the lane's scratch directories.
  * --remove: remove the worktree (and, for the implementation one, the local branch). The
  * implementation one takes the lane's review worktree and its gate worktree gate-<lane> along (a
  * gate check still running there is stopped first); --review --remove removes only the review one.
@@ -201,6 +203,7 @@ export async function cmdWorktree(a: Args, ctx: Ctx): Promise<number | void> {
       drop(join(wtRoot, reviewWorktreeName(slug)), false)
       drop(join(wtRoot, gateWorktreeName(slug)), false)
       git(['-C', go, 'branch', '-D', br], { check: false })
+      rmSync(join(laneDir(ctx, a.run, slug), 'scratch'), { recursive: true, force: true })
     }
     git(['-C', go, 'worktree', 'prune'], { check: false })
     out(ctx, { removed: path, worktrees: removed, ...(kept.length ? { kept } : {}) })
@@ -218,6 +221,7 @@ export async function cmdWorktree(a: Args, ctx: Ctx): Promise<number | void> {
       return 1
     }
   }
+  for (const role of a.review ? ['review'] : ['impl', 'brief']) scratchDir(ctx, a.run, slug, role)
   let remote = false
   let reviewRef: string
   if (localMode) {

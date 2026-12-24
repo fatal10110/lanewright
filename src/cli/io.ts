@@ -52,6 +52,16 @@ export function laneDir(ctx: Ctx, run: unknown, lane: unknown): string {
   return d
 }
 
+/**
+ * <state>/<run>/lanes/<lane>/scratch/<name>, created: one agent's temporary files (the prompts name
+ * it, SCRATCH_DIR in src/engine/context.ts). Removed with the lane's worktrees.
+ */
+export function scratchDir(ctx: Ctx, run: unknown, lane: unknown, name: string): string {
+  const d = join(laneDir(ctx, run, lane), 'scratch', name)
+  mkdirSync(d, { recursive: true })
+  return d
+}
+
 export function stopRequested(ctx: Ctx, run: unknown): boolean {
   return exists(join(runDir(ctx, run), 'STOP'))
 }
