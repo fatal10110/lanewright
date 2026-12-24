@@ -66,6 +66,7 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | `readCap` | 200 | a whole number of at least 1: the most lines an agent reads of one unit (a function, a section, a test) in one range. Every agent's task carries it as the rule "read the whole unit the next step needs up to this many lines, fetch several ranges or files in one call, never page through a file one slice per turn"; a lower value means smaller outputs, a higher one fewer turns. `lw metrics` shows the cost of paging as `batchable.same_file` |
 | `maxCheckpoints` | 6 | a whole number of at least 0: handovers per lane; once they are spent the next agent is told none are left and finishes the lane. `0` never hands over. The `maxCheckpoints` run arg wins |
 | `metrics` | `false` | `true` makes the CLI append one JSON line per `lw` call that has a `--run`, and one per change of a lane's `status`, `stage`, `round` or `pr`, to `<state>/<run>/metrics.jsonl` (each line one `O_APPEND` write, no lock). A call line has `ts` (when it ended, in seconds), `cmd`, `lane` and `role` when the command names them (`--lane`; `--box`, `--from`, `--broker` or `--worker` for the role, so a `recv` on the `impl` box is the implementation agent and `recv --peek` the watcher, which also carries `peek`), `kind` (`send`), `id` (`ask`, `answer`, `answer-wait`), the requested `wait`, `took` (seconds), `outcome` (`messages`, `timeout`, `pending`, `stop`, `ok` or `error`) and the exit `code`. A state line has `ev: "state"`, `ts`, `lane` and the changed keys. Names and ids only: never prompt text, questions, answers or notes. Off: no file is created and every output is the same; a failed write is dropped |
+| `metricsCommands` | none | commands [`lw metrics`](#where-the-time-goes) reports on their own: an object of name to a regular expression tested against a whole command line, e.g. `{"heavy": "run-heavy"}`. `lw profile` refuses an empty or invalid expression |
 | `pricing` | none | `lw metrics` shows a cost only when this is set: an object of model name (as the transcripts hold it) to its prices per million tokens, `{"input": n, "output": n, "cacheRead": n}` and optionally `"cacheWrite"` (a 5-minute cache write, default 1.25 times `input`) and `"cacheWrite1h"` (a 1-hour one, default `cacheWrite` when that is set, else 2 times `input`); numbers of at least 0. An entry with `cacheWrite` alone prices both lifetimes at it; add `cacheWrite1h` to price 1-hour writes apart. `cacheRead` is required, because its price is not a fixed ratio of `input` across models, so `lw profile` refuses an entry without it and no rate is assumed. A model with no entry, or (in a stored `profile.json`) an entry without `cacheRead`, adds no cost and is listed in `unpriced_models`, with the reason in `unpriced_reasons`. The `--w-cache-read` token weight (0.1) is not a price. Without the field the report is tokens only |
 | `waitSecs` | 270 | a whole number of seconds from 1 to 570 (the CLI's longest `--wait`): the wait every prompt asks for (`recv`, `take`, `claim`, `barrier`, `gate`, `answer-wait`, `job wait`, and the pause after a merge broker error). Workflow subagents' prompt cache lives 5 minutes or 1 hour, depending on the session, so a wait under 300 s keeps it warm in either; where it lives 5 minutes, a longer one makes the next turn rewrite the agent's whole context. `lw metrics` shows which lifetime a run's cache writes had (`cache_write_5m`, `cache_write_1h`). The default `waitCalls` and `takeCalls` scale with it so one polling agent still covers about 57 minutes (12 waits at 270 s, 6 at 570 s). The `waitSecs` run arg wins |
 | `text` | `{}` | prompt fragments (below) |
@@ -324,6 +325,32 @@ commits, pushes or posts (`git` other than `diff`, `log`, `show`, `status`, `rev
 `grep` without `-O`, `blame`, `cat-file`, `merge-base` and `describe`; `gh` other than `gh api` without a field
 or body flag, a method other than GET, or the `graphql` endpoint) never counts, nor do `node`, `npm`,
 `lw`, `awk`, `sort` and every other command or tool, so the count is a lower bound.
+
+### Where the time goes
+
+`lw metrics` reports minutes, not only tokens:
+
+- `command_minutes`, in `total`, every `roles[]` and `lanes[]` row: the time inside shell commands,
+  from each tool call to its result, as `{lw_wait, job_wait, other}`. `lw_wait` is the `lw` calls
+  that wait for another agent, a broker, CI or a lock (`recv`, `take`, `claim`, `barrier`, `ask`,
+  `answer-wait`, `ci-wait`, `gate`, `lock`, `watch`, `pause`); `job_wait` is `lw job wait` (the
+  project's own long command); `other` is everything else. Summed over the agents, so it is
+  agent-minutes, and parallel calls each count. A call with no result adds nothing.
+- `stage_minutes`, per lane and for the run (needs the event log, profile `metrics`): minutes per
+  stage (`impl`, `review`, `fix`, `ci-fix`, `conflict`, `merge`, `owner`) from the state lines
+  (`owner` is set just as the lane ends `awaiting_owner`, so it holds about no time). No time counts
+  while a lane is ended (merged, stopped, awaiting the owner, and the other final statuses) until a
+  resume sets it active again; a stage still open runs to the lane's last line in the log. A run that
+  died without recording a status is not told apart from one still working: the time until its resume
+  counts in the stage it died in. The run's figure sums the lanes, so it is lane-minutes.
+- `metrics_commands`, only with `metricsCommands` in the profile: per name `{calls, unfinished,
+  total_minutes, covered_minutes, overlap_minutes}`. `covered_minutes` is the time during which at
+  least one of the calls was running, `overlap_minutes` the difference from `total_minutes`. Counted
+  are the agents' own shell commands (not `lw` calls) and the commands run with `lw job` (from the
+  job records in the state directory, start to exit code). `unfinished` calls (no result, or no exit
+  code) add no time. A command that `lw` runs itself (a local gate) is not seen. The expression is
+  tested against the whole line, so `grep run-heavy` matches `run-heavy` too: write it to match the
+  invocation.
 
 ## Gates
 

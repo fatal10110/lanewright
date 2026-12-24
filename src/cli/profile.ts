@@ -9,7 +9,7 @@ import type { Args } from './args.ts'
 import { branchPatternError } from './config.ts'
 import { CliError } from './errors.ts'
 import { exists, resolvePath, writeAtomic } from './fsx.ts'
-import { pricingError } from './metrics-report.ts'
+import { metricsCommandsError, pricingError } from './metrics-report.ts'
 import { out } from './io.ts'
 import { shellQuote } from './proc.ts'
 import type { Ctx } from './io.ts'
@@ -103,6 +103,8 @@ export function resolveProfile(file: string, cliPath: string, cwd: string = proc
   if (prof.earlyGates !== null && prof.earlyGates !== undefined && typeof prof.earlyGates !== 'boolean') errs.push('earlyGates must be true or false')
   const pe = pricingError(prof.pricing)
   if (pe !== null) errs.push(pe)
+  const me = metricsCommandsError(prof.metricsCommands)
+  if (me !== null) errs.push(me)
   for (const [k, min] of [['checkpointCalls', 1], ['maxCheckpoints', 0], ['readCap', 1], ['localGateSlots', 1]] as const) {
     const v = prof[k]
     if (v !== null && v !== undefined && !(typeof v === 'number' && Number.isInteger(v) && v >= min)) {

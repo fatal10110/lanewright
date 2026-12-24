@@ -8,6 +8,10 @@
 // the run has one: weighted tokens per lane stage and review round, and the calls per command. The
 // cause of each cache miss after a wait (`cache_miss_causes`) comes from the agent's own transcript.
 //
+// Where the time goes: minutes inside shell commands per role and lane (`command_minutes`, from the
+// transcripts), minutes per lane stage (`stage_minutes`, from the event log's state lines) and the
+// commands the profile names (`metricsCommands` -> `metrics_commands`, with `lw job`'s job records).
+//
 // A directory can hold several copies of one agent's transcript (a session's files copied elsewhere,
 // e.g. under `remote-control/`): an agent is its file name, read once, from its most complete copy.
 //
@@ -19,16 +23,18 @@
 // those items are added under their own model. The top level `usage` of a response that called
 // the advisor is the sum of its `message` iterations (the model's own requests): its context is
 // taken from the last of them.
-import { readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { NAME_RE, SLUG_RE, fullmatch } from '../shared/names.ts'
 import { DELIVER_WRITES, HELPER_READS } from '../shared/protocol.ts'
+import { TERMINAL_STATUSES } from '../shared/status.ts'
 import { laneAdvisor, profileAdvisor } from '../shared/models.ts'
 import type { Args } from './args.ts'
 import { CliError } from './errors.ts'
 import { exists, listSorted, readJson, resolvePath } from './fsx.ts'
 import { out } from './io.ts'
 import type { Ctx } from './io.ts'
+import { readJob } from './jobstop.ts'
 import { METRICS_FILE } from './metrics.ts'
 import { advisorUnavailable, allStates } from './mailbox.ts'
 import { planLanes, runPlan } from './plan.ts'
@@ -88,6 +94,22 @@ export function pricingError(pricing: unknown): string | null {
     if (!isObj(r) || !Object.keys(r).every((k) => ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h'].includes(k))) return what
     if (!['input', 'output', 'cacheRead'].every((k) => typeof r[k] === 'number')) return what
     if (!Object.values(r).every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0)) return what
+  }
+  return null
+}
+
+/** What `lw profile` checks of the `metricsCommands` field: a name to a regular expression a command line is tested with. */
+export function metricsCommandsError(value: unknown): string | null {
+  if (value === null || value === undefined) return null
+  const what = 'metricsCommands maps a name to a regular expression tested against a command line, e.g. {"heavy": "run-heavy"}'
+  if (!isObj(value)) return what
+  for (const [name, pattern] of Object.entries(value)) {
+    if (typeof pattern !== 'string' || pattern === '') return what
+    try {
+      new RegExp(pattern)
+    } catch (e) {
+      return `metricsCommands.${name}: ${(e as Error).message}`
+    }
   }
   return null
 }
@@ -540,12 +562,13 @@ function programWords(w: string[]): string[] {
 }
 
 /**
- * The `lw` subcommand a command line waited on, or null when it is not an `lw` call: every part, apart
- * from `cd`, `echo` and output filters, runs `lw` (`[node] .../lw.mjs [--state <dir>] <verb>`); of
- * several, the last. A command that also runs something else (a test run before `lw send`) is not one.
+ * The `lw` subcommand a command line waited on, with the word after it, or null when it is not an `lw`
+ * call: every part, apart from `cd`, `echo` and output filters, runs `lw`
+ * (`[node] .../lw.mjs [--state <dir>] <verb>`); of several, the last. A command that also runs
+ * something else (a test run before `lw send`) is not one.
  */
-function lwVerb(cmd: string): string | null {
-  let verb: string | null = null
+function lwCall(cmd: string): { verb: string, sub: string } | null {
+  let call: { verb: string, sub: string } | null = null
   for (const part of commandParts(cmd)) {
     const w = programWords(part)
     if (w.length === 0 || ['cd', 'echo', 'head', 'tail', 'jq'].includes(w[0]!)) continue
@@ -554,9 +577,94 @@ function lwVerb(cmd: string): string | null {
     i++
     while (w[i]?.startsWith('-')) i += w[i] === '--state' ? 2 : 1
     if (!/^[a-z][a-z-]*$/.test(w[i] ?? '')) return null
-    verb = w[i]!
+    call = { verb: w[i]!, sub: w[i + 1] ?? '' }
   }
-  return verb
+  return call
+}
+
+const lwVerb = (cmd: string): string | null => lwCall(cmd)?.verb ?? null
+
+/** The `lw` subcommands that wait for another agent, a broker, CI, a lock or time (`job wait` is apart: it waits for the project's own command). */
+const WAIT_VERBS = new Set(['answer-wait', 'ask', 'barrier', 'ci-wait', 'claim', 'gate', 'lock', 'pause', 'recv', 'take', 'watch'])
+
+/** Seconds inside shell commands, by what they waited on. */
+interface CommandSecs { lwWait: number, jobWait: number, other: number }
+
+/** Which part of `command_minutes` a shell command's time belongs to. */
+function commandKind(cmd: string): keyof CommandSecs {
+  const call = lwCall(cmd)
+  if (call === null) return 'other'
+  if (call.verb === 'job' && call.sub === 'wait') return 'jobWait'
+  return WAIT_VERBS.has(call.verb) ? 'lwWait' : 'other'
+}
+
+const minutes = (secs: number) => round(secs / 60, 2)
+
+/** Seconds covered by the intervals, overlaps counted once. */
+function coveredSecs(spans: [number, number][]): number {
+  let total = 0
+  let until = -Infinity
+  for (const [from, to] of [...spans].sort((x, y) => x[0] - y[0])) {
+    if (to <= until) continue
+    total += to - Math.max(from, until)
+    until = to
+  }
+  return total
+}
+
+/** A project command run detached by `lw job`: its command line, start and end (null: no exit code yet, or none left). */
+interface JobRun { cmd: string, at: number, end: number | null }
+
+/** The jobs of a run, from the records `lw job start` wrote under the state directory. */
+function jobRuns(state: string | null, run: string): JobRun[] {
+  if (state === null) return []
+  const lanes = join(state, run, 'lanes')
+  const found: JobRun[] = []
+  for (const lane of exists(lanes) ? listSorted(lanes) : []) {
+    const dir = join(lanes, lane, 'jobs')
+    if (!exists(dir)) continue
+    for (const name of listSorted(dir).filter((x) => x.endsWith('.json'))) {
+      const job = readJob(join(dir, name))
+      if (job === null || typeof job.ts !== 'number') continue
+      let end: number | null = null
+      try {
+        end = statSync(join(dir, name.replace(/\.json$/, '.rc'))).mtimeMs / 1000
+      } catch {
+        // still running, or killed
+      }
+      found.push({ cmd: job.cmd, at: job.ts, end })
+    }
+  }
+  return found
+}
+
+/**
+ * The calls of the commands the profile names: the agents' own shell calls (never an `lw` call, whose
+ * command line may quote a job's command) and the `lw job` runs. A call with no result, or a job with
+ * no exit code, counts as a call and adds no time (`unfinished`).
+ */
+function commandReport(patterns: [string, RegExp][], agents: Agent[], jobs: JobRun[]): Obj {
+  const own: { cmd: string, at: number | null, end: number | null }[] = []
+  for (const a of agents) {
+    for (const r of a.responses) for (const c of r.calls) if (c.command !== null && lwVerb(c.command) === null) own.push({ cmd: c.command, at: c.at, end: c.end })
+  }
+  return Object.fromEntries(patterns.map(([name, re]) => {
+    const matched = [...own, ...jobs].filter((c) => re.test(c.cmd))
+    const spans: [number, number][] = []
+    for (const c of matched) if (c.at !== null && c.end !== null) spans.push([c.at, Math.max(c.at, c.end)])
+    const total = spans.reduce((n, [from, to]) => n + to - from, 0)
+    const covered = coveredSecs(spans)
+    return [name, {
+      calls: matched.length, unfinished: matched.length - spans.length,
+      total_minutes: minutes(total), covered_minutes: minutes(covered), overlap_minutes: minutes(total - covered),
+    }]
+  }))
+}
+
+/** The patterns of a stored `metricsCommands`; an entry that is not a usable expression is left out. */
+function patternsOf(value: unknown): [string, RegExp][] {
+  if (!isObj(value)) return []
+  return Object.entries(value).filter(([name, p]) => metricsCommandsError({ [name]: p }) === null).map(([name, p]) => [name, new RegExp(p as string)])
 }
 
 /** The short form own commands are grouped by: the first program that is not `cd` or the like, or the script an interpreter runs. */
@@ -656,6 +764,7 @@ class Tally {
   advisorOutput = 0
   advisorWeighted = 0
   cost = 0
+  commandSecs: CommandSecs = { lwWait: 0, jobWait: 0, other: 0 }
   models = new Set<string>()
   stage = new Map<string, number>()
   round = new Map<string, number>()
@@ -677,6 +786,8 @@ interface Events {
   stateChanges: number
   byCmd: Map<string, { calls: number, took: number, timeouts: number }>
   lanes: Map<string, Timeline>
+  /** Per lane: the seconds it spent in each stage while it was not ended. */
+  stageSecs: Map<string, Map<string, number>>
   /** Per lane: when its pr was first set, when it merged, and its `pr` number. */
   marks: Map<string, { pr: number | null, prTs: number | null, mergedTs: number | null }>
   /** Per lane: its first merge request, and the first one the owner's approval queued. */
@@ -700,13 +811,41 @@ function mergeRequests(dir: string): Events['asked'] {
   return asked
 }
 
+/** One state line's stage and status (those it changed). */
+interface Change { ts: number, stage?: string, status?: string }
+
+/**
+ * The seconds a lane spent in each stage. A stage runs from the state line that set it to the next
+ * one; no time counts while the lane is ended (a terminal status, until a resume sets another). The
+ * stage still open at the end runs to `last`, the lane's last line in the log.
+ */
+function stageSecsOf(changes: Change[], last: number): Map<string, number> {
+  const res = new Map<string, number>()
+  let stage: string | null = null
+  let ended = false
+  let since = 0
+  const count = (until: number) => {
+    if (stage !== null && !ended) res.set(stage, (res.get(stage) ?? 0) + Math.max(0, until - since))
+    since = until
+  }
+  for (const c of [...changes].sort((a, b) => a.ts - b.ts)) {
+    count(c.ts)
+    if (c.stage !== undefined) stage = c.stage
+    if (c.status !== undefined) ended = TERMINAL_STATUSES.has(c.status)
+  }
+  count(last)
+  return res
+}
+
 /** The run's event log, or null when it has none (profile `metrics` off). */
 function readEvents(state: string | null, run: string): Events | null {
   if (state === null) return null
   const file = join(state, run, METRICS_FILE)
   if (!exists(file)) return null
-  const ev: Events = { calls: 0, stateChanges: 0, byCmd: new Map(), lanes: new Map(), marks: new Map(), asked: mergeRequests(join(state, run)) }
+  const ev: Events = { calls: 0, stateChanges: 0, byCmd: new Map(), lanes: new Map(), stageSecs: new Map(), marks: new Map(), asked: mergeRequests(join(state, run)) }
   const cur = new Map<string, { stage: string, round: string }>()
+  const changes = new Map<string, Change[]>()
+  const last = new Map<string, number>()
   let text = ''
   try {
     text = readFileSync(file, 'utf8')
@@ -721,6 +860,7 @@ function readEvents(state: string | null, run: string): Events | null {
       continue
     }
     if (!isObj(rec) || typeof rec.ts !== 'number') continue
+    if (typeof rec.lane === 'string') last.set(rec.lane, Math.max(last.get(rec.lane) ?? rec.ts, rec.ts))
     if (rec.ev === 'state' && typeof rec.lane === 'string') {
       const now = cur.get(rec.lane) ?? { stage: '-', round: '-' }
       if (rec.stage !== undefined) now.stage = String(rec.stage)
@@ -730,6 +870,12 @@ function readEvents(state: string | null, run: string): Events | null {
       tl.push({ ts: rec.ts, ...now })
       ev.lanes.set(rec.lane, tl)
       ev.stateChanges++
+      const change: Change = { ts: rec.ts }
+      if (rec.stage !== undefined) change.stage = String(rec.stage)
+      if (rec.status !== undefined) change.status = String(rec.status)
+      const list = changes.get(rec.lane) ?? []
+      list.push(change)
+      changes.set(rec.lane, list)
       const mk = ev.marks.get(rec.lane) ?? { pr: null, prTs: null, mergedTs: null }
       if (rec.pr !== undefined) {
         if (typeof rec.pr === 'number') mk.pr = rec.pr
@@ -747,6 +893,7 @@ function readEvents(state: string | null, run: string): Events | null {
     }
   }
   for (const tl of ev.lanes.values()) tl.sort((a, b) => a.ts - b.ts)
+  for (const [lane, list] of changes) ev.stageSecs.set(lane, stageSecsOf(list, last.get(lane)!))
   return ev
 }
 
@@ -760,7 +907,14 @@ function advised(ctx: Ctx, run: string, rules: unknown): Advised | null {
   return lanes.length ? { lanes, unavailable: new Set(advisorUnavailable(allStates(ctx, run))) } : null
 }
 
-interface Options { weights: Weights, gap: number, rates: Map<string, Rates>, unusable: Map<string, string>, events: Events | null, advised: Advised | null }
+interface Options { weights: Weights, gap: number, rates: Map<string, Rates>, unusable: Map<string, string>, events: Events | null, advised: Advised | null, commands: [string, RegExp][], jobs: JobRun[] }
+
+/** Minutes per stage, the lanes' seconds summed. */
+function stageMinutes(lanes: Map<string, number>[]): Obj {
+  const sum = new Map<string, number>()
+  for (const l of lanes) for (const [k, v] of l) sum.set(k, (sum.get(k) ?? 0) + v)
+  return Object.fromEntries([...sum].sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([k, v]) => [k, minutes(v)]))
+}
 
 /** The report of one run: the agents of `agents` that belong to it. */
 function report(run: string, agents: Agent[], o: Options): Obj {
@@ -849,6 +1003,11 @@ function report(run: string, agents: Agent[], o: Options): Obj {
           g.cost += xc
         }
       }
+      for (const c of r.calls) {
+        if (c.command === null || c.at === null || c.end === null) continue
+        const kind = commandKind(c.command)
+        for (const g of groups) g.commandSecs[kind] += Math.max(0, c.end - c.at)
+      }
       for (const g of groups) {
         g.turns++
         g.contextSum += context
@@ -919,6 +1078,7 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     }
     res.advisor = { calls: t.advisorCalls, input: t.advisorInput, output: t.advisorOutput, weighted: round(t.advisorWeighted, 2) }
     res.models = [...t.models].sort()
+    res.command_minutes = { lw_wait: minutes(t.commandSecs.lwWait), job_wait: minutes(t.commandSecs.jobWait), other: minutes(t.commandSecs.other) }
     if (priced) {
       res.cost = round(t.cost, 4)
       if (share) res.cost_share = total.cost ? round(t.cost / total.cost, 4) : 0
@@ -949,6 +1109,7 @@ function report(run: string, agents: Agent[], o: Options): Obj {
       }
       r.by_stage = Object.fromEntries([...t.stage.entries()].map(([k, v]) => [k, round(v, 2)]))
       r.by_round = Object.fromEntries([...t.round.entries()].map(([k, v]) => [k, round(v, 2)]))
+      r.stage_minutes = stageMinutes([o.events.stageSecs.get(lane) ?? new Map()])
     }
     return r
   })
@@ -970,6 +1131,7 @@ function report(run: string, agents: Agent[], o: Options): Obj {
     models: modelRows,
   }
   res.cache_miss_causes = causes.result(priced)
+  if (o.commands.length > 0) res.metrics_commands = commandReport(o.commands, mine, o.jobs)
   if (o.advised) {
     // expected: the advised lanes with an implementation agent here; consulted: those whose transcripts hold a call
     const impl = mine.filter((a) => a.role === 'impl')
@@ -1002,6 +1164,8 @@ function report(run: string, agents: Agent[], o: Options): Obj {
   res.share_basis = 'share is a share of weighted tokens across all models, not of cost'
   if (!priced && models.size > 1) res.pricing_hint = `the run used ${models.size} models: set pricing in the profile to get cost and cost_share per role and lane`
   if (o.events) {
+    // lane-minutes summed over the lanes of the log, those without an agent here too
+    res.stage_minutes = stageMinutes([...o.events.stageSecs.values()])
     res.events = {
       calls: o.events.calls,
       state_changes: o.events.stateChanges,
@@ -1085,8 +1249,10 @@ export async function cmdMetrics(a: Args, ctx: Ctx): Promise<void> {
   const first = loadAgents(dir)
   const agents = first.agents
   const rules = isObj(profile) ? profile.laneModels : null
-  const base: Omit<Options, 'events' | 'advised'> = { weights, gap: Number(a.gap), rates, unusable }
-  const res = report(run, agents, { ...base, events: readEvents(state, run), advised: advised(ctx, run, rules) })
+  const commands = patternsOf(isObj(profile) ? profile.metricsCommands : null)
+  const base: Omit<Options, 'events' | 'advised' | 'jobs'> = { weights, gap: Number(a.gap), rates, unusable, commands }
+  const jobs = (id: string) => (commands.length > 0 ? jobRuns(state, id) : [])
+  const res = report(run, agents, { ...base, events: readEvents(state, run), advised: advised(ctx, run, rules), jobs: jobs(run) })
   res.transcripts = dir
   res.files = agents.length
   res.copies_left_out = first.copies
@@ -1097,7 +1263,7 @@ export async function cmdMetrics(a: Args, ctx: Ctx): Promise<void> {
     const dir2 = typeof a.compare_transcripts === 'string' && a.compare_transcripts ? resolvePath(a.compare_transcripts, ctx.cwd) : dir
     if (!exists(dir2)) throw new CliError(`lw metrics: no such directory: ${dir2}`)
     const other = dir2 === dir ? first : loadAgents(dir2)
-    const second = report(compare, other.agents, { ...base, events: readEvents(state, compare), advised: advised(ctx, compare, rules) })
+    const second = report(compare, other.agents, { ...base, events: readEvents(state, compare), advised: advised(ctx, compare, rules), jobs: jobs(compare) })
     res.compare = { ...second, copies_left_out: other.copies, delta: delta(res, second) }
   }
   out(ctx, res)

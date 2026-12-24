@@ -95,3 +95,13 @@ test('earlyGates is a boolean and localGateSlots a whole number of at least 1', 
   assert.deepEqual(resolveProfile('.lanewright/profile.json', '/cli', project('eg-bad', { repo: 'acme/app', earlyGates: 'yes', localGateSlots: 0 }))[1], [
     'earlyGates must be true or false', 'localGateSlots must be a whole number of at least 1'])
 })
+
+test('metricsCommands: names to regular expressions', () => {
+  const resolve = (name: string, metricsCommands: unknown) => resolveProfile('.lanewright/profile.json', '/opt/lw/cli/lw.mjs', project(name, { repo: 'acme/app', metricsCommands }))[1]
+  assert.deepEqual(resolve('mc1', { heavy: 'run-heavy' }), [])
+  for (const [name, bad] of Object.entries({ mc2: 'run-heavy', mc3: { heavy: '' }, mc4: { heavy: 3 }, mc5: { heavy: '(' } })) {
+    const errs = resolve(name, bad)
+    assert.equal(errs.length, 1)
+    assert.match(errs[0]!, /metricsCommands/)
+  }
+})
