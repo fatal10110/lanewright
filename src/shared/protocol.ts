@@ -52,3 +52,10 @@ export const RELAYED =
 
 /** Both lane agents' prompts: what a `note` message of their box is (lw note). */
 export const OPERATOR_NOTE = 'an operator note'
+
+/**
+ * A review agent of a plan with a base fix lane, told "held": true by lw ask or answer-wait, returns
+ * this status; HELD_RESUME opens the reason of the agent that waits for the merge in its place.
+ */
+export const HELD = 'return status held'
+export const HELD_RESUME = 'The previous review agent of this lane returned held'

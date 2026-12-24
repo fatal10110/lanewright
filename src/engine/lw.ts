@@ -47,8 +47,8 @@ export const lw = {
   barrier: (c: Base, o: { epoch: string, wave: number, track: string, tracks: readonly string[], wait: number }) =>
     line(c, 'barrier', { epoch: o.epoch, wave: o.wave, track: o.track, tracks: o.tracks, wait: o.wait }),
   finishTrack: (c: Base, o: { epoch: string, track: string }) => line(c, 'finish-track', { epoch: o.epoch, track: o.track }),
-  claim: (c: Base, o: { worker: string, epoch: string, retry?: readonly string[], holding?: string, done?: readonly string[], recordOnly?: boolean, wait: number }) =>
-    line(c, 'claim', { worker: o.worker, epoch: o.epoch, retry: o.retry, holding: o.holding, done: o.done, recordOnly: o.recordOnly, wait: o.wait }),
+  claim: (c: Base, o: { worker: string, epoch: string, retry?: readonly string[], holding?: string, done?: readonly string[], recordOnly?: boolean, baseFix?: boolean, wait: number }) =>
+    line(c, 'claim', { worker: o.worker, epoch: o.epoch, retry: o.retry, holding: o.holding, done: o.done, recordOnly: o.recordOnly, baseFix: o.baseFix, wait: o.wait }),
   releaseWorker: (c: Base, o: { worker: string, epoch: string }) => line(c, 'release-worker', { worker: o.worker, epoch: o.epoch }),
   worktree: (c: Base, o: { lane: string, branch?: string, review?: boolean, remove?: boolean }) =>
     line(c, 'worktree', { lane: o.lane, branch: o.branch, review: o.review, remove: o.remove }),

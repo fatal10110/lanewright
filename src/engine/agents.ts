@@ -66,6 +66,11 @@ export const REVIEWER_SCHEMA = {
   },
   required: ['status', 'summary'],
 }
+// The review agent of a plan with a base fix lane may also return held (see HELD in protocol.ts).
+export const HELD_REVIEWER_SCHEMA = {
+  ...REVIEWER_SCHEMA,
+  properties: { ...REVIEWER_SCHEMA.properties, status: { type: 'string', enum: [...REVIEWER_SCHEMA.properties.status.enum, 'held'] } },
+}
 export const WAIT_SCHEMA = {
   type: 'object',
   properties: {

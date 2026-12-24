@@ -612,6 +612,7 @@ var COMMANDS = [
     { name: "--retry", help: "comma-separated slugs to run again although their state says they ended" },
     { name: "--record-only", type: "flag", help: "only record --done; claim nothing" },
     { name: "--holding", help: "lanes this worker is running (comma-separated, or -); its other open claims are offered again" },
+    { name: "--base-fix", type: "flag", help: "claim only the base fix lane (fixesBase), beyond the lanes held for a red base; done when there is none to start" },
     wait()
   ] },
   { name: "release-worker", help: "release a worker's claims", args: [{ name: "--worker", required: true }, epoch] },
@@ -931,7 +932,7 @@ function refuseNewWork(ctx, run) {
 }
 
 // src/cli/agents.ts
-import { readFileSync as readFileSync7, mkdirSync as mkdirSync10 } from "node:fs";
+import { readFileSync as readFileSync7, mkdirSync as mkdirSync11 } from "node:fs";
 import { createHash as createHash2 } from "node:crypto";
 import { basename as basename4, dirname as dirname6, join as join17 } from "node:path";
 
@@ -975,7 +976,7 @@ function out(ctx, obj) {
 }
 
 // src/cli/mailbox.ts
-import { mkdirSync as mkdirSync9, readFileSync as readFileSync6, renameSync as renameSync4 } from "node:fs";
+import { mkdirSync as mkdirSync10, readFileSync as readFileSync6, renameSync as renameSync4 } from "node:fs";
 import { basename as basename3, dirname as dirname5, join as join16, resolve as resolve2 } from "node:path";
 
 // src/shared/status.ts
@@ -998,7 +999,7 @@ var WAITING = /* @__PURE__ */ new Set(["awaiting_owner", "ready"]);
 var FINISHED = /* @__PURE__ */ new Set([...[...TERMINAL_STATUSES].filter((s) => s !== "stopped"), ...WAITING]);
 
 // src/cli/basered.ts
-import { readdirSync as readdirSync3, renameSync as renameSync3, rmSync as rmSync6 } from "node:fs";
+import { mkdirSync as mkdirSync8, readdirSync as readdirSync3, renameSync as renameSync3, rmSync as rmSync6 } from "node:fs";
 import { join as join13 } from "node:path";
 
 // src/cli/brokers.ts
@@ -1827,13 +1828,15 @@ async function claimOnce(a, ctx, plan, retry, holding, budget, red) {
     }
     return v;
   };
+  const baseFix = a.base_fix === true;
+  const draining = () => exists(join7(runDir(ctx, a.run), "DRAIN"));
+  if (baseFix && (!red || draining())) return { done: true, skipped: [] };
   for (const s of running2) {
-    if (pyEq(claim(s).worker, a.worker) && !holding.has(s)) {
+    if (pyEq(claim(s).worker, a.worker) && !holding.has(s) && (!baseFix || by.get(s).fixesBase === true)) {
       const from = claim(s).retried_from;
       return claimAnswer(a, s, by.get(s), { ...state(s), ...pyTruthy(from) ? { status: from } : {} }, pyTruthy(claim(s).retried), { reclaimed: true });
     }
   }
-  const draining = () => exists(join7(runDir(ctx, a.run), "DRAIN"));
   const pending = [];
   const waitingOwner = [];
   const skipped = [];
@@ -1853,7 +1856,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget, red) {
     const st = status(s);
     const ds = pyGet(l, "deps", []);
     const retried = retryable(s) && !pyEq(claim(s).epoch, a.epoch);
-    if (running2.includes(s) || worked(s)) continue;
+    if (running2.includes(s) || worked(s) || baseFix && !fixes(l)) continue;
     const recovered = st === "skipped" && !retried && !ds.some(dead);
     if (FINISHED.has(st) && !retried && !recovered) continue;
     const deads = ds.filter(dead);
@@ -1907,6 +1910,7 @@ async function claimOnce(a, ctx, plan, retry, holding, budget, red) {
     }, budget);
     return claimAnswer(a, s, by.get(s), prev, retried, { skipped });
   }
+  if (baseFix) return pending.length ? null : { done: true, skipped, waiting_owner: waitingOwner };
   const stoppedHere = (d) => status(d) === "stopped" && worked(d);
   const memoWaiting = /* @__PURE__ */ new Map();
   const waiting = (s) => {
@@ -2177,17 +2181,18 @@ function takenRecently(ctx, run, rid) {
 }
 async function waitAnswer(ctx, run, rid, secs2, broker, from) {
   const turn = sharedWait(ctx, run, String(from ?? rid).replace("/", "."), secs2);
-  const res = await awaitAnswer(ctx, run, rid, turn.secs, broker);
+  const res = await awaitAnswer(ctx, run, rid, turn.secs, broker, from);
   turn.end();
   return res.pending === true ? { ...res, ...turn.note() } : res;
 }
-async function awaitAnswer(ctx, run, rid, secs2, broker) {
+async function awaitAnswer(ctx, run, rid, secs2, broker, from) {
   const deadline = nowSecs() + secs2;
   const p = answerPath(ctx, run, rid);
   for (; ; ) {
     if (exists(p)) return { id: rid, answer: readFileSync4(p, "utf8") };
     if (stopRequested(ctx, run)) return { id: rid, stop: true };
     if (!brokerServing(ctx, run, broker) && !takenRecently(ctx, run, rid)) return { id: rid, error: `${broker} broker not running` };
+    if (broker === "merge" && tellHeld(ctx, run, rid, from)) return { id: rid, pending: true, held: true };
     if (nowSecs() >= deadline) return { id: rid, pending: true };
     await poll(ctx.env);
   }
@@ -3072,6 +3077,23 @@ function readBaseRed(ctx, run) {
   const s = readJson(file(ctx, run), null);
   return isObj2(s) && Array.isArray(s.checks) && Array.isArray(s.waiting) ? s : null;
 }
+function tellHeld(ctx, run, rid, from) {
+  const [lane2, role] = String(from).split("/");
+  if (role !== "review" || !readBaseRed(ctx, run)?.waiting.includes(lane2)) return false;
+  const told = join13(runDir(ctx, run), "held-told", rid);
+  if (exists(told)) return false;
+  const state = (slug) => asObj(readJson(join13(runDir(ctx, run), "lanes", String(slug), "state.json"), {}));
+  const { epoch: epoch2 } = asObj(state(lane2).claim);
+  const startable = planLanes(runPlan(ctx, run)).map(asObj).some((l) => {
+    if (l.fixesBase !== true) return false;
+    const st = state(l.slug);
+    return !(isObj2(st.claim) && pyEq(st.claim.epoch, epoch2)) && !SATISFIED.has(st.status);
+  });
+  if (!startable) return false;
+  mkdirSync8(join13(runDir(ctx, run), "held-told"), { recursive: true });
+  writeAtomic(told, "");
+  return true;
+}
 function baseChecks(ctx, base, names) {
   const commits = ghApi(ctx, `repos/${ghRepo(ctx)}/commits?sha=${base}&per_page=${BASE_COMMITS}`);
   const red = /* @__PURE__ */ new Map();
@@ -3144,7 +3166,7 @@ async function refreshBaseRed(ctx, run) {
 }
 
 // src/cli/metrics.ts
-import { appendFileSync, mkdirSync as mkdirSync8 } from "node:fs";
+import { appendFileSync, mkdirSync as mkdirSync9 } from "node:fs";
 import { join as join14 } from "node:path";
 var METRICS_FILE = "metrics.jsonl";
 var STATE_KEYS = ["status", "stage", "round", "pr"];
@@ -3157,7 +3179,7 @@ function append(ctx, run, fields) {
   if (!ctx.config.metrics || state === null || token(run, NAME_RE) === void 0) return;
   try {
     const dir = join14(state, run);
-    mkdirSync8(dir, { recursive: true });
+    mkdirSync9(dir, { recursive: true });
     appendFileSync(join14(dir, METRICS_FILE), `${JSON.stringify({ ts: secs(nowSecs()), ...fields })}
 `);
   } catch {
@@ -3262,7 +3284,7 @@ function setKeys(target, changes) {
 function boxDir(ctx, run, lane2, box) {
   check(box, NAME_RE, "box name");
   const d = join16(laneDir(ctx, run, lane2), "box", box);
-  mkdirSync9(d, { recursive: true });
+  mkdirSync10(d, { recursive: true });
   return d;
 }
 var MERGED_KEYS = ["status", "merge_sha", "pr"];
@@ -3348,7 +3370,7 @@ async function cmdNote(a, ctx) {
   if (FINISHED.has(status)) throw new CliError(`lane ${slug} is finished (${pyStr(status)}): no agent of it will read a note`);
   const budget = new LockBudget();
   const nd = join16(ld, "notes");
-  mkdirSync9(nd, { recursive: true });
+  mkdirSync10(nd, { recursive: true });
   const n = await budget.with(join16(nd, ".lock"), () => {
     const next = globSorted(nd, "*.json").length + 1;
     writeAtomic(join16(nd, `${next}.json`), pyJson({ n: next, text, ts: nowRounded() }));
@@ -3535,7 +3557,7 @@ async function cmdAgents(a, ctx) {
   }
   const given = pyTruthy(a.dir) ? a.dir : null;
   const root = given !== null ? resolvePath(given, ctx.cwd) : join17(ctx.config.needRepo(), ".claude", "agents");
-  mkdirSync10(root, { recursive: true });
+  mkdirSync11(root, { recursive: true });
   const done = { installed: [], updated: [], unchanged: [], kept: [] };
   const recordFile = join17(root, ".lanewright-agents.json");
   const record = { ...asObj(readJson(recordFile, {})) };
@@ -3680,7 +3702,7 @@ async function cmdEngine(a, ctx) {
 }
 
 // src/cli/exec.ts
-import { closeSync as closeSync2, fstatSync, mkdirSync as mkdirSync11, openSync as openSync2, readFileSync as readFileSync9, readSync, readdirSync as readdirSync5, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { closeSync as closeSync2, fstatSync, mkdirSync as mkdirSync12, openSync as openSync2, readFileSync as readFileSync9, readSync, readdirSync as readdirSync5, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { join as join20, resolve as resolve4 } from "node:path";
 var TAIL_LINES = 40;
 var TAIL_BYTES = 4096;
@@ -3785,7 +3807,7 @@ async function cmdExec(a, ctx) {
   const limit = typeof ex.perLane === "number" ? ex.perLane : null;
   const lane2 = laneDir(ctx, a.run, slug);
   const dir = join20(lane2, "exec");
-  mkdirSync11(dir, { recursive: true });
+  mkdirSync12(dir, { recursive: true });
   const used = () => callsOf(dir).filter((c) => c.executor === name);
   if (limit !== null && used().length >= limit) {
     return refuse(ctx, slug, `executor ${name} is at its limit of ${limit} call(s) for lane ${slug}: do the rest yourself`, { calls: used().length, limit });
@@ -3832,7 +3854,7 @@ async function cmdExec(a, ctx) {
 }
 
 // src/cli/job.ts
-import { mkdirSync as mkdirSync12, readFileSync as readFileSync10, statSync as statSync3 } from "node:fs";
+import { mkdirSync as mkdirSync13, readFileSync as readFileSync10, statSync as statSync3 } from "node:fs";
 import { join as join21 } from "node:path";
 import { setTimeout as sleep7 } from "node:timers/promises";
 var DEFAULT_WAIT = 270;
@@ -3859,7 +3881,7 @@ async function start(a, ctx) {
   const worktree = join21(worktreesRoot(ctx), review ? reviewWorktreeName(slug) : laneWorktreeName(slug));
   if (!exists(join21(worktree, ".git"))) return refuse2(ctx, slug, `lane ${slug} has no worktree at ${worktree}: run lw worktree first`);
   const dir = jobsDir(ctx, a.run, slug);
-  mkdirSync12(dir, { recursive: true });
+  mkdirSync13(dir, { recursive: true });
   return new LockBudget().with(join21(dir, ".jobs.lock"), async () => {
     const taken = numbers(dir);
     for (const n2 of taken) {
@@ -3927,7 +3949,7 @@ async function cmdJob(a, ctx) {
 
 // src/cli/gates.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
-import { mkdirSync as mkdirSync13, readFileSync as readFileSync11, rmSync as rmSync7 } from "node:fs";
+import { mkdirSync as mkdirSync14, readFileSync as readFileSync11, rmSync as rmSync7 } from "node:fs";
 import { join as join23 } from "node:path";
 import { setTimeout as sleep8 } from "node:timers/promises";
 
@@ -4047,7 +4069,7 @@ async function ciFailed(a, ctx, failed) {
   const heldFile = join23(d, `base-red-${a.head.slice(0, 12)}.json`);
   const runs = failed.map((f) => `${pyStr(f.name)}:${pyStr(f.job_id)}`);
   if (waits) {
-    mkdirSync13(d, { recursive: true });
+    mkdirSync14(d, { recursive: true });
     writeAtomic(heldFile, pyJson({ runs }));
     return { state: "base_red", failed, base_red: onBase, base: { branch: base, sha: red.get(onBase[0]) }, notes: `red on ${base} too: ${onBase.join(", ")}` };
   }
@@ -4088,7 +4110,7 @@ async function gateClosing(a, ctx) {
 ${message}`, repo));
   if (!inMessage.length) return { state: "pass" };
   const d = join23(laneDir(ctx, a.run, lane2), "gates");
-  mkdirSync13(d, { recursive: true });
+  mkdirSync14(d, { recursive: true });
   const args = Object.entries({ commit_title: title, commit_message: message }).map(([field, text]) => {
     const f = join23(d, `${CLOSING_GATE}-${a.head.slice(0, 12)}.${field}`);
     writeAtomic(f, defuse(text, repo, new Set(inMessage)));
@@ -4107,7 +4129,7 @@ async function gateLocal(a, ctx, g, start2) {
   const lane2 = a.lane;
   const head = a.head;
   const d = join23(laneDir(ctx, a.run, lane2), "gates");
-  mkdirSync13(d, { recursive: true });
+  mkdirSync14(d, { recursive: true });
   const key = `${check(g.name, NAME_RE, "gate name")}-${head.slice(0, 12)}`;
   const resF = join23(d, `${key}.json`);
   const logF = join23(d, `${key}.log`);
@@ -4121,7 +4143,7 @@ async function gateLocal(a, ctx, g, start2) {
       if (r.rc === 0) return { state: "pass" };
       const tail = readLines(logF).slice(-80);
       const ci = join23(laneDir(ctx, a.run, lane2), "ci");
-      mkdirSync13(ci, { recursive: true });
+      mkdirSync14(ci, { recursive: true });
       const f = join23(ci, `gate-${key}.md`);
       const rc = Object.hasOwn(r, "rc") ? pyStr(r.rc) : "None";
       writeAtomic(f, `# Gate ${pyStr(g.name)} failed at ${head}
@@ -4220,7 +4242,7 @@ async function startEarly(a, ctx, specs) {
   if (!ctx.config.earlyGates) throw new CliError("--early needs profile earlyGates");
   if (specs.some((g) => g.kind !== "local")) throw new CliError("--early takes local gates only");
   const d = join23(laneDir(ctx, a.run, a.lane), "gates");
-  mkdirSync13(d, { recursive: true });
+  mkdirSync14(d, { recursive: true });
   const started = await new LockBudget().with(gateLock(ctx, a.run), async () => {
     const old = asObj(readJson(earlyDriver(d), {}));
     if (old.head === a.head && pidAlive(old.pid, old.started)) return false;
@@ -5349,7 +5371,7 @@ async function cmdMetrics(a, ctx) {
 }
 
 // src/cli/profile.ts
-import { mkdirSync as mkdirSync14, readFileSync as readFileSync13 } from "node:fs";
+import { mkdirSync as mkdirSync15, readFileSync as readFileSync13 } from "node:fs";
 import { basename as basename6, dirname as dirname8, isAbsolute as isAbsolute2, join as join25 } from "node:path";
 var isObj4 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function readText2(path) {
@@ -5591,7 +5613,7 @@ async function cmdProfile(a, ctx) {
   }
   if (a.write) {
     const st = prof.state;
-    mkdirSync14(st, { recursive: true });
+    mkdirSync15(st, { recursive: true });
     writeAtomic(join25(st, "profile.json"), pyJson(prof, 1));
   }
   out(ctx, a.quiet ? { ok: true, state: prof.state, cli: prof.cli } : prof);

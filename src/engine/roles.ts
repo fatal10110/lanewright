@@ -119,24 +119,45 @@ export async function workerMain(ctx: RunContext) {
   const exits: any = [] // implementation agents still ending after their lane returned
   let finished = false
   let fails = 0
+  // Running lanes whose review agent returned held: their merge waits for a green base. Held lanes
+  // leave no slot for the base fix, so with every slot taken one claim for it alone goes beyond
+  // them (lw claim --base-fix). A held lane's new review agent starts once that claim answered, or
+  // once the fix it granted ended: meanwhile the fix has the held agent's place.
+  const held = new Set<string>()
+  let wantFix = false
+  const resumes: (() => void)[] = []
+  const resumeAll = () => resumes.splice(0).forEach(f => f())
+  const beyondHeld = () => wantFix && !finished && !ctx.STOPPING && active.size >= LANES && active.size - held.size < LANES
+  let wake = () => {}
+  let woken: Promise<void>
+  const sleep = () => { woken = new Promise<void>(r => { wake = () => { r(); sleep() } }) }
+  sleep()
+  const onHeld = (slug: string) => new Promise<void>(resolve => {
+    held.add(slug)
+    wantFix = true
+    if (!beyondHeld()) return resolve()
+    resumes.push(resolve)
+    wake()
+  })
   log(`worker ${TRACK}: claiming lanes, ${LANES} at a time`)
   // The claim in flight. With lanes running it polls for WAIT_CALLS waits (one agent per
   // WAIT_CALLS x WAIT_SECS while nothing is claimable) and the loop races it against the lanes; a
   // lane that ends meanwhile is reported by a short agent, never by a second claim (two claims of
   // one worker could be granted the same lane). `claimed` is its answer once it returned.
   let claim: Promise<any> | null = null
-  let claimed: { c: any, sent: any, sentFinals: Final[] } | null = null
+  let claimed: { c: any, sent: any, sentFinals: Final[], baseFix: boolean } | null = null
   const reports = new Set<Promise<any>>() // short agents reporting lanes that ended during a claim
   let reportFails = 0 // report agents that failed in a row: the second one gives up on --done
   for (;;) {
-    if (!claim && !finished && !ctx.STOPPING && active.size < LANES) {
+    const baseFix = beyondHeld()
+    if (!claim && !finished && !ctx.STOPPING && (active.size < LANES || baseFix)) {
       // Lanes that finish while this call runs land in `done` again; only what it carries is cleared.
       const sent: any = done
       const sentFinals = finals
       done = []
       finals = []
-      claim = agentAs(ctx, 'coord', claimPrompt(ctx, sent, WAIT_CALLS, [...active.keys()], sentFinals), { label: 'claim', phase: 'Coordinate', model: M.coord, schema: CLAIM_SCHEMA })
-        .then(c => { claimed = { c, sent, sentFinals }; return c })
+      claim = agentAs(ctx, 'coord', claimPrompt(ctx, sent, WAIT_CALLS, [...active.keys()], sentFinals, baseFix), { label: 'claim', phase: 'Coordinate', model: M.coord, schema: CLAIM_SCHEMA })
+        .then(c => { claimed = { c, sent, sentFinals, baseFix }; return c })
     }
     if (claim) {
       await Promise.race([claim, ...active.values(), ...reports])
@@ -171,11 +192,14 @@ export async function workerMain(ctx: RunContext) {
         }
         continue
       }
-      const { c, sent, sentFinals } = claimed as { c: any, sent: any, sentFinals: Final[] }
+      const { c, sent, sentFinals, baseFix: forFix } = claimed as { c: any, sent: any, sentFinals: Final[], baseFix: boolean }
       claim = null
       claimed = null
       reportFails = 0
       const L = grantedLane(c)
+      // Held lanes waiting on a --base-fix claim: until the lane it started ends, else no longer.
+      const behind = forFix && L ? resumes.splice(0) : []
+      resumeAll()
       if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} without its grant for this worker and epoch${c.done || c.stop ? ' and says it is done' : ''}: not started`)
       if (!c || !(L || c.stop || c.done || c.wait)) {
         // No answer, or one this worker cannot use (an unknown or ungranted lane): report the lanes
@@ -191,10 +215,12 @@ export async function workerMain(ctx: RunContext) {
           const lane: any = Object.assign({ wave: '-' }, L)
           // A retried lane resumes, whatever it ended with; the saved status picks laneModels' escalate.
           if (prev && c.retried) { lane.retriedFrom = prev.status; prev.status = 'active' }
-          active.set(L.slug, lifecycle(ctx, lane, prev, !!c.retried, true)
+          active.set(L.slug, lifecycle(ctx, lane, prev, !!c.retried, true, ctx.BASE_FIX ? onHeld : undefined)
             .catch(e => ({ slug: L.slug, status: 'failed', notes: String(e) }))
             .then(r => {
               active.delete(L.slug)
+              held.delete(L.slug)
+              behind.forEach(f => f())
               results.push(r)
               done.push(`${r.slug}=${r.status}`)
               if (r.final) finals.push({ slug: r.slug, data: r.final })
@@ -205,7 +231,9 @@ export async function workerMain(ctx: RunContext) {
           continue
         }
         if (c.stop) ctx.STOPPING = true
-        if (c.stop || c.done) {
+        // --base-fix answers done when it has nothing beyond the held lanes, not when the run is done.
+        if (forFix && c.done && !c.stop) wantFix = false
+        else if (c.stop || c.done) {
           finished = true
           if ((c.waiting_owner || []).length) log(`worker ${TRACK}: waiting for an owner-approved dep: ${c.waiting_owner.join(', ')}`)
           if ((c.waiting_on || []).length) log(`worker ${TRACK}: waiting for an overlapping lane to land: ${c.waiting_on.join('; ')}`)
@@ -219,7 +247,9 @@ export async function workerMain(ctx: RunContext) {
     // No claim comes before the next lane ends (none left, stopping, or every slot busy): a final
     // cannot wait for one, or its implementation agent idles until then.
     await deliverFinals(ctx, finals, finals.splice(0))
-    await Promise.race(active.values())
+    if (beyondHeld()) continue
+    resumeAll() // no claim is coming that a held lane could wait for
+    await Promise.race([...active.values(), woken!])
   }
   // The reports under way land before the finish agent reads `done` and `finals`.
   await Promise.all([...reports])

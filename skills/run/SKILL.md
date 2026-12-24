@@ -24,7 +24,8 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
 - **worker** (one Workflow per worker; for a dependency-graph plan) claims the next ready lane
   (`lw claim`: its deps merged, no `hot` or `touches` overlap with a running lane or with an unmerged
   lane that has a PR or a pushed head; such a lane waits for a later epoch, never skipped; no new lane
-  while the base branch is red, except one marked `fixesBase`) and runs it, until
+  while the base branch is red, except one marked `fixesBase`, which starts even when lanes held for
+  the red base fill every slot) and runs it, until
   nothing is left. One coordinator agent runs between two lanes: it delivers the finished lane's
   final message, reports the lane (`--done`) and claims the next. While a lane runs and a slot is free, one claim agent keeps polling for the next lane
   for up to `WAIT_CALLS` x `WAIT_SECS` (about 57 minutes at the defaults) instead of one agent per wait;
