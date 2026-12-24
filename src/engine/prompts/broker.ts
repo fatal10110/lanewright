@@ -4,6 +4,7 @@ import { CLOSING_GATE } from '../../shared/names.ts'
 import { lw } from '../lw.ts'
 import { BOOKKEEPING } from './coord.ts'
 import { DELIVER_WRITES, HELPER_READS } from '../../shared/protocol.ts'
+import { SCRATCH } from './common.ts'
 
 // One take agent polls up to TAKE_CALLS times (WAIT_SECS each) before it returns, so an idle broker
 // pays one agent's context per TAKE_CALLS x WAIT_SECS instead of one per poll. --ack names the ids the
@@ -35,7 +36,10 @@ export function helperPrompt(c: RunConfig, ev: any) {
   const { RUNDIR, HELPERS_DEF } = c
   const file = `${RUNDIR}/requests/taken/${ev.id}.json`
   const h = HELPERS_DEF[ev.type] || {}
+  // Per request: two helpers of one lane can run at once.
+  const scratch = SCRATCH(c, String(ev.from).split('/')[0], ev.id)
   return `Helper request ${ev.id} from ${ev.from}. ${HELPER_READS} ${file} with the Read tool; its "question" field is your task and its "worktree" field is the requester's worktree. ${fill(c, h.task) || `You are the ${ev.type} helper: ${fill(c, h.describe)} Work read-only: never edit, commit or push.`}
+${scratch}
 Your final message is delivered verbatim to the requester: lead with the answer, cite file:line evidence, say what is confirmed versus inferred.`
 }
 
@@ -90,7 +94,8 @@ This request came from the owner's approval (${slug}/owner): no lane agent waits
   const head = `You are the ${LOCAL ? 'merge' : 'CI and merge'} agent for lane "${slug}" (${about}) in ${GH_REPO}. Read the request file ${file} with the Read tool: its "question" field is a JSON object {"pr": <number>, "head": "<sha the reviewer or the owner approved>"}.${prField} ${how === 'gate' ? `The lane passed review; it lands only on the owner's explicit approval, so you never merge it: run its gates and answer ready when they pass${LOCAL ? '' : ' (or merged, if the PR already landed: step 1)'}.` : how === 'owner' ? 'The owner explicitly approved this head; the user authorized merging owner-approved lanes by starting the run.' : `The lane passed review with no action required, and the user explicitly authorized ${MODE === 'pr-only' ? 'gating' : 'merging'} lanes that passed this review loop by starting the run.`} Be mechanical: you never edit code, never resolve conflicts and never run tests yourself (the gates run the checks).
 Every Bash call to ${MB} uses timeout 600000${LOCAL ? '' : '; every gh call uses timeout 300000 and up to two retries on HTTP 401 or a network error'}. You answer exactly once, at the end, with:
   ${lw.answer(c, { id: ev.id, text: "'<json object>'" })}
-where the object is {"status":"${statuses}","merge_sha":"","file":"","head":"","notes":""} (no single quotes inside).${ownerNote}`
+where the object is {"status":"${statuses}","merge_sha":"","file":"","head":"","notes":""} (no single quotes inside).${ownerNote}
+${SCRATCH(c, slug, 'merge')}`
   // updateBranch 'required': merge a branch that is only behind, and update it when GitHub asks to.
   const required = UPDATE_BRANCH === 'required'
   const update = `gh api -X PUT repos/${GH_REPO}/pulls/<pr>/update-branch -f expected_head_sha=<head>, then pr-state again until the head changes (at most 5 tries, ${lw.pause(c, { secs: 20 })} between them), then go back to step 1 for the new head, which must pass its check. A 422 whose message names a merge conflict: answer conflict with that message in notes.`

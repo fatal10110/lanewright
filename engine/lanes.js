@@ -296,6 +296,7 @@ ${lane}`;
     return Object.assign(cfg, initialState(cfg), { rt });
   }
   var LANE_DIR = (c, slug) => `${c.RUNDIR}/lanes/${slug}`;
+  var SCRATCH_DIR = (c, slug, name) => `${LANE_DIR(c, slug)}/scratch/${name}`;
   var BRANCH = (c, L) => L.branch || laneBranch(c.P.branch || DEFAULT_BRANCH, L.slug);
   var LWT = (c, L) => `${c.WT}/${laneWorktreeName(L.slug)}`;
   var sq = (obj) => JSON.stringify(obj).replace(/'/g, "\\u0027");
@@ -395,10 +396,12 @@ Types:
 ${c.HELPER_NAMES.map((n) => `- ${n}: ${fill(c, c.HELPERS_DEF[n].describe)}${c.HELPERS_DEF[n].perLane ? ` At most ${c.HELPERS_DEF[n].perLane} per lane: put everything in one question.` : ""}`).join("\n")}
 The call prints {"answer": ...}, or {"pending": true, "id": ...} (keep waiting with \`${lw.answerWait(c, { id: "<id>", wait: c.WAIT_SECS })}\`, or work on and check later with --wait 0), or {"error": ...} (broker down: do it inline), or {"stop": true} (the run is stopping: wrap up as your stop rule says). Add --nowait to fire a request and keep working. Answer inline when a search or a targeted read settles it in a few calls. Verify a helper's evidence paths before relying on them.
 ` : "";
-  var ENV = (c, L) => `
+  var SCRATCH = (c, slug, name) => `- Temporary files: ${SCRATCH_DIR(c, slug, name)}/ is your scratch directory and the only place for your temporary files, PR bodies, scripts and logs. Never use a shared name in /tmp or in the session's scratch directory: agents working at once overwrite each other's files. It is removed with the lane's worktrees after a merge, and kept otherwise.`;
+  var ENV = (c, L, role) => `
 Environment rules (all agents):
 - Repository: ${c.ROOT} is the primary checkout of GitHub ${c.GH_REPO} (base branch ${c.BASE}). Never write in the primary checkout; edits happen only in lane worktrees under ${c.WT}/, based on ${c.BASE_REF}. Your inherited cwd may be an unrelated worktree: ignore it and use absolute paths.
 - Working directory: start every shell call with \`cd <worktree> &&\` (the worktree ROOT, never a subdirectory) and write every path root-relative, or use \`git -C <worktree>\`. Tools are always called by the absolute paths in this prompt.
+${SCRATCH(c, L.slug, role)}
 - Never guess a path. When you do not know a file's location, find it in the same call (\`rg --files <dir> -g '<Name>*'\`). "No such file" means look it up, not try a variant.
 ${fill(c, c.T.env, L)}
 - GitHub: the gh CLI with REST calls (\`gh api repos/${c.GH_REPO}/...\`), Bash timeout 300000, up to two retries on HTTP 401 or a network error. gh porcelain (gh pr view/list/ready/checks, gh issue view/list) goes through GraphQL, which some environments refuse with HTTP 403 "GraphQL is not available": use the REST calls named here. Issues: \`gh api repos/${c.GH_REPO}/issues/<issue> --jq '{number,title,state,body,labels:[.labels[].name]}' and gh api repos/${c.GH_REPO}/issues/<issue>/comments --jq '.[]|{user:.user.login,created_at,body}'\`. A PR: \`gh api repos/${c.GH_REPO}/pulls/<pr> --jq '{number,state,draft,head:.head.sha,body}'\`. Review threads (list, resolve): \`gh api graphql\` where it is allowed; where GraphQL is refused, gh api repos/${c.GH_REPO}/pulls/<pr>/ccr/review_threads and gh api -X POST repos/${c.GH_REPO}/pulls/<pr>/ccr/comments/<comment id>/resolve. Read each issue once per agent and keep what you need in your notes or worklog.
@@ -748,7 +751,9 @@ Return the events (id, type, from only), timeout${helpers ? ", stop and helpers"
     const { RUNDIR, HELPERS_DEF } = c;
     const file = `${RUNDIR}/requests/taken/${ev.id}.json`;
     const h = HELPERS_DEF[ev.type] || {};
+    const scratch = SCRATCH(c, String(ev.from).split("/")[0], ev.id);
     return `Helper request ${ev.id} from ${ev.from}. ${HELPER_READS} ${file} with the Read tool; its "question" field is your task and its "worktree" field is the requester's worktree. ${fill(c, h.task) || `You are the ${ev.type} helper: ${fill(c, h.describe)} Work read-only: never edit, commit or push.`}
+${scratch}
 Your final message is delivered verbatim to the requester: lead with the answer, cite file:line evidence, say what is confirmed versus inferred.`;
   }
   function deliverPrompt(c, id, text) {
@@ -790,7 +795,8 @@ This request came from the owner's approval (${slug}/owner): no lane agent waits
     const head = `You are the ${LOCAL ? "merge" : "CI and merge"} agent for lane "${slug}" (${about}) in ${GH_REPO}. Read the request file ${file} with the Read tool: its "question" field is a JSON object {"pr": <number>, "head": "<sha the reviewer or the owner approved>"}.${prField} ${how === "gate" ? `The lane passed review; it lands only on the owner's explicit approval, so you never merge it: run its gates and answer ready when they pass${LOCAL ? "" : " (or merged, if the PR already landed: step 1)"}.` : how === "owner" ? "The owner explicitly approved this head; the user authorized merging owner-approved lanes by starting the run." : `The lane passed review with no action required, and the user explicitly authorized ${MODE === "pr-only" ? "gating" : "merging"} lanes that passed this review loop by starting the run.`} Be mechanical: you never edit code, never resolve conflicts and never run tests yourself (the gates run the checks).
 Every Bash call to ${MB} uses timeout 600000${LOCAL ? "" : "; every gh call uses timeout 300000 and up to two retries on HTTP 401 or a network error"}. You answer exactly once, at the end, with:
   ${lw.answer(c, { id: ev.id, text: "'<json object>'" })}
-where the object is {"status":"${statuses}","merge_sha":"","file":"","head":"","notes":""} (no single quotes inside).${ownerNote}`;
+where the object is {"status":"${statuses}","merge_sha":"","file":"","head":"","notes":""} (no single quotes inside).${ownerNote}
+${SCRATCH(c, slug, "merge")}`;
     const required = UPDATE_BRANCH === "required";
     const update = `gh api -X PUT repos/${GH_REPO}/pulls/<pr>/update-branch -f expected_head_sha=<head>, then pr-state again until the head changes (at most 5 tries, ${lw.pause(c, { secs: 20 })} between them), then go back to step 1 for the new head, which must pass its check. A 422 whose message names a merge conflict: answer conflict with that message in notes.`;
     const updateStep = required ? `2. Update: only when GitHub needs it, never for behind_by alone. It needs it when pr-state shows "mergeable_state": "behind"${landing === "squash" ? ", or when the merge call of step 4 says so" : ""}: ${update} "mergeable_state": "dirty": the branch conflicts with the base: answer conflict. "unknown" or null (GitHub is still computing it): ${lw.pause(c, { secs: 20 })} , then pr-state again (at most 5 tries, then continue). Anything else: continue without an update, even when behind_by > 0.` : `2. Update: only when pr-state shows behind_by > 0: ${update} behind_by 0: continue.`;
@@ -1075,7 +1081,7 @@ ${checkpointRules}
 - Skills: Read each SKILL.md once per agent and keep what you need in your notes; never re-read or \`cat\` it again.${impl || fixer && !LOCAL ? " " + SKILL_MCP : ""}
 ${IMPL_OVERRIDES(c, L)}
 ${HELPERS(c, L.slug, "impl")}
-${ENV(c, L)}${commitTrailer(c, laneModels(c, L).implModel, L) ? `- Your commit trailer: ${commitTrailer(c, laneModels(c, L).implModel, L)}
+${ENV(c, L, "impl")}${commitTrailer(c, laneModels(c, L).implModel, L) ? `- Your commit trailer: ${commitTrailer(c, laneModels(c, L).implModel, L)}
 ` : ""}${IMPL_ADVISOR(c, L, resume)}
 ${resume ? "\n" + RESUME + resume : ""}
 Return: status, pr_number, closes, summary (what changed, key files, decisions), followups_filed.`;
@@ -1102,7 +1108,7 @@ ${fill(c, T.brief, L) || `3. Code anchors (worktree-relative, with line numbers)
 5. Commands: the scoped test commands and the local gate (CHECKS).`}
 Write the brief as markdown, at most 250 lines: sections BLOCKER (only if any), Issues and tasks (requirements, acceptance, decisions already made in comments), References, Code anchors, Tests and commands, Open questions. Paths with line numbers; short excerpts (at most 15 lines) only where the exact text matters. Save it with one Bash call: cat > ${D}/brief.md <<'EOF_BRIEF' ... EOF_BRIEF (mkdir -p ${D} first). Your final message is the brief itself, verbatim.
 STOP: once the run is stopping (or draining), ${MB} calls print "stop": true.${STOP_TOOLS(c, L)} When you see it, do nothing more and make your final message exactly STOP.
-${ENV(c, L)}`;
+${ENV(c, L, "brief")}`;
   }
   function reviewerPrompt(c, L, resume, roundLimit, hasBrief = false) {
     const { BASE, GH_REPO, LOCAL, MAX_IDLE_MIN, MODE, REVIEW_CI_FIXES, T, WT } = c;
@@ -1155,7 +1161,7 @@ ${LOCAL ? "" : `   ${MERGED_OUTSIDE}; the merge agent recorded it): send final {
 - recv or answer-wait printing "stop": true: return status stopped (no final message).
 ${REVIEW_OVERRIDES(c, L)}
 ${HELPERS(c, L.slug, "review")}
-${ENV(c, L)}
+${ENV(c, L, "review")}
 ${resume ? "\n" + RESUME + resume : ""}
 Return: status, pr_number, rounds, merge_sha, summary.`;
   }

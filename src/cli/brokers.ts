@@ -14,7 +14,7 @@ import type { Args } from './args.ts'
 import { readBaseRed, refreshBaseRed } from './basered.ts'
 import { CliError } from './errors.ts'
 import { exists, listSorted, readJson, otherBoot, readStdin, touchAlive, writeAtomic } from './fsx.ts'
-import { check, out, runDir, stopRequested } from './io.ts'
+import { check, out, runDir, scratchDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { recoverableLanes, runEnded, tracksFinished } from './coord.ts'
 import { allStates, asObj, isObj } from './mailbox.ts'
@@ -297,6 +297,9 @@ export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
       }
       // Another broker of this kind may have taken it first.
       if (!moveIfThere(p, join(reqDir(ctx, a.run, 'taken'), basename(p)))) continue
+      // The agent that serves it has no lw worktree step: its scratch directory is made here.
+      const lane = String(ev.from).split('/')[0]!
+      if (fullmatch(SLUG_RE, lane)) scratchDir(ctx, a.run, lane, a.broker === 'merge' ? 'merge' : String(ev.id))
       events.push({ id: ev.id, type: ev.type, from: ev.from, worktree: Object.hasOwn(ev, 'worktree') ? ev.worktree : '', question: ev.question })
     }
     if (events.length) {

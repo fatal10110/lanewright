@@ -54,7 +54,7 @@ ${checkpointRules}
 - Skills: Read each SKILL.md once per agent and keep what you need in your notes; never re-read or \`cat\` it again.${impl || (fixer && !LOCAL) ? ' ' + SKILL_MCP : ''}
 ${IMPL_OVERRIDES(c, L)}
 ${HELPERS(c, L.slug, 'impl')}
-${ENV(c, L)}${commitTrailer(c, laneModels(c, L).implModel, L) ? `- Your commit trailer: ${commitTrailer(c, laneModels(c, L).implModel, L)}\n` : ''}${IMPL_ADVISOR(c, L, resume)}
+${ENV(c, L, 'impl')}${commitTrailer(c, laneModels(c, L).implModel, L) ? `- Your commit trailer: ${commitTrailer(c, laneModels(c, L).implModel, L)}\n` : ''}${IMPL_ADVISOR(c, L, resume)}
 ${resume ? '\n' + RESUME + resume : ''}
 Return: status, pr_number, closes, summary (what changed, key files, decisions), followups_filed.`
 }
@@ -82,7 +82,7 @@ ${fill(c, T.brief, L) || `3. Code anchors (worktree-relative, with line numbers)
 5. Commands: the scoped test commands and the local gate (CHECKS).`}
 Write the brief as markdown, at most 250 lines: sections BLOCKER (only if any), Issues and tasks (requirements, acceptance, decisions already made in comments), References, Code anchors, Tests and commands, Open questions. Paths with line numbers; short excerpts (at most 15 lines) only where the exact text matters. Save it with one Bash call: cat > ${D}/brief.md <<'EOF_BRIEF' ... EOF_BRIEF (mkdir -p ${D} first). Your final message is the brief itself, verbatim.
 STOP: once the run is stopping (or draining), ${MB} calls print "stop": true.${STOP_TOOLS(c, L)} When you see it, do nothing more and make your final message exactly STOP.
-${ENV(c, L)}`
+${ENV(c, L, 'brief')}`
 }
 
 export function reviewerPrompt(c: RunConfig, L: any, resume: any, roundLimit: any, hasBrief = false) {
@@ -138,7 +138,7 @@ ${LOCAL ? '' : `   ${MERGED_OUTSIDE}; the merge agent recorded it): send final {
 - recv or answer-wait printing "stop": true: return status stopped (no final message).
 ${REVIEW_OVERRIDES(c, L)}
 ${HELPERS(c, L.slug, 'review')}
-${ENV(c, L)}
+${ENV(c, L, 'review')}
 ${resume ? '\n' + RESUME + resume : ''}
 Return: status, pr_number, rounds, merge_sha, summary.`
 }

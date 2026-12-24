@@ -35,8 +35,8 @@ starts with `@` is replaced by the content of that file, relative to `.lanewrigh
 | --- | --- | --- |
 | `repo` | required | GitHub `owner/name` the PRs go to |
 | `root` | `.` | the git checkout lane worktrees are cut from (the primary checkout; agents never write in it) |
-| `worktrees` | `<root>-worktrees` | where lane (`wf-<slug>`), review (`review-<slug>`) and local-gate (`gate-<lane>`) worktrees live; `lw worktree <lane> --remove` removes all three |
-| `state` | `<worktrees>/.lanewright` | run state: `<state>/<run>/` per run, `<state>/profile.json`; must be on a local filesystem (the CLI locks with SQLite exclusive transactions, which take POSIX `fcntl` locks) |
+| `worktrees` | `<root>-worktrees` | where lane (`wf-<slug>`), review (`review-<slug>`) and local-gate (`gate-<lane>`) worktrees live; `lw worktree <lane> --remove` removes all three, and the lane's scratch directories with them |
+| `state` | `<worktrees>/.lanewright` | run state: `<state>/<run>/` per run, `<state>/profile.json`. Each agent that writes files has its own directory for temporary files, `<run>/lanes/<slug>/scratch/<role>/` (`impl`, `brief`, `review`, `merge`; a helper's is named by its request id), removed once the lane merged and its worktrees are removed, kept otherwise; must be on a local filesystem (the CLI locks with SQLite exclusive transactions, which take POSIX `fcntl` locks) |
 | `base` | `main` | the branch lanes start from and merge into |
 | `branch` | `wf/{slug}` | a lane's branch; a lane's own `branch` wins |
 | `branchPattern` | none | a JavaScript regular expression (`RegExp`) every lane branch must match in full (`lw validate`). `lw profile` refuses the Python-only forms by name, since JavaScript would read them differently: `(?P<name>…)` (write a plain group `(…)`), `\A`, `\Z` and `\z` (drop them: the match is already whole), inline flags such as `(?i)`, `(?#…)` comments, and `{,n}` (write `{0,n}`) |
