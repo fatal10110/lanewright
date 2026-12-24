@@ -105,3 +105,14 @@ test('answer-wait does not say "held" once the base fix is claimed', (t) => {
   writeJson(join(c.state, 'r', 'requests', 'taken', 'a-review-1.json'), { id: 'a-review-1', type: 'merge', from: 'a/review', question: '{}' })
   assert.equal(c.cli(['answer-wait', '--run', 'r', '--id', 'a-review-1', '--wait', '0']).held, undefined)
 })
+
+test('"held" goes by the claims of the held lane\'s epoch', (t) => {
+  for (const [epoch, done, held] of [['e0', false, true], ['e0', true, true], ['e1', true, undefined]] as const) {
+    const c = new RedCase(t)
+    assert.equal(c.claim().lane, 'a')
+    hold(c)
+    writeJson(join(c.state, 'r', 'lanes', 'fix', 'state.json'), { status: 'failed', claim: { worker: 'w1', epoch, done } })
+    writeJson(join(c.state, 'r', 'requests', 'taken', 'a-review-1.json'), { id: 'a-review-1', type: 'merge', from: 'a/review', question: '{}' })
+    assert.equal(c.cli(['answer-wait', '--run', 'r', '--id', 'a-review-1', '--wait', '0']).held, held, `${epoch} ${done}`)
+  }
+})

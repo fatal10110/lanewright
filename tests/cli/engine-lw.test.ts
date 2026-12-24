@@ -68,6 +68,7 @@ const CASES: Case[] = [
   ['finishTrack', lw.finishTrack(C, { epoch: '2', track: 't1' }), { cmd: 'finish-track', epoch: '2', track: 't1' }],
   ['claim', lw.claim(C, { worker: 'w1', epoch: '1', retry: ['beta'], holding: '-', done: ['alpha=merged', 'gamma=failed'], wait: 570 }),
     { cmd: 'claim', worker: 'w1', retry: 'beta', holding: '-', done: 'alpha=merged,gamma=failed', record_only: false }],
+  ['claim', lw.claim(C, { worker: 'w1', epoch: '1', holding: 'beta', baseFix: true, wait: 570 }), { cmd: 'claim', holding: 'beta', base_fix: true }],
   ['claim', lw.claim(C, { worker: 'w1', epoch: '1', done: ['alpha=merged'], recordOnly: true, wait: 0 }), { record_only: true, holding: null, wait: 0 }],
   ['releaseWorker', lw.releaseWorker(C, { worker: 'w1', epoch: '1' }), { cmd: 'release-worker', worker: 'w1' }],
   ['worktree', lw.worktree(C, { lane: 'alpha', branch: 'wf/alpha' }), { cmd: 'worktree', branch: 'wf/alpha', review: false, remove: false }],

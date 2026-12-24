@@ -3082,11 +3082,12 @@ function tellHeld(ctx, run, rid, from) {
   if (role !== "review" || !readBaseRed(ctx, run)?.waiting.includes(lane2)) return false;
   const told = join13(runDir(ctx, run), "held-told", rid);
   if (exists(told)) return false;
+  const state = (slug) => asObj(readJson(join13(runDir(ctx, run), "lanes", String(slug), "state.json"), {}));
+  const { epoch: epoch2 } = asObj(state(lane2).claim);
   const startable = planLanes(runPlan(ctx, run)).map(asObj).some((l) => {
     if (l.fixesBase !== true) return false;
-    const st = asObj(readJson(join13(runDir(ctx, run), "lanes", String(l.slug), "state.json"), {}));
-    const claimed = isObj2(st.claim) && !st.claim.done;
-    return !claimed && !SATISFIED.has(st.status);
+    const st = state(l.slug);
+    return !(isObj2(st.claim) && pyEq(st.claim.epoch, epoch2)) && !SATISFIED.has(st.status);
   });
   if (!startable) return false;
   mkdirSync8(join13(runDir(ctx, run), "held-told"), { recursive: true });

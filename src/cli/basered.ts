@@ -16,7 +16,7 @@ import { checkSummary, ghApi, ghRepo, isGhFailure } from './github.ts'
 import { runDir } from './io.ts'
 import type { Ctx } from './io.ts'
 import { asObj, isObj } from './mailbox.ts'
-import { pyJson, pyStr } from './pycompat.ts'
+import { pyEq, pyJson, pyStr } from './pycompat.ts'
 import { LockBudget, nowSecs } from './wait.ts'
 
 /** How many base commits are searched for a check's latest finished run. */
@@ -53,7 +53,7 @@ export function readBaseRed(ctx: Ctx, run: unknown): BaseRed | null {
 
 /**
  * Whether the review agent waiting on this merge request is to be told its lane is held: the lane
- * waits for a green base and the plan's base fix is not running or landed, so it may need the
+ * waits for a green base and the plan's base fix can still be claimed, so it may need the
  * lane's worker slot. True once per request: the agent that takes over waits on.
  */
 export function tellHeld(ctx: Ctx, run: unknown, rid: string, from: unknown): boolean {
@@ -61,11 +61,14 @@ export function tellHeld(ctx: Ctx, run: unknown, rid: string, from: unknown): bo
   if (role !== 'review' || !readBaseRed(ctx, run)?.waiting.includes(lane!)) return false
   const told = join(runDir(ctx, run), 'held-told', rid)
   if (exists(told)) return false
+  const state = (slug: unknown) => asObj(readJson(join(runDir(ctx, run), 'lanes', String(slug), 'state.json'), {}))
+  // lw claim grants a lane once per epoch: a claim of the held lane's epoch, running or ended, rules
+  // the fix out; an older one was left by an earlier launch.
+  const { epoch } = asObj(state(lane).claim)
   const startable = planLanes(runPlan(ctx, run)).map(asObj).some((l) => {
     if (l.fixesBase !== true) return false
-    const st = asObj(readJson(join(runDir(ctx, run), 'lanes', String(l.slug), 'state.json'), {}))
-    const claimed = isObj(st.claim) && !st.claim.done
-    return !claimed && !SATISFIED.has(st.status as string)
+    const st = state(l.slug)
+    return !(isObj(st.claim) && pyEq(st.claim.epoch, epoch)) && !SATISFIED.has(st.status as string)
   })
   if (!startable) return false
   mkdirSync(join(runDir(ctx, run), 'held-told'), { recursive: true })
