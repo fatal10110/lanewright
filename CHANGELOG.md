@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.10
+
+### Added
+- **Each agent gets a scratch directory of its own (#193).** Agents of different lanes used to pick the same
+  temporary file names, so one PR opened with another lane's description and a review script was overwritten. The
+  implementation, brief, review, merge and helper agents are now each told a directory,
+  `<state>/<run>/lanes/<slug>/scratch/<role or request id>/`, as the only place for temporary files, PR bodies,
+  scripts and logs. `lw worktree` and `lw take` create it; it is removed with the lane's worktrees after a merge and
+  kept otherwise.
+
+### Fixed
+- **A base-fix lane starts even when held lanes fill every worker slot (#182).** While the base branch was red, lanes
+  waiting for green kept their slots, so with one worker the plan's `fixesBase` lane was never claimed. A review agent
+  whose merge request is held now returns `held`, and its worker makes one extra claim, `lw claim --base-fix`, which
+  grants only the `fixesBase` lane, only while the base is red, under the usual overlap rules.
+- **Simulation scenario 66 no longer depends on how fast `lw` starts (#196).** It failed on slow CI runners.
+
 ## 0.6.9
 
 ### Added
