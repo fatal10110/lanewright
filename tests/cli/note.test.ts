@@ -1,13 +1,13 @@
 // lw note: an operator message to a running lane's implementation and review agents.
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { main } from '../../src/cli/main.ts'
 
 function world() {
-  const state = mkdtempSync(join(tmpdir(), 'lw-note-'))
+  const state = realpathSync(mkdtempSync(join(tmpdir(), 'lw-note-')))
   const lw = async (...argv: string[]) => {
     let stdout = ''
     let stderr = ''
