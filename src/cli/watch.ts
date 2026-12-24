@@ -14,7 +14,7 @@ import { out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { runEnded } from './coord.ts'
 import { blockerStatus } from './plan.ts'
-import { allStates, asObj, unclaimed } from './mailbox.ts'
+import { advisorUnavailable, allStates, asObj, unclaimed } from './mailbox.ts'
 import type { Obj } from './mailbox.ts'
 import { pyGet, pyJson, pySortKeys, pyStr } from './pycompat.ts'
 import { LockBudget, nowSecs, poll, waitSecs } from './wait.ts'
@@ -99,7 +99,8 @@ function diff(ctx: Ctx, run: unknown, states: ReadonlyArray<[string, Obj]>, curs
  * Wait up to --wait seconds for a lane to reach a status other than active/claimed, an active lane to
  * get its first PR, a lane to wait on an unmerged holder (lw status's waits_on), a merge request answered retry because
  * its merge agent did not answer or failed (event merge_retry; an active lane's status does not change), the base branch
- * to turn red (event base_red, once per spell, no lane), or the run to end;
+ * to turn red (event base_red, once per spell, no lane), a lane to record that it has no advisor tool
+ * (event advisor_unavailable, once per run), or the run to end;
  * print {changes, ended, timeout} once. The first call reports every lane already past active.
  */
 export async function cmdWatch(a: Args, ctx: Ctx): Promise<void> {
@@ -116,6 +117,15 @@ export async function cmdWatch(a: Args, ctx: Ctx): Promise<void> {
       if (red) {
         next['@base_red'] = red.since
         if (cursor['@base_red'] !== red.since) changes.unshift({ event: 'base_red', base: red.base, commit: red.sha, checks: red.checks, waiting: red.waiting })
+      }
+      // One event per run, ever: the flag stays in the cursor after the lanes are gone.
+      if (cursor['@advisor']) next['@advisor'] = true
+      else {
+        const lanes = advisorUnavailable(states)
+        if (lanes.length) {
+          next['@advisor'] = true
+          changes.push({ event: 'advisor_unavailable', lanes })
+        }
       }
       const ended = runEnded(ctx, a.run, new Map(states))
       // Store every difference, not only the reported ones: a lane that went back to active (or whose

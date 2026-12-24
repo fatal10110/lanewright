@@ -280,6 +280,11 @@ export function allStates(ctx: Ctx, run: unknown): [string, Obj][] {
   return res
 }
 
+/** The lanes whose implementation agent recorded that it had no advisor tool (lw state --set advisor=unavailable). */
+export function advisorUnavailable(states: ReadonlyArray<[string, Obj]>): string[] {
+  return states.filter(([, v]) => v.advisor === 'unavailable').map(([k]) => k)
+}
+
 /**
  * A lane no worker ever claimed: its state holds only what lw claim records for a lane that waits
  * on an overlap (waits_on). It is not under way, so it has no status line (and no previous state).
@@ -303,7 +308,8 @@ export function statusLine(slug: string, st: Obj): string {
 /**
  * Every lane's status line; with a plan, also the lane each unfinished lane waits on (an overlap
  * with a running lane or an open PR, recorded by lw claim) and the paths a lane changed outside its
- * declared touches (recorded by lw touched). base_red: the base branch is red (basered.ts).
+ * declared touches (recorded by lw touched). advisor_unavailable: how many lanes recorded that they
+ * had no advisor tool. base_red: the base branch is red (basered.ts).
  */
 export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
   const states = allStates(ctx, a.run)
@@ -324,6 +330,8 @@ export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
   }
   if (Object.keys(waitsOn).length) res.waits_on = waitsOn
   if (Object.keys(outside).length) res.outside_touches = outside
+  const noAdvisor = advisorUnavailable(states).length
+  if (noAdvisor) res.advisor_unavailable = noAdvisor
   // A broker that ended on its own (lw retire) and has not been relaunched: its reason, by broker.
   const retired: Obj = {}
   for (const f of globSorted(runDir(ctx, a.run), 'broker-*.retired')) {

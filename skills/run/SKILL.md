@@ -229,7 +229,8 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   `touches` changed outside them), and `retired_brokers` (a broker that ended on its own at the agent
   limit, see Step 4; listed until it is relaunched) and `base_red` (`base`, `commit`, `checks`,
   `waiting`: the base branch is red; see below) and `unread_notes` (operator notes a lane's `impl`
-  or `review` agent has not read). A lane whose deps wait on an overlap waits with them: the epoch
+  or `review` agent has not read) and `advisor_unavailable` (how many lanes asked for the advisor and
+  had no such tool). A lane whose deps wait on an overlap waits with them: the epoch
   ends with both in the claim's `waiting_on`. A holder in another run is named `<run>/<lane>`; only
   a run with a lane under way and no `STOP` holds anything, and its workers keep polling while that
   lane runs. A run whose session died without a stop still looks running: `lw stop --run <old run>`
@@ -254,6 +255,9 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   checks, waiting}`, once per red spell. The lanes in `waiting` passed review and hold their merge
   until those checks pass on the base, and no new lane starts except a plan's `fixesBase` lane: tell
   the user the base needs fixing (nothing to relaunch; the run goes on by itself once it is green).
+  Another is `{event: "advisor_unavailable", lanes}`, once per run: a lane's rule asks for the
+  advisor and its agent has no such tool. The lanes go on without it; tell the user they can relaunch
+  in a new session or move those lanes to the session model (`docs/profile.md`, Advisor).
   `ended` is true when every planned lane is finished (a stopped lane is
   not: a relaunch resumes it); `timeout` is true when `--wait` (at most 570 s, default 570) ran out
   with nothing new; a stopping run returns with `"stop": true`. The cursor `<state>/<run>/watch.json` keeps a change from being

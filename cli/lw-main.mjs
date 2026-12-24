@@ -1207,6 +1207,14 @@ function whenMatches(when, lane2) {
   });
 }
 var firstRule = (lane2, rules) => (Array.isArray(rules) ? rules : []).find((r) => r && typeof r === "object" && whenMatches(r.when, lane2)) || {};
+function laneAdvisor(lane2, rules, retriedFrom) {
+  const rule = firstRule(lane2, rules);
+  const text = typeof rule.advisor === "string" ? rule.advisor.trim() : "";
+  if (!text) return null;
+  const escalated = rule.escalate === true && !lane2.implModel && ESCALATE_FROM.includes(retriedFrom || "");
+  return escalated ? null : text;
+}
+var profileAdvisor = (rules) => Array.isArray(rules) && rules.some((r) => r && typeof r === "object" && typeof r.advisor === "string" && r.advisor.trim() !== "");
 function resolveLaneModels(lane2, rules, models, retriedFrom) {
   const rule = firstRule(lane2, rules);
   const M = models || {};
@@ -3433,6 +3441,9 @@ function allStates(ctx, run) {
   }
   return res;
 }
+function advisorUnavailable(states) {
+  return states.filter(([, v]) => v.advisor === "unavailable").map(([k]) => k);
+}
 function unclaimed(st) {
   return Object.keys(st).every((k) => k === "lane" || k === "updated" || k === "waits_on");
 }
@@ -3461,6 +3472,8 @@ async function cmdStatus(a, ctx) {
   }
   if (Object.keys(waitsOn).length) res.waits_on = waitsOn;
   if (Object.keys(outside).length) res.outside_touches = outside;
+  const noAdvisor = advisorUnavailable(states).length;
+  if (noAdvisor) res.advisor_unavailable = noAdvisor;
   const retired = {};
   for (const f of globSorted(runDir(ctx, a.run), "broker-*.retired")) {
     retired[basename3(f).slice("broker-".length, -".retired".length)] = pyGet(asObj(readJson(f, {})), "reason", "");
@@ -4858,6 +4871,11 @@ function readEvents(state, run) {
   for (const tl of ev.lanes.values()) tl.sort((a, b) => a.ts - b.ts);
   return ev;
 }
+function advised(ctx, run, rules) {
+  if (ctx.config.state === null || !profileAdvisor(rules)) return null;
+  const lanes = planLanes(runPlan(ctx, run)).filter(isObj3).filter((l) => laneAdvisor(l, rules)).map((l) => String(l.slug));
+  return lanes.length ? { lanes, unavailable: new Set(advisorUnavailable(allStates(ctx, run))) } : null;
+}
 function report(run, agents, o) {
   const mine = agents.filter((a) => a.run === run);
   const roles = /* @__PURE__ */ new Map();
@@ -5062,6 +5080,17 @@ function report(run, agents, o) {
     models: modelRows
   };
   res.cache_miss_causes = causes.result(priced);
+  if (o.advised) {
+    const impl = mine.filter((a) => a.role === "impl");
+    const expected = o.advised.lanes.filter((l) => impl.some((a) => a.lane === l));
+    const called = new Set(impl.filter((a) => a.responses.some((r) => r.extras.length > 0)).map((a) => a.lane));
+    res.advisor_lanes = {
+      expected: expected.length,
+      consulted: expected.filter((l) => called.has(l)).length,
+      unavailable: expected.filter((l) => o.advised.unavailable.has(l)).length,
+      no_consult: expected.filter((l) => !called.has(l))
+    };
+  }
   if (o.events) {
     const done = laneRows.filter((l) => l.merge.merged);
     const sum = (k) => done.reduce((n, l) => n + Number(l[k] ?? 0), 0);
@@ -5170,8 +5199,9 @@ async function cmdMetrics(a, ctx) {
   const unusable = unusableRates(pricing);
   const first = loadAgents(dir);
   const agents = first.agents;
+  const rules = isObj3(profile) ? profile.laneModels : null;
   const base = { weights, gap: Number(a.gap), rates, unusable };
-  const res = report(run, agents, { ...base, events: readEvents(state, run) });
+  const res = report(run, agents, { ...base, events: readEvents(state, run), advised: advised(ctx, run, rules) });
   res.transcripts = dir;
   res.files = agents.length;
   res.copies_left_out = first.copies;
@@ -5182,7 +5212,7 @@ async function cmdMetrics(a, ctx) {
     const dir2 = typeof a.compare_transcripts === "string" && a.compare_transcripts ? resolvePath(a.compare_transcripts, ctx.cwd) : dir;
     if (!exists(dir2)) throw new CliError(`lw metrics: no such directory: ${dir2}`);
     const other = dir2 === dir ? first : loadAgents(dir2);
-    const second = report(compare, other.agents, { ...base, events: readEvents(state, compare) });
+    const second = report(compare, other.agents, { ...base, events: readEvents(state, compare), advised: advised(ctx, compare, rules) });
     res.compare = { ...second, copies_left_out: other.copies, delta: delta(res, second) };
   }
   out(ctx, res);
@@ -5514,6 +5544,14 @@ async function cmdWatch(a, ctx) {
       if (red) {
         next["@base_red"] = red.since;
         if (cursor["@base_red"] !== red.since) changes.unshift({ event: "base_red", base: red.base, commit: red.sha, checks: red.checks, waiting: red.waiting });
+      }
+      if (cursor["@advisor"]) next["@advisor"] = true;
+      else {
+        const lanes = advisorUnavailable(states);
+        if (lanes.length) {
+          next["@advisor"] = true;
+          changes.push({ event: "advisor_unavailable", lanes });
+        }
       }
       const ended = runEnded(ctx, a.run, new Map(states));
       const stored = pyJson(pySortKeys(next), 1);

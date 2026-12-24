@@ -212,7 +212,8 @@ instruction for what to consult about; lanewright adds the timing and puts the r
 implementation step (PHASE 1 of the prompt, not the trailing rules block), in the imperative: the lane's
 FIRST implementation agent, after it read the brief and the code it will change and before its first
 edit, calls the advisor tool once; if no advisor tool is available to it, it skips the call. It writes
-one line in the lane worklog, `advisor: consulted` or `advisor: not available`. A second call is allowed
+one line in the lane worklog, `advisor: consulted` or `advisor: not available`, and records the same
+in the lane state (`lw state --set advisor=consulted|unavailable`). A second call is allowed
 only when stuck (an error that keeps coming back, results that do not fit), never before the first push
 or before declaring done. The request cannot be forced: no agent file or Workflow option controls the
 advisor, so the agent may still skip it; `lw metrics` shows `advisor_calls` (when above zero),
@@ -241,6 +242,17 @@ early call per lane is the budget the rule is written for; about three calls per
 or a loss, and a single extra review round costs more than a lane's saving on the cheaper model.
 That is why the text steers to one early consult, and why a continuation agent (the one after a
 checkpoint or a restart; its prompt starts with `RESUME:`) is told not to consult at all.
+
+**When the tool is missing.** A lane can ask for the advisor in a session that offers its agents
+none; the cause is outside lanewright, and the lanes go on without the consult. It shows in three
+places: `lw watch` reports the first such lane of a run once (event `advisor_unavailable`),
+`lw status` counts them (`advisor_unavailable`), and `lw metrics` prints `advisor_lanes`: `expected`
+(lanes of the plan whose rule has `advisor` and that had an implementation agent), `consulted` (those
+with an advisor call in the implementation transcripts), `unavailable` (those that recorded it) and
+`no_consult` (the lanes without a call). A lane `escalate` moved to the session model gets no consult
+text but is still counted as expected. What to do: stop the run and relaunch it in a new Claude Code
+session (check that the advisor is set there), or take `implModel` and `advisor` off the rule so
+those lanes run on the session model.
 
 So that no other agent spends calls, once any rule declares an `advisor` every other prompt says
 "do not call the advisor tool": the continuation implementation agents, the lanes no rule with an
