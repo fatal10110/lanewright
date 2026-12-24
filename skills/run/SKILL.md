@@ -180,7 +180,13 @@ other turn, a status question included, answer the message and launch in the nex
 kinds above, or ask the user to say when.
 
 A dependency graph: pick the number of workers from the widest level of `lw graph` and the
-machine and name them. Then write the engine copy this launch runs, with the run's `plan.json` and
+machine and name them. When an earlier run has a report (`lw metrics`, see `docs/profile.md`, "Where
+the time goes"), read it first. For a command the profile names in `metricsCommands`, compare
+`total_minutes` with `covered_minutes`: a total well above the covered time (about twice, say) means
+the calls ran on top of each other; if they queue on a lock or share the machine's cores, more
+workers only lengthen the queue, so keep the number or lower it. Lanes that spend their
+`stage_minutes` in `review` and `merge`, and roles whose `command_minutes` are mostly `lw_wait`, are
+waiting rather than working: another worker helps only if the graph has lanes ready for it. Then write the engine copy this launch runs, with the run's `plan.json` and
 the resolved profile baked in (waves and tracks: no `--workers`):
 
 ```bash

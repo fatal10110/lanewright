@@ -3807,10 +3807,10 @@ async function cmdExec(a, ctx) {
   const env = {};
   for (const k of [...BASE_ENV, ...ex.env ?? []]) if (ctx.env[k] !== void 0) env[k] = ctx.env[k];
   const log = join20(dir, `${n}.log`);
-  const minutes = typeof ex.timeoutMin === "number" && ex.timeoutMin > 0 ? Math.min(ex.timeoutMin, EXECUTOR_MAX_MIN) : EXECUTOR_MAX_MIN;
+  const minutes2 = typeof ex.timeoutMin === "number" && ex.timeoutMin > 0 ? Math.min(ex.timeoutMin, EXECUTOR_MAX_MIN) : EXECUTOR_MAX_MIN;
   const t0 = performance.now();
   const child = spawnDetached(script, { cwd: worktree, logFile: log, env });
-  await awaitExit(child, minutes * 6e4);
+  await awaitExit(child, minutes2 * 6e4);
   const timedOut = !child.done();
   await killSession(child.pid);
   if (timedOut) await awaitExit(child, 5e3);
@@ -4331,7 +4331,7 @@ async function cmdOwnerApprove(a, ctx) {
 }
 
 // src/cli/metrics-report.ts
-import { readdirSync as readdirSync6, readFileSync as readFileSync12 } from "node:fs";
+import { readdirSync as readdirSync6, readFileSync as readFileSync12, statSync as statSync4 } from "node:fs";
 import { basename as basename5, join as join24 } from "node:path";
 
 // src/shared/protocol.ts
@@ -4378,6 +4378,20 @@ function pricingError(pricing) {
     if (!isObj3(r) || !Object.keys(r).every((k) => ["input", "output", "cacheRead", "cacheWrite", "cacheWrite1h"].includes(k))) return what;
     if (!["input", "output", "cacheRead"].every((k) => typeof r[k] === "number")) return what;
     if (!Object.values(r).every((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)) return what;
+  }
+  return null;
+}
+function metricsCommandsError(value) {
+  if (value === null || value === void 0) return null;
+  const what = 'metricsCommands maps a name to a regular expression tested against a command line, e.g. {"heavy": "run-heavy"}';
+  if (!isObj3(value)) return what;
+  for (const [name, pattern] of Object.entries(value)) {
+    if (typeof pattern !== "string" || pattern === "") return what;
+    try {
+      new RegExp(pattern);
+    } catch (e) {
+      return `metricsCommands.${name}: ${e.message}`;
+    }
   }
   return null;
 }
@@ -4702,8 +4716,8 @@ function programWords(w) {
   }
   return w.slice(i);
 }
-function lwVerb(cmd) {
-  let verb = null;
+function lwCall(cmd) {
+  let call = null;
   for (const part of commandParts(cmd)) {
     const w = programWords(part);
     if (w.length === 0 || ["cd", "echo", "head", "tail", "jq"].includes(w[0])) continue;
@@ -4712,9 +4726,72 @@ function lwVerb(cmd) {
     i++;
     while (w[i]?.startsWith("-")) i += w[i] === "--state" ? 2 : 1;
     if (!/^[a-z][a-z-]*$/.test(w[i] ?? "")) return null;
-    verb = w[i];
+    call = { verb: w[i], sub: w[i + 1] ?? "" };
   }
-  return verb;
+  return call;
+}
+var lwVerb = (cmd) => lwCall(cmd)?.verb ?? null;
+var WAIT_VERBS = /* @__PURE__ */ new Set(["answer-wait", "ask", "barrier", "ci-wait", "claim", "gate", "lock", "pause", "recv", "take", "watch"]);
+function commandKind(cmd) {
+  const call = lwCall(cmd);
+  if (call === null) return "other";
+  if (call.verb === "job" && call.sub === "wait") return "jobWait";
+  return WAIT_VERBS.has(call.verb) ? "lwWait" : "other";
+}
+var minutes = (secs2) => round(secs2 / 60, 2);
+function coveredSecs(spans) {
+  let total = 0;
+  let until = -Infinity;
+  for (const [from, to] of [...spans].sort((x, y) => x[0] - y[0])) {
+    if (to <= until) continue;
+    total += to - Math.max(from, until);
+    until = to;
+  }
+  return total;
+}
+function jobRuns(state, run) {
+  if (state === null) return [];
+  const lanes = join24(state, run, "lanes");
+  const found = [];
+  for (const lane2 of exists(lanes) ? listSorted(lanes) : []) {
+    const dir = join24(lanes, lane2, "jobs");
+    if (!exists(dir)) continue;
+    for (const name of listSorted(dir).filter((x) => x.endsWith(".json"))) {
+      const job = readJob(join24(dir, name));
+      if (job === null || typeof job.ts !== "number") continue;
+      let end = null;
+      try {
+        end = statSync4(join24(dir, name.replace(/\.json$/, ".rc"))).mtimeMs / 1e3;
+      } catch {
+      }
+      found.push({ cmd: job.cmd, at: job.ts, end });
+    }
+  }
+  return found;
+}
+function commandReport(patterns, agents, jobs) {
+  const own = [];
+  for (const a of agents) {
+    for (const r of a.responses) for (const c of r.calls) if (c.command !== null && lwVerb(c.command) === null) own.push({ cmd: c.command, at: c.at, end: c.end });
+  }
+  return Object.fromEntries(patterns.map(([name, re]) => {
+    const matched = [...own, ...jobs].filter((c) => re.test(c.cmd));
+    const spans = [];
+    for (const c of matched) if (c.at !== null && c.end !== null) spans.push([c.at, Math.max(c.at, c.end)]);
+    const total = spans.reduce((n, [from, to]) => n + to - from, 0);
+    const covered = coveredSecs(spans);
+    return [name, {
+      calls: matched.length,
+      unfinished: matched.length - spans.length,
+      total_minutes: minutes(total),
+      covered_minutes: minutes(covered),
+      overlap_minutes: minutes(total - covered)
+    }];
+  }));
+}
+function patternsOf(value) {
+  if (!isObj3(value)) return [];
+  return Object.entries(value).filter(([name, p]) => metricsCommandsError({ [name]: p }) === null).map(([name, p]) => [name, new RegExp(p)]);
 }
 function shortForm(cmd) {
   const parts = commandParts(cmd).map(programWords).filter((w2) => w2.length > 0);
@@ -4801,6 +4878,7 @@ var Tally = class {
   advisorOutput = 0;
   advisorWeighted = 0;
   cost = 0;
+  commandSecs = { lwWait: 0, jobWait: 0, other: 0 };
   models = /* @__PURE__ */ new Set();
   stage = /* @__PURE__ */ new Map();
   round = /* @__PURE__ */ new Map();
@@ -4823,12 +4901,31 @@ function mergeRequests(dir) {
   }
   return asked;
 }
+function stageSecsOf(changes, last) {
+  const res = /* @__PURE__ */ new Map();
+  let stage = null;
+  let ended = false;
+  let since = 0;
+  const count = (until) => {
+    if (stage !== null && !ended) res.set(stage, (res.get(stage) ?? 0) + Math.max(0, until - since));
+    since = until;
+  };
+  for (const c of [...changes].sort((a, b) => a.ts - b.ts)) {
+    count(c.ts);
+    if (c.stage !== void 0) stage = c.stage;
+    if (c.status !== void 0) ended = TERMINAL_STATUSES.has(c.status);
+  }
+  count(last);
+  return res;
+}
 function readEvents(state, run) {
   if (state === null) return null;
   const file2 = join24(state, run, METRICS_FILE);
   if (!exists(file2)) return null;
-  const ev = { calls: 0, stateChanges: 0, byCmd: /* @__PURE__ */ new Map(), lanes: /* @__PURE__ */ new Map(), marks: /* @__PURE__ */ new Map(), asked: mergeRequests(join24(state, run)) };
+  const ev = { calls: 0, stateChanges: 0, byCmd: /* @__PURE__ */ new Map(), lanes: /* @__PURE__ */ new Map(), stageSecs: /* @__PURE__ */ new Map(), marks: /* @__PURE__ */ new Map(), asked: mergeRequests(join24(state, run)) };
   const cur = /* @__PURE__ */ new Map();
+  const changes = /* @__PURE__ */ new Map();
+  const last = /* @__PURE__ */ new Map();
   let text = "";
   try {
     text = readFileSync12(file2, "utf8");
@@ -4843,6 +4940,7 @@ function readEvents(state, run) {
       continue;
     }
     if (!isObj3(rec) || typeof rec.ts !== "number") continue;
+    if (typeof rec.lane === "string") last.set(rec.lane, Math.max(last.get(rec.lane) ?? rec.ts, rec.ts));
     if (rec.ev === "state" && typeof rec.lane === "string") {
       const now = cur.get(rec.lane) ?? { stage: "-", round: "-" };
       if (rec.stage !== void 0) now.stage = String(rec.stage);
@@ -4852,6 +4950,12 @@ function readEvents(state, run) {
       tl.push({ ts: rec.ts, ...now });
       ev.lanes.set(rec.lane, tl);
       ev.stateChanges++;
+      const change = { ts: rec.ts };
+      if (rec.stage !== void 0) change.stage = String(rec.stage);
+      if (rec.status !== void 0) change.status = String(rec.status);
+      const list = changes.get(rec.lane) ?? [];
+      list.push(change);
+      changes.set(rec.lane, list);
       const mk = ev.marks.get(rec.lane) ?? { pr: null, prTs: null, mergedTs: null };
       if (rec.pr !== void 0) {
         if (typeof rec.pr === "number") mk.pr = rec.pr;
@@ -4869,12 +4973,18 @@ function readEvents(state, run) {
     }
   }
   for (const tl of ev.lanes.values()) tl.sort((a, b) => a.ts - b.ts);
+  for (const [lane2, list] of changes) ev.stageSecs.set(lane2, stageSecsOf(list, last.get(lane2)));
   return ev;
 }
 function advised(ctx, run, rules) {
   if (ctx.config.state === null || !profileAdvisor(rules)) return null;
   const lanes = planLanes(runPlan(ctx, run)).filter(isObj3).filter((l) => laneAdvisor(l, rules)).map((l) => String(l.slug));
   return lanes.length ? { lanes, unavailable: new Set(advisorUnavailable(allStates(ctx, run))) } : null;
+}
+function stageMinutes(lanes) {
+  const sum = /* @__PURE__ */ new Map();
+  for (const l of lanes) for (const [k, v] of l) sum.set(k, (sum.get(k) ?? 0) + v);
+  return Object.fromEntries([...sum].sort((x, y) => x[0] < y[0] ? -1 : 1).map(([k, v]) => [k, minutes(v)]));
 }
 function report(run, agents, o) {
   const mine = agents.filter((a) => a.run === run);
@@ -4956,6 +5066,11 @@ function report(run, agents, o) {
           g.cost += xc;
         }
       }
+      for (const c of r.calls) {
+        if (c.command === null || c.at === null || c.end === null) continue;
+        const kind = commandKind(c.command);
+        for (const g of groups) g.commandSecs[kind] += Math.max(0, c.end - c.at);
+      }
       for (const g of groups) {
         g.turns++;
         g.contextSum += context;
@@ -5024,6 +5139,7 @@ function report(run, agents, o) {
     };
     res2.advisor = { calls: t.advisorCalls, input: t.advisorInput, output: t.advisorOutput, weighted: round(t.advisorWeighted, 2) };
     res2.models = [...t.models].sort();
+    res2.command_minutes = { lw_wait: minutes(t.commandSecs.lwWait), job_wait: minutes(t.commandSecs.jobWait), other: minutes(t.commandSecs.other) };
     if (priced) {
       res2.cost = round(t.cost, 4);
       if (share) res2.cost_share = total.cost ? round(t.cost / total.cost, 4) : 0;
@@ -5051,6 +5167,7 @@ function report(run, agents, o) {
       };
       r.by_stage = Object.fromEntries([...t.stage.entries()].map(([k, v]) => [k, round(v, 2)]));
       r.by_round = Object.fromEntries([...t.round.entries()].map(([k, v]) => [k, round(v, 2)]));
+      r.stage_minutes = stageMinutes([o.events.stageSecs.get(lane2) ?? /* @__PURE__ */ new Map()]);
     }
     return r;
   });
@@ -5080,6 +5197,7 @@ function report(run, agents, o) {
     models: modelRows
   };
   res.cache_miss_causes = causes.result(priced);
+  if (o.commands.length > 0) res.metrics_commands = commandReport(o.commands, mine, o.jobs);
   if (o.advised) {
     const impl = mine.filter((a) => a.role === "impl");
     const expected = o.advised.lanes.filter((l) => impl.some((a) => a.lane === l));
@@ -5110,6 +5228,7 @@ function report(run, agents, o) {
   res.share_basis = "share is a share of weighted tokens across all models, not of cost";
   if (!priced && models.size > 1) res.pricing_hint = `the run used ${models.size} models: set pricing in the profile to get cost and cost_share per role and lane`;
   if (o.events) {
+    res.stage_minutes = stageMinutes([...o.events.stageSecs.values()]);
     res.events = {
       calls: o.events.calls,
       state_changes: o.events.stateChanges,
@@ -5200,8 +5319,10 @@ async function cmdMetrics(a, ctx) {
   const first = loadAgents(dir);
   const agents = first.agents;
   const rules = isObj3(profile) ? profile.laneModels : null;
-  const base = { weights, gap: Number(a.gap), rates, unusable };
-  const res = report(run, agents, { ...base, events: readEvents(state, run), advised: advised(ctx, run, rules) });
+  const commands = patternsOf(isObj3(profile) ? profile.metricsCommands : null);
+  const base = { weights, gap: Number(a.gap), rates, unusable, commands };
+  const jobs = (id) => commands.length > 0 ? jobRuns(state, id) : [];
+  const res = report(run, agents, { ...base, events: readEvents(state, run), advised: advised(ctx, run, rules), jobs: jobs(run) });
   res.transcripts = dir;
   res.files = agents.length;
   res.copies_left_out = first.copies;
@@ -5212,7 +5333,7 @@ async function cmdMetrics(a, ctx) {
     const dir2 = typeof a.compare_transcripts === "string" && a.compare_transcripts ? resolvePath(a.compare_transcripts, ctx.cwd) : dir;
     if (!exists(dir2)) throw new CliError(`lw metrics: no such directory: ${dir2}`);
     const other = dir2 === dir ? first : loadAgents(dir2);
-    const second = report(compare, other.agents, { ...base, events: readEvents(state, compare), advised: advised(ctx, compare, rules) });
+    const second = report(compare, other.agents, { ...base, events: readEvents(state, compare), advised: advised(ctx, compare, rules), jobs: jobs(compare) });
     res.compare = { ...second, copies_left_out: other.copies, delta: delta(res, second) };
   }
   out(ctx, res);
@@ -5297,6 +5418,8 @@ function resolveProfile(file2, cliPath, cwd = process.cwd()) {
   if (prof.earlyGates !== null && prof.earlyGates !== void 0 && typeof prof.earlyGates !== "boolean") errs.push("earlyGates must be true or false");
   const pe = pricingError(prof.pricing);
   if (pe !== null) errs.push(pe);
+  const me = metricsCommandsError(prof.metricsCommands);
+  if (me !== null) errs.push(me);
   for (const [k, min] of [["checkpointCalls", 1], ["maxCheckpoints", 0], ["readCap", 1], ["localGateSlots", 1]]) {
     const v = prof[k];
     if (v !== null && v !== void 0 && !(typeof v === "number" && Number.isInteger(v) && v >= min)) {

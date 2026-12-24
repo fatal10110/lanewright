@@ -87,6 +87,8 @@ export interface Profile {
   ciGraceSecs?: number
   /** Write the run event log, <state>/<run>/metrics.jsonl, from the CLI (default false). */
   metrics?: boolean
+  /** Commands `lw metrics` reports on their own: a name to a regular expression tested against a command line. */
+  metricsCommands?: Record<string, string>
   cli: string
   profileFile: string
   [key: string]: unknown
