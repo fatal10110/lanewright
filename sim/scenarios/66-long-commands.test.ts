@@ -49,7 +49,9 @@ test('66. An implementation and a review prompt run long commands with lw job; a
   const { res, w } = await run({ run: 'sim', track: 'A', plan, profile, restarts: 0 }, sc)
   assert.equal(by(res)['a-one'].status, 'merged')
 
-  assert.ok(answers.length >= 3, JSON.stringify(answers))
+  // At least one pending answer before the done one. How many depends on how fast each lw call starts
+  // (a slow runner fits the 2.5 s job into two 1-second waits), so the count is not fixed.
+  assert.ok(answers.length >= 2, JSON.stringify(answers))
   assert.ok(answers.slice(0, -1).every((a) => a.pending === true))
   assert.deepEqual([answers.at(-1).ok, answers.at(-1).tail], [true, 'checked'])
 
