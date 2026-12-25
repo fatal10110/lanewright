@@ -155,6 +155,8 @@ async function takeNotes(ctx: Ctx, run: unknown, lane: unknown, budget: LockBudg
 /**
  * A message of the session that runs the run to a lane's implementation and review agents, kept as
  * notes/<n>.json in the lane directory; each agent writes its answer to notes/<n>.<box>.md.
+ * --wake marks the implementation box's copy: a watcher's `recv --peek` returns it, so a lane only a
+ * watcher holds starts an implementation agent for it.
  * Refused for a lane the run does not have, or one that finished (no agent will read it).
  */
 export async function cmdNote(a: Args, ctx: Ctx): Promise<void> {
@@ -183,7 +185,7 @@ export async function cmdNote(a: Args, ctx: Ctx): Promise<void> {
   })
   for (const box of NOTE_BOXES) {
     const bd = boxDir(ctx, a.run, slug, box)
-    await budget.with(join(bd, '.seq.lock'), () => appendMessage(bd, 'note', { n, text, answer: join(nd, `${n}.${box}.md`) }))
+    await budget.with(join(bd, '.seq.lock'), () => appendMessage(bd, 'note', { n, text, answer: join(nd, `${n}.${box}.md`), ...(a.wake && box === 'impl' ? { wake: true } : {}) }))
   }
   out(ctx, { note: n, lane: slug, file: join(nd, `${n}.json`) })
 }
@@ -246,8 +248,8 @@ export async function cmdRecv(a: Args, ctx: Ctx): Promise<void> {
   }
   for (;;) {
     const after = explicit ? a.after : readJson(cursorFile, 0)
-    // A note wakes no watcher: it waits for the next recv of the agent it is for.
-    const msgs = pendingMessages(bd, after).filter((x) => !a.peek || x.kind !== 'note')
+    // A note wakes no watcher, unless sent with --wake: it waits for the next recv of the agent it is for.
+    const msgs = pendingMessages(bd, after).filter((x) => !a.peek || x.kind !== 'note' || asObj(x.data).wake === true)
     if (msgs.length) {
       if (!explicit && !a.peek) writeAtomic(cursorFile, String(msgs[msgs.length - 1]!.seq))
       done({ messages: msgs, timeout: false })

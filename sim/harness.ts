@@ -44,11 +44,11 @@ export function world(cap: number, scen: any) {
     while (!lane(slug)[b].length) await new Promise<void>(r => { lane(slug).wake[b] = r })
     return lane(slug)[b].shift()!
   }
-  const peeked = (slug: string, b: Box) => lane(slug)[b].filter(m => m.kind !== 'note')
+  const peeked = (slug: string, b: Box) => lane(slug)[b].filter(m => m.kind !== 'note' || m.data.wake)
   const set = (slug: string, kv: any) => Object.assign((state[slug] ||= {}), kv)
 
-  // lw note: the message both boxes get.
-  const note = (slug: string, text: string) => { for (const b of ['impl', 'review'] as const) post(slug, b, 'note', { text }) }
+  // lw note: the message both boxes get; --wake marks the implementation box's copy.
+  const note = (slug: string, text: string, wake = false) => { for (const b of ['impl', 'review'] as const) post(slug, b, 'note', { text, ...(wake && b === 'impl' ? { wake } : {}) }) }
   // The implementation agent's side of a note: it records what it did, in order with its readys. A note
   // that names something on its prompt's `Never touch` line is declined: not acted on, and reported.
   const takeNote = (slug: string, prompt: string, data: any) => {
@@ -304,6 +304,9 @@ export function world(cap: number, scen: any) {
     if (kind === 'implwatch') {
       scen.$implWatches = (scen.$implWatches || 0) + 1
       assert.ok(/ recv .*--box impl .*--peek/.test(prompt), 'the implementation-box watcher peeks')
+      // held: what the operator does once, while only a watcher holds the lane.
+      const sc = scen[slug] || {}
+      if (sc.held && !sc.heldDone) { sc.heldDone = true; sc.held((text: string, wake?: boolean) => note(slug, text, wake)) }
       if (scen.$stop) return { messages: [], timeout: false, stop: true }
       for (let i = 0; i < 20 && !peeked(slug, 'impl').length; i++) await tick()
       const msgs = peeked(slug, 'impl').map((m, i) => ({ seq: i + 1, kind: m.kind, data: JSON.stringify(m.data) }))

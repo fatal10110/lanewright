@@ -41,6 +41,18 @@ test('a note reaches both boxes once, is kept in the lane directory, and lw stat
   assert.equal((await lw('status', '--run', 'r')).out.unread_notes, undefined)
 })
 
+test('recv --peek returns a --wake note from the implementation box only', async () => {
+  const { lw, on, recv } = world()
+  await lw('state', ...on, '--set', 'status=active')
+  await lw('note', ...on, '--text', 'waits')
+  assert.equal((await lw('note', ...on, '--text', 'now', '--wake')).code, 0)
+  assert.deepEqual((await recv('impl', '--peek')).map((m: any) => m.data.text), ['now'])
+  assert.deepEqual(await recv('review', '--peek'), [])
+  // The peek consumed nothing: the fresh agent's recv reads both.
+  assert.deepEqual((await recv('impl')).map((m: any) => m.data.text), ['waits', 'now'])
+  assert.deepEqual(await recv('impl', '--peek'), [])
+})
+
 test('ready is held while the implementation box has an unread note, then sends', async () => {
   const { lw, on, recv, ready, state } = world()
   writeFileSync(join(state, 'note.txt'), 'also the README\n')
