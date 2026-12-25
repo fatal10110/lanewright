@@ -46,7 +46,7 @@ export async function cmdEngine(a: Args, ctx: Ctx): Promise<number> {
   if (exists(file) && realpathSync(file) === realpathSync(source)) throw new CliError('engine: --out is the plugin\'s own engine; write the copy elsewhere')
   writeAtomic(file, lines.join('\n'))
   // Only the lanes the copy holds: one added after the plan was read is still an addition.
-  const inCopy = new Set(planLanes(plan).map((l) => String((l as { slug?: unknown } | null)?.slug)))
+  const inCopy = new Set(planLanes(plan as Record<string, unknown>).map((l) => String((l as { slug?: unknown } | null)?.slug)))
   const added = addedLanes(ctx, run).filter((s) => inCopy.has(s))
   writeAtomic(copyRecord(ctx, run), pyJson({ file, version, plan_hash: baked.planHash, ...(added.length ? { added } : {}) }, 1))
   out(ctx, {
