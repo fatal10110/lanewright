@@ -11,7 +11,7 @@ async function prompts(extra: any): Promise<string[]> {
   await run({ run: 'sim', track: 'A', plan: two, restarts: 0, ...extra }, { $allPrompts: all })
   const graph = { lanes: [{ slug: 'a', issues: [1] }] }
   await run({ run: 'sim', role: 'worker', worker: 'w1', workers: ['w1'], plan: graph, brief: false, ...extra }, { $plan: graph, $allPrompts: all })
-  await run({ run: 'sim', role: 'merger', plan: { tracks: ['A'], waves: [] }, ...extra }, { $allPrompts: all, $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] })
+  await run({ run: 'sim', role: 'merger', plan: { tracks: ['A'], waves: [{ name: '1', lanes: [lane('a', 'A')] }] }, ...extra }, { $allPrompts: all, $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }]] })
   return all
 }
 
