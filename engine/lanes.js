@@ -1698,8 +1698,9 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
         const L = await grantedLane(c);
         const behind = forFix && L ? resumes.splice(0) : [];
         resumeAll();
-        if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} ${c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? "whose definition was not read" : "without its grant for this worker and epoch"}${c.done || c.stop ? " and says it is done" : ""}: not started`);
-        if (!c || !(L || c.stop || c.done || c.wait)) {
+        const unread = !L && !!c && typeof c.lane === "string" && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH);
+        if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} ${unread ? "whose definition was not read" : "without its grant for this worker and epoch"}${c.done || c.stop ? " and says it is done" : ""}: not started`);
+        if (!c || unread || !(L || c.stop || c.done || c.wait)) {
           done = sent.concat(done);
           finals = sentFinals.concat(finals);
           if (++fails > 3) {

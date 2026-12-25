@@ -202,8 +202,10 @@ export async function workerMain(ctx: RunContext) {
       // Held lanes waiting on a --base-fix claim: until the lane it started ends, else no longer.
       const behind = forFix && L ? resumes.splice(0) : []
       resumeAll()
-      if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} ${c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? 'whose definition was not read' : 'without its grant for this worker and epoch'}${c.done || c.stop ? ' and says it is done' : ''}: not started`)
-      if (!c || !(L || c.stop || c.done || c.wait)) {
+      // A granted lane that was not read: whatever else the answer says is unusable too (a real stop is printed again).
+      const unread = !L && !!c && typeof c.lane === 'string' && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH)
+      if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} ${unread ? 'whose definition was not read' : 'without its grant for this worker and epoch'}${c.done || c.stop ? ' and says it is done' : ''}: not started`)
+      if (!c || unread || !(L || c.stop || c.done || c.wait)) {
         // No answer, or one this worker cannot use (an unknown or ungranted lane): report the lanes
         // again next time, and never loop on it. A lane the CLI claimed but the answer lost is offered again.
         done = sent.concat(done)

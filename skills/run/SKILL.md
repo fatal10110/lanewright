@@ -261,7 +261,7 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   `{lane, event, status, stage, pr, round}` (plus `notes`, or `waits_on`) with `event` one of
   `status` (a lane reached a status other than active or claimed), `pr` (an active lane got its
   first PR), `merge_retry` (a merge request was answered `retry` because its merge agent did not
-  answer or failed, with `id` and `notes`; the lane stays active and the merger retries, so tell
+  answer or failed, or the lane's definition was not read from the stored plan, with `id` and `notes`; the lane stays active and the merger retries, so tell
   the user it is a failed merge step, not an owner wait) or `waiting` (a lane waits on a holder that has not merged: the same text as
   `lw status`'s `waits_on`). One event is for the run, not a lane: `{event: "base_red", base, commit,
   checks, waiting}`, once per red spell. The lanes in `waiting` passed review and hold their merge

@@ -15,9 +15,15 @@ async function addWhileRunning(s: any) {
   const agent = async (prompt: string, opts: any = {}) => {
     if (opts.label === 'impl:a' && s.$plan.lanes.length === 1) s.$plan.lanes.push(added)
     // lw claim offers a claim the worker does not hold again, which the harness's stand-in does not.
-    if (opts.label === 'claim' && granted && s.$reoffer) return granted
+    if (opts.label === 'claim' && granted && s.$reoffer && !w.labels.includes('impl:b')) return granted
     const res = await w.agent(prompt, opts)
-    if (opts.label === 'claim' && res.lane === 'b') granted = res
+    if (opts.label === 'claim' && res.lane === 'b') {
+      granted = res
+      // $adds: fields the claim agent added to the first answer that grants b.
+      const adds = s.$adds
+      delete s.$adds
+      return { ...res, ...adds }
+    }
     return res
   }
   const args = { run: 'sim', role: 'worker', worker: 'w1', workers: ['w1'], plan: launch, profile: PROFILE, epoch: '1' }
@@ -48,6 +54,13 @@ test('73c. A definition that is never read starts no lane, and the worker gives 
   assert.deepEqual(rs.map((r: any) => r.slug), ['a'])
   assert.equal(count(w, 'impl:b'), 0)
   assert.ok(logs.some(l => l.includes('lane b whose definition was not read')), logs.join('\n'))
+})
+
+test('73f. done or stop added to a granted answer whose definition was not read ends nothing: the lane is claimed again.', async () => {
+  for (const $adds of [{ done: true }, { stop: true }]) {
+    const { rs } = await addWhileRunning(scen({ $laneDefFails: 2, $reoffer: true, $adds }))
+    assert.deepEqual(rs.map((r: any) => [r.slug, r.status]).sort(), [['a', 'merged'], ['b', 'merged']], JSON.stringify($adds))
+  }
 })
 
 const profile = { gates: ['ci', { kind: 'owner-approval', name: 'owner', when: { labels: '^safety$' } }] }
