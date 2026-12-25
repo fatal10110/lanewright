@@ -45,7 +45,7 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
      full review, every later round a delta re-review; when the PR is clean it asks the merger.
   Before the first push a cheap watcher holds the second slot; after a checkpoint past the first
   push a cheap watcher holds the implementation box, and a fresh implementation agent starts only
-  when a review, ci or conflict message arrives (a lane that merges without one never starts it; a
+  when a review, ci or conflict message, or a note sent with `lw note --wake`, arrives (a lane that merges without one never starts it; a
   coordinator agent sends the final and removes the worktrees). The script replaces either agent if
   it dies; a replacement rebuilds its context once from the worklog or the review files.
 - **merger** (one Workflow) runs one merge agent per merge request, one at a time across all
@@ -259,6 +259,9 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   a gate. It is kept as `notes/<n>.json`, each agent's answer as `notes/<n>.impl.md` or
   `<n>.review.md`. Send only what the user told you or what you verified. A note that arrives after
   the last review may go unread: `unread_notes` shows it. A finished lane refuses the note.
+  A note wakes no watcher. After a checkpoint past the first push only a watcher holds the lane, so
+  an ordinary note waits until a review, ci or conflict message starts an implementation agent; add
+  `--wake` to start a fresh one now to read it (it changes nothing while one is already running).
 - **Watcher.** `lw watch --run <run> [--wait <s>]` blocks until something new happens, prints
   one JSON object and exits: `{"changes": [...], "ended": bool, "timeout": bool}`. A change is
   `{lane, event, status, stage, pr, round}` (plus `notes`, or `waits_on`) with `event` one of

@@ -1446,7 +1446,7 @@ Return: status, pr_number, rounds, merge_sha, summary.`;
           continue;
         }
         const msgs = w ? (w.messages || []).map((m) => m.kind) : [];
-        if (msgs.some((k) => ["review", "ci", "conflict"].includes(k)) || !w && ++implWatchFails > 3) {
+        if (msgs.some((k) => ["review", "ci", "conflict", "note"].includes(k)) || !w && ++implWatchFails > 3) {
           implIdle = false;
           implWatchFails = 0;
           log(`${slug}: ${msgs.join(", ") || "no watcher answer"} for the implementation box; starting an implementation agent`);

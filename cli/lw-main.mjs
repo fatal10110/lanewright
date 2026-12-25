@@ -457,13 +457,14 @@ var COMMANDS = [
     lane,
     { name: "--box", required: true },
     { name: "--after", type: "int", help: "explicit seq; omit to consume from the box cursor" },
-    { name: "--peek", type: "flag", help: "read from the cursor without advancing it; notes are left out" },
+    { name: "--peek", type: "flag", help: "read from the cursor without advancing it; notes are left out, except those sent with --wake" },
     wait(0)
   ] },
   { name: "note", help: "send an operator note to a lane's implementation and review agents (scope and facts; read at their next recv, and before the next ready)", args: [
     lane,
     { name: "--text", help: "the note" },
-    { name: "--file", help: "a file holding the note" }
+    { name: "--file", help: "a file holding the note" },
+    { name: "--wake", type: "flag", help: "if only a watcher holds the lane (after a checkpoint past the first push), start a fresh implementation agent to read the note" }
   ] },
   { name: "drain", help: "discard unread messages of a lane box", args: [
     lane,
@@ -485,7 +486,7 @@ var COMMANDS = [
     { name: "--w-cache-write-1h", type: "float", default: 2, help: "weight of a 1-hour cache write token" },
     { name: "--w-output", type: "float", default: 5, help: "weight of an output token" }
   ] },
-  { name: "watch", help: "wait for the next change of a run (a lane ended, its first PR, a wait on a holder, a merge agent that did not answer, the run end)", args: [wait()] },
+  { name: "watch", help: "wait for the next change of a run (a lane ended, its first PR, a PR with a merge conflict, a head with no run of a required check (missing CI), a wait on a holder, a merge agent that did not answer, a red base, the run end)", args: [wait()] },
   { name: "ask", help: "ask a helper agent through the helper broker", args: [
     { name: "--from", dest: "sender", required: true, help: "<lane>/<role>" },
     { name: "--type", required: true },
@@ -3588,7 +3589,7 @@ async function cmdNote(a, ctx) {
   });
   for (const box of NOTE_BOXES) {
     const bd = boxDir(ctx, a.run, slug, box);
-    await budget.with(join17(bd, ".seq.lock"), () => appendMessage(bd, "note", { n, text, answer: join17(nd, `${n}.${box}.md`) }));
+    await budget.with(join17(bd, ".seq.lock"), () => appendMessage(bd, "note", { n, text, answer: join17(nd, `${n}.${box}.md`), ...a.wake && box === "impl" ? { wake: true } : {} }));
   }
   out(ctx, { note: n, lane: slug, file: join17(nd, `${n}.json`) });
 }
@@ -3641,7 +3642,7 @@ async function cmdRecv(a, ctx) {
   };
   for (; ; ) {
     const after = explicit ? a.after : readJson(cursorFile, 0);
-    const msgs = pendingMessages(bd, after).filter((x) => !a.peek || x.kind !== "note");
+    const msgs = pendingMessages(bd, after).filter((x) => !a.peek || x.kind !== "note" || asObj(x.data).wake === true);
     if (msgs.length) {
       if (!explicit && !a.peek) writeAtomic(cursorFile, String(msgs[msgs.length - 1].seq));
       done({ messages: msgs, timeout: false });
