@@ -232,7 +232,7 @@ whole workflow ends, so a lane that stops early goes unnoticed without it.
 Optional args: `slots` (2), `lanesPerTrack`, `maxRounds` (8), `reviewCiFixes` (true),
 `waitSecs` (270, at most 570: seconds per wait the prompts ask for; under 300 keeps the agents' prompt cache warm, whether it lives 5 minutes or 1 hour; wins over the profile's), `waitCalls` (12 at 270 s: about 57 minutes of waits, at most 30), `takeCalls` (same default, at most 30), `agentLimit` (1000: the agents one Workflow may run, lowered only by tests of the broker's limit exit), `maxIdleMin` (240: minutes a lane may wait on its mailbox after
 the first push), `maxImplMin` (720: minutes before the first push), `restarts` (2), `maxCheckpoints` (6),
-`checkpointCalls` (60: tool calls after which an implementation agent hands over to a fresh one; both win over the profile's),
+`checkpointCalls` (60: tool calls after which the implementation agent's prompt asks it to hand over to a fresh one; advice to the agent, not a limit the engine enforces; both win over the profile's),
 `brief` (true; false switches the brief off for every lane, a lane field `brief: false` for that lane), `probe` (true: probe the agent types before any work; pass false as described above), `retry` (slugs to run again; a merged lane is never rerun: a worker starts a lane only on `lw claim`'s grant for its own worker and epoch, `lw worktree` refuses a finished lane that was not retried, and no state write moves a lane off `merged` (only `lw landed` or a merge records it again). Drop the list when you relaunch to resume, or its unfinished lanes get another try), `models` and `agentTypes` (override the profile's).
 
 ## Step 4: monitor, stop, resume
