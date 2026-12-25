@@ -30,6 +30,7 @@ import { beginCall } from './metrics.ts'
 import { cmdMetrics } from './metrics-report.ts'
 import { cmdDrain, cmdNote, cmdRecv, cmdSend, cmdState, cmdStatus } from './mailbox.ts'
 import { cmdClaim, cmdGraph, cmdLaneDef, cmdReleaseWorker, cmdValidate } from './plan.ts'
+import { cmdPlan } from './planadd.ts'
 import { cmdProfile } from './profile.ts'
 import { pyTruthy } from './pycompat.ts'
 import { cmdWatch } from './watch.ts'
@@ -63,6 +64,7 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   pause: cmdPause,
   validate: cmdValidate,
   graph: cmdGraph,
+  plan: cmdPlan,
   claim: cmdClaim,
   'lane-def': cmdLaneDef,
   'release-worker': cmdReleaseWorker,

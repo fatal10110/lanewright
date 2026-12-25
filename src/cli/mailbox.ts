@@ -16,6 +16,7 @@ import { logStateChange } from './metrics.ts'
 import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { stopLaneJobs } from './jobstop.ts'
+import { addedUnclaimed } from './planadd.ts'
 import { blockerStatus, boundTouched, outsideTouches, planLanes, runPlan } from './plan.ts'
 import { staleEngine } from './baked.ts'
 import { parseData, parseSets, pyEq, pyGet, pyJson, pySortKeys, pyStr, pyTruthy } from './pycompat.ts'
@@ -338,7 +339,8 @@ export function statusLine(slug: string, st: Obj): string {
  * with a running lane or an open PR, recorded by lw claim) and the paths a lane changed outside its
  * declared touches (recorded by lw touched). advisor_unavailable: how many lanes recorded that they
  * had no advisor tool. base_red: the base branch is red (basered.ts). conflicts, no_ci: open PRs
- * that conflict or whose head started no required check (prhealth.ts).
+ * that conflict or whose head started no required check (prhealth.ts). added_unclaimed: lanes added
+ * with lw plan add that no worker has claimed (planadd.ts).
  */
 export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
   await refreshPrHealth(ctx, a.run)
@@ -387,6 +389,8 @@ export async function cmdStatus(a: Args, ctx: Ctx): Promise<void> {
   const conflicts = Object.entries(health.conflicts).map(([slug, { since: _, ...c }]) => [slug, c])
   if (conflicts.length) res.conflicts = Object.fromEntries(conflicts)
   if (Object.keys(health.noCi).length) res.no_ci = health.noCi
+  const added = addedUnclaimed(ctx, a.run, states)
+  if (added) res.added_unclaimed = added
   const stale = staleEngine(ctx, a.run)
   if (stale) res.stale_engine = stale
   out(ctx, res)

@@ -439,8 +439,9 @@ past). No finished run means not red.
   told `"held": true` and returns, and a fresh one waits for the merge once the fix lane has ended (at
   once when no claim is needed). The fix lane's agents still need slots under the Workflow
   concurrency cap next to whatever agents the held lanes keep. A worker launched before the plan had
-  a `fixesBase` lane is never told `held`: a fix added later waits for a free slot of such workers
-  until they are relaunched.
+  a `fixesBase` lane is never told `held`: a fix added later (`lw plan add`) takes a free slot of
+  such workers; while held lanes fill every slot of all of them, nothing claims it until the run is
+  stopped and launched again (run skill, adding lanes).
 - `lw watch` reports the red base once per spell (event `base_red`) and `lw status` lists it under
   `base_red` (`base`, `commit`, `checks`, `waiting`).
 - `lw claim` and the merger's `lw take` look again. Once the checks are green on the base, the held

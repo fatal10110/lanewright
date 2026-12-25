@@ -32,7 +32,8 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
   a lane that ends meanwhile is reported at once by a short agent (its final and `--done`), never by a
   second claim. Lanes whose deps will not land are skipped. `lw claim` reads the stored plan again on
   every pass, and a worker or the merger reads a lane its launch plan does not hold with
-  `lw lane-def` (the merger answers `retry`, and never merges, while it cannot). Or, for a waves plan, a **track**
+  `lw lane-def` (the merger answers `retry`, and never merges, while it cannot). Lanes marked
+  `urgent` are claimed before the other pending ones ([adding lanes](#adding-lanes-to-a-running-run)). Or, for a waves plan, a **track**
   (one Workflow per track) works its lanes wave by wave, and every track meets at a barrier after
   each wave. Per lane (one PR), either way:
   1. a **brief** agent gathers the issues, references, code anchors and commands into
@@ -212,7 +213,7 @@ Do not pass `plan` or `profile`: the copy holds them, and passing them costs the
 Workflow. A `plan` or `profile` in `args` still wins over the copy's. `--out` goes to the scratchpad
 because the Workflow tool refuses a `scriptPath` inside the plugin cache (it accepts the working
 directory and the session scratchpad). Write the copy again after the plan, the profile or the
-plugin changed (`lw status` shows `stale_engine` when `plan.json` no longer matches the last copy)
+plugin changed (`lw status` shows `stale_engine` when `plan.json` no longer matches the last copy; lanes added with `lw plan add` do not count)
 and when the scratchpad no longer holds it. `epoch` names the launch: a new value for every relaunch
 of the whole run (`--epoch`; by default one more than the highest the run used).
 
@@ -262,6 +263,25 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   A note wakes no watcher. After a checkpoint past the first push only a watcher holds the lane, so
   an ordinary note waits until a review, ci or conflict message starts an implementation agent; add
   `--wake` to start a fresh one now to read it (it changes nothing while one is already running).
+- <a id="adding-lanes-to-a-running-run"></a>**Adding lanes to a running run.** For a
+  dependency-graph plan only: `lw plan add --run <run> <lanes.json>` (a list of lanes, or
+  `{"lanes": [...]}`, with the plan's lane fields; deps may name lanes of the plan or of the same
+  file) checks them against the stored plan and appends them; do not edit `plan.json` by hand. A
+  refusal prints `errors` and changes nothing. Workers claim an added lane like any other, `urgent`
+  ones before the other pending lanes (deps, overlaps and a red base still hold them). `lw status`
+  lists the added lanes no worker has claimed under `added_unclaimed`. A worker that finished does
+  not come back: once every worker has, `lw plan add`, `status` and `watch` (event
+  `added_unclaimed`) give `relaunch` (`epoch`, `workers`, `note`): write the engine copy it names
+  and start its Workflows (merger first). After `lw stop` or `lw stop --drain`, run
+  `lw resume --run <run>` before that (the note says so). No `relaunch` is given while no new launch
+  could claim any of the lanes (a dep or an overlapping PR waits for its owner, or a dep never
+  lands): `waiting` names what each waits on, and `relaunch` appears once that has landed. The same
+  holds if every Workflow has returned and `added_unclaimed` still lists lanes.
+  A worker launched before the plan had a `fixesBase` lane is never told its lanes are held for a
+  red base. A fix added then takes a free slot of such a worker; while held lanes fill every slot of
+  every worker, nothing claims it and nothing changes by itself: `lw stop --run <run>`, wait for the
+  Workflows to return, `lw resume --run <run>`, then `lw engine` and launch again, which starts the
+  fix beyond the held lanes.
 - **Watcher.** `lw watch --run <run> [--wait <s>]` blocks until something new happens, prints
   one JSON object and exits: `{"changes": [...], "ended": bool, "timeout": bool}`. A change is
   `{lane, event, status, stage, pr, round}` (plus `notes`, or `waits_on`) with `event` one of
@@ -281,6 +301,8 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   Another is `{event: "advisor_unavailable", lanes}`, once per run: a lane's rule asks for the
   advisor and its agent has no such tool. The lanes go on without it; tell the user they can relaunch
   in a new session or move those lanes to the session model (`docs/profile.md`, Advisor).
+  Another is `{event: "added_unclaimed", lanes, relaunch}`: lanes added with `lw plan add` that no
+  worker is left to claim ([adding lanes](#adding-lanes-to-a-running-run)).
   `ended` is true when every planned lane is finished (a stopped lane is
   not: a relaunch resumes it); `timeout` is true when `--wait` (at most 570 s, default 570) ran out
   with nothing new; a stopping run returns with `"stop": true`. The cursor `<state>/<run>/watch.json` keeps a change from being
