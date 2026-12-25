@@ -2,9 +2,10 @@
 // node --import tsx --test sim/scenarios/34-helper-on-demand.test.ts).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { run } from '../harness.ts'
+import { run, lane } from '../harness.ts'
 
-const plan = { tracks: ['A'], waves: [] }
+// The lane whose requests the takes hand out: one the launch plan does not hold would be looked up.
+const plan = { tracks: ['A'], waves: [{ name: '1', lanes: [lane('a', 'A')] }] }
 const helperLabel = /^(lookup|researcher|scout|runner|deliver):/
 
 test('34a. A run whose lanes ask for no helper starts no helper agent: the merger only watches for one.', async () => {

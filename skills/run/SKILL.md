@@ -30,7 +30,9 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
   final message, reports the lane (`--done`) and claims the next. While a lane runs and a slot is free, one claim agent keeps polling for the next lane
   for up to `WAIT_CALLS` x `WAIT_SECS` (about 57 minutes at the defaults) instead of one agent per wait;
   a lane that ends meanwhile is reported at once by a short agent (its final and `--done`), never by a
-  second claim. Lanes whose deps will not land are skipped. Or, for a waves plan, a **track**
+  second claim. Lanes whose deps will not land are skipped. `lw claim` reads the stored plan again on
+  every pass, and a worker or the merger reads a lane its launch plan does not hold with
+  `lw lane-def` (the merger answers `retry`, and never merges, while it cannot). Or, for a waves plan, a **track**
   (one Workflow per track) works its lanes wave by wave, and every track meets at a barrier after
   each wave. Per lane (one PR), either way:
   1. a **brief** agent gathers the issues, references, code anchors and commands into
@@ -43,7 +45,7 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
      full review, every later round a delta re-review; when the PR is clean it asks the merger.
   Before the first push a cheap watcher holds the second slot; after a checkpoint past the first
   push a cheap watcher holds the implementation box, and a fresh implementation agent starts only
-  when a review, ci or conflict message arrives (a lane that merges without one never starts it; a
+  when a review, ci or conflict message, or a note sent with `lw note --wake`, arrives (a lane that merges without one never starts it; a
   coordinator agent sends the final and removes the worktrees). The script replaces either agent if
   it dies; a replacement rebuilds its context once from the worklog or the review files.
 - **merger** (one Workflow) runs one merge agent per merge request, one at a time across all
@@ -257,12 +259,15 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   a gate. It is kept as `notes/<n>.json`, each agent's answer as `notes/<n>.impl.md` or
   `<n>.review.md`. Send only what the user told you or what you verified. A note that arrives after
   the last review may go unread: `unread_notes` shows it. A finished lane refuses the note.
+  A note wakes no watcher. After a checkpoint past the first push only a watcher holds the lane, so
+  an ordinary note waits until a review, ci or conflict message starts an implementation agent; add
+  `--wake` to start a fresh one now to read it (it changes nothing while one is already running).
 - **Watcher.** `lw watch --run <run> [--wait <s>]` blocks until something new happens, prints
   one JSON object and exits: `{"changes": [...], "ended": bool, "timeout": bool}`. A change is
   `{lane, event, status, stage, pr, round}` (plus `notes`, or `waits_on`) with `event` one of
   `status` (a lane reached a status other than active or claimed), `pr` (an active lane got its
   first PR), `merge_retry` (a merge request was answered `retry` because its merge agent did not
-  answer or failed, with `id` and `notes`; the lane stays active and the merger retries, so tell
+  answer or failed, or the lane's definition was not read from the stored plan, with `id` and `notes`; the lane stays active and the merger retries, so tell
   the user it is a failed merge step, not an owner wait) or `waiting` (a lane waits on a holder that has not merged: the same text as
   `lw status`'s `waits_on`). Two events carry an open PR's health: `{lane, event: "conflict", status,
   pr, head, base}`, once per conflict spell, and `{lane, event: "no_ci", status, pr, head,

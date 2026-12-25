@@ -7,6 +7,7 @@ import { briefPrompt, implPrompt, implResume, reviewerPrompt, reviewerResume } f
 import { deliverPrompt, helperPrompt, mergePrompt, retirePrompt, takePrompt } from '../../src/engine/prompts/broker.ts'
 import {
   barrierPrompt, claimPrompt, deliverFinalPrompt, giveUpPrompt, implWatchPrompt, laneEndPrompt, laneReportPrompt, retryDrainPrompt, statusPrompt, stopPrompt, watchPrompt, workerFinishPrompt,
+  laneDefPrompt,
   workerStartPrompt,
 } from '../../src/engine/prompts/coord.ts'
 
@@ -105,6 +106,7 @@ export function prompts(c: RunConfig, L: any): Array<[string, string]> {
     ['claimPrompt(with two finals and holding)', claimPrompt(c, ['alpha=stalled', 'gamma=failed'], 1, ['beta'],
       [{ slug: 'alpha', data: { reason: 'stalled' } }, { slug: 'gamma', data: { reason: 'failed' } }])],
     ['claimPrompt(base fix beyond held lanes)', claimPrompt(c, [], c.WAIT_CALLS, ['beta'], [], true)],
+    ['laneDefPrompt', laneDefPrompt(c, L.slug)],
     ['workerStartPrompt', workerStartPrompt(c)],
     ['workerFinishPrompt', workerFinishPrompt(c)],
     ['workerFinishPrompt(record only)', workerFinishPrompt(c, { done: ['beta=merged'] })],

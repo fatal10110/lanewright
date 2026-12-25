@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { main } from '../src/engine/main.ts'
 import type { Agent, Runtime } from '../src/engine/runtime.ts'
 import { CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, NO_MERGER, OPERATOR_NOTE, OWNER_LANDS, REFUSED, RELAYED, RESUME, ROUND_LIMIT, HELD, HELD_RESUME } from '../src/shared/protocol.ts'
-import { claimGrant } from '../src/shared/names.ts'
+import { claimGrant, laneDigest } from '../src/shared/names.ts'
 
 export const tick = (ms = 2) => new Promise<void>(r => setTimeout(r, ms))
 const reEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -44,11 +44,11 @@ export function world(cap: number, scen: any) {
     while (!lane(slug)[b].length) await new Promise<void>(r => { lane(slug).wake[b] = r })
     return lane(slug)[b].shift()!
   }
-  const peeked = (slug: string, b: Box) => lane(slug)[b].filter(m => m.kind !== 'note')
+  const peeked = (slug: string, b: Box) => lane(slug)[b].filter(m => m.kind !== 'note' || m.data.wake)
   const set = (slug: string, kv: any) => Object.assign((state[slug] ||= {}), kv)
 
-  // lw note: the message both boxes get.
-  const note = (slug: string, text: string) => { for (const b of ['impl', 'review'] as const) post(slug, b, 'note', { text }) }
+  // lw note: the message both boxes get; --wake marks the implementation box's copy.
+  const note = (slug: string, text: string, wake = false) => { for (const b of ['impl', 'review'] as const) post(slug, b, 'note', { text, ...(wake && b === 'impl' ? { wake } : {}) }) }
   // The implementation agent's side of a note: it records what it did, in order with its readys. A note
   // that names something on its prompt's `Never touch` line is declined: not acted on, and reported.
   const takeNote = (slug: string, prompt: string, data: any) => {
@@ -273,6 +273,14 @@ export function world(cap: number, scen: any) {
       if (scen.$retireRefuses > 0) { scen.$retireRefuses--; return { lines: [] } }
       return { lines: [], retired: prompt.match(/--broker (\S+)/)![1] }
     }
+    if (kind === 'lane-def') {
+      ;(scen.$laneDefPrompts ||= []).push(prompt)
+      // $laneDefFails (a count): an agent that runs nothing. $laneDefTamper(def): the entry as the agent
+      // miscopies it, under the digest of the one lw lane-def printed.
+      if (scen.$laneDefFails > 0) { scen.$laneDefFails--; return { lines: [] } }
+      const def = scen.$plan.lanes.find((l: any) => l.slug === prompt.match(/ lane-def .*--lane (\S+)/)![1])
+      return { lines: def ? [JSON.stringify({ def: scen.$laneDefTamper ? scen.$laneDefTamper(def) : def, digest: laneDigest(def) })] : [] }
+    }
     if (kind === 'brief' && scen.$stopBrief) return 'STOP'
     // $worktreeRefuses: lanes lw worktree refuses (finished, not retried); brief and impl see "refused": true.
     if (kind === 'brief' && (scen.$worktreeRefuses || []).includes(slug)) return REFUSED
@@ -296,6 +304,9 @@ export function world(cap: number, scen: any) {
     if (kind === 'implwatch') {
       scen.$implWatches = (scen.$implWatches || 0) + 1
       assert.ok(/ recv .*--box impl .*--peek/.test(prompt), 'the implementation-box watcher peeks')
+      // held: what the operator does once, while only a watcher holds the lane.
+      const sc = scen[slug] || {}
+      if (sc.held && !sc.heldDone) { sc.heldDone = true; sc.held((text: string, wake?: boolean) => note(slug, text, wake)) }
       if (scen.$stop) return { messages: [], timeout: false, stop: true }
       for (let i = 0; i < 20 && !peeked(slug, 'impl').length; i++) await tick()
       const msgs = peeked(slug, 'impl').map((m, i) => ({ seq: i + 1, kind: m.kind, data: JSON.stringify(m.data) }))
@@ -359,7 +370,7 @@ export function world(cap: number, scen: any) {
       if (evs && evs.$reply) return evs.$reply
       return evs ? { events: evs, stop: false } : { events: [], stop: true }
     }
-    if (kind === 'merge') { (scen.$mergePrompts ||= []).push(prompt); if (typeof scen.$mergeResult === 'function') return scen.$mergeResult(prompt); if (scen.$mergeResult) return scen.$mergeResult; return { status: 'merged', answered: !/lane "nope"/.test(prompt), notes: '' } }
+    if (kind === 'merge') { (scen.$mergePrompts ||= []).push(prompt); if (typeof scen.$mergeResult === 'function') return scen.$mergeResult(prompt); if (scen.$mergeResult) return scen.$mergeResult; return { status: 'merged', answered: true, notes: '' } }
     if (kind === 'deliver') {
       if (scen.$deliverUnwritten > 0) { scen.$deliverUnwritten--; return { written: false } }
       const ui = (scen.$unwrittenFor || []).indexOf(label)

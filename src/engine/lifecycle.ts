@@ -84,7 +84,8 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
   const seen: any = { impl: 0, review: 0 } // the run number whose exit the loop below has handled
   let gaveUp = false // the implementation agent exited too often after the first push
   // After a checkpoint past the first push no session-model agent runs: a cheap watcher holds the
-  // implementation box, and a fresh implementation agent starts only for a review, ci or conflict message.
+  // implementation box, and a fresh implementation agent starts only for a review, ci or conflict message,
+  // or a note sent with --wake (the only kind of note recv --peek returns).
   let implIdle = false
   let implWatch: any = null
   let implWatchFails = 0
@@ -262,7 +263,7 @@ export async function lifecycle(ctx: RunContext, L: any, prev: any, retried: any
       const w = ev.w
       if (w && w.stop && !(w.messages || []).length) { ctx.STOPPING = true; continue } // the review agent sees the stop too
       const msgs = w ? (w.messages || []).map((m: any) => m.kind) : []
-      if (msgs.some((k: any) => ['review', 'ci', 'conflict'].includes(k)) || (!w && ++implWatchFails > 3)) {
+      if (msgs.some((k: any) => ['review', 'ci', 'conflict', 'note'].includes(k)) || (!w && ++implWatchFails > 3)) {
         implIdle = false
         implWatchFails = 0
         log(`${slug}: ${msgs.join(', ') || 'no watcher answer'} for the implementation box; starting an implementation agent`)
