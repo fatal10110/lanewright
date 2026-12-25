@@ -13,6 +13,7 @@ import { readJson, writeAtomic } from './fsx.ts'
 import { out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { runEnded } from './coord.ts'
+import { prHealth, refreshPrHealth } from './prhealth.ts'
 import { blockerStatus } from './plan.ts'
 import { advisorUnavailable, allStates, asObj, unclaimed } from './mailbox.ts'
 import type { Obj } from './mailbox.ts'
@@ -100,7 +101,8 @@ function diff(ctx: Ctx, run: unknown, states: ReadonlyArray<[string, Obj]>, curs
  * get its first PR, a lane to wait on an unmerged holder (lw status's waits_on), a merge request answered retry because
  * its merge agent did not answer or failed (event merge_retry; an active lane's status does not change), the base branch
  * to turn red (event base_red, once per spell, no lane), a lane to record that it has no advisor tool
- * (event advisor_unavailable, once per run), or the run to end;
+ * (event advisor_unavailable, once per run), an open PR to conflict (event conflict, once per spell) or
+ * its head to have no run of a required check (event no_ci, once per head), or the run to end;
  * print {changes, ended, timeout} once. The first call reports every lane already past active.
  */
 export async function cmdWatch(a: Args, ctx: Ctx): Promise<void> {
@@ -108,6 +110,8 @@ export async function cmdWatch(a: Args, ctx: Ctx): Promise<void> {
   const budget = new LockBudget(a.wait as number)
   const deadline = nowSecs() + waitSecs(a.wait)
   for (;;) {
+    // gh calls stay outside the watch lock.
+    await refreshPrHealth(ctx, a.run)
     const found = await budget.with(join(runDir(ctx, a.run), 'watch.lock'), () => {
       const states = allStates(ctx, a.run)
       const cursor = asObj(readJson(cursorFile, {}))
@@ -117,6 +121,18 @@ export async function cmdWatch(a: Args, ctx: Ctx): Promise<void> {
       if (red) {
         next['@base_red'] = red.since
         if (cursor['@base_red'] !== red.since) changes.unshift({ event: 'base_red', base: red.base, commit: red.sha, checks: red.checks, waiting: red.waiting })
+      }
+      // A conflict once per spell, missing CI once per head; a PR that recovered drops out of the
+      // cursor, so the next time is reported again.
+      const health = prHealth(ctx, a.run)
+      const status = (slug: string) => str(pyGet(new Map(states).get(slug) ?? {}, 'status', 'active'))
+      const spells: Array<[string, string, Obj]> = [
+        ...Object.entries(health.conflicts).map(([slug, { since, ...c }]): [string, string, Obj] => [`@conflict:${slug}`, String(since), { lane: slug, event: 'conflict', status: status(slug), ...c }]),
+        ...Object.entries(health.noCi).map(([slug, c]): [string, string, Obj] => [`@no_ci:${slug}`, c.head, { lane: slug, event: 'no_ci', status: status(slug), ...c }]),
+      ]
+      for (const [k, spell, event] of spells) {
+        next[k] = spell
+        if (cursor[k] !== spell) changes.push(event)
       }
       // One event per run, ever: the flag stays in the cursor after the lanes are gone.
       if (cursor['@advisor']) next['@advisor'] = true

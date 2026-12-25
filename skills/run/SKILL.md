@@ -240,7 +240,10 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   limit, see Step 4; listed until it is relaunched) and `base_red` (`base`, `commit`, `checks`,
   `waiting`: the base branch is red; see below) and `unread_notes` (operator notes a lane's `impl`
   or `review` agent has not read) and `advisor_unavailable` (how many lanes asked for the advisor and
-  had no such tool). A lane whose deps wait on an overlap waits with them: the epoch
+  had no such tool) and `conflicts` (by lane: `pr`, `head`, `base`; the open PR conflicts, so its
+  `pull_request` CI does not run) and `no_ci` (by lane: `pr`, `head`, `missing`; a required check
+  has no run on the head `ciGraceSecs` after it was first seen; only with a `ci` gate and
+  `requiredChecks`). A lane whose deps wait on an overlap waits with them: the epoch
   ends with both in the claim's `waiting_on`. A holder in another run is named `<run>/<lane>`; only
   a run with a lane under way and no `STOP` holds anything, and its workers keep polling while that
   lane runs. A run whose session died without a stop still looks running: `lw stop --run <old run>`
@@ -261,7 +264,12 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   first PR), `merge_retry` (a merge request was answered `retry` because its merge agent did not
   answer or failed, with `id` and `notes`; the lane stays active and the merger retries, so tell
   the user it is a failed merge step, not an owner wait) or `waiting` (a lane waits on a holder that has not merged: the same text as
-  `lw status`'s `waits_on`). One event is for the run, not a lane: `{event: "base_red", base, commit,
+  `lw status`'s `waits_on`). Two events carry an open PR's health: `{lane, event: "conflict", status,
+  pr, head, base}`, once per conflict spell, and `{lane, event: "no_ci", status, pr, head,
+  missing}`, once per head. A lane that is still running is told its conflict by the CLI (the
+  merger's `lw take` and this watcher find it, and a `ready` for a conflicting PR is held), so only
+  report it; for a finished lane (`ready`, `awaiting_owner`) tell the user the PR needs the base
+  merged into it. One event is for the run, not a lane: `{event: "base_red", base, commit,
   checks, waiting}`, once per red spell. The lanes in `waiting` passed review and hold their merge
   until those checks pass on the base, and no new lane starts except a plan's `fixesBase` lane: tell
   the user the base needs fixing (nothing to relaunch; the run goes on by itself once it is green).
