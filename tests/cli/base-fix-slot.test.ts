@@ -97,6 +97,20 @@ test('ask and answer-wait say "held" once while the base fix is unclaimed', (t) 
   assert.deepEqual([wait().held, wait().held], [true, undefined])
 })
 
+test('no "held" for a worker that was launched before the plan had a base fix lane (#168)', (t) => {
+  for (const [launched, held] of [[[{ slug: 'a', issues: [1] }], undefined], [[{ slug: 'a', issues: [1] }, { slug: 'fix', issues: [3], fixesBase: true }], true]] as const) {
+    const c = new RedCase(t)
+    const plan = join(c.state, 'r', 'plan.json')
+    writeJson(plan, { lanes: launched })
+    c.cli(['release-worker', '--run', 'r', '--worker', 'w1', '--epoch', 'e1'])
+    assert.equal(c.claim().lane, 'a')
+    writeJson(plan, { lanes: [{ slug: 'a', issues: [1] }, { slug: 'fix', issues: [3], fixesBase: true }] })
+    writeJson(join(c.state, 'r', 'requests', 'taken', 'a-review-1.json'), { id: 'a-review-1', type: 'merge', from: 'a/review', question: '{}' })
+    hold(c)
+    assert.equal(c.cli(['answer-wait', '--run', 'r', '--id', 'a-review-1', '--wait', '0']).held, held)
+  }
+})
+
 test('answer-wait does not say "held" once the base fix is claimed', (t) => {
   const c = new RedCase(t)
   assert.equal(c.claim().lane, 'a')

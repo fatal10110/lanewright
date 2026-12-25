@@ -26,7 +26,7 @@ const RUNNING = new Set(['active', 'claimed'])
 /** What the cursor remembers of one lane. */
 interface Seen { status: string, pr: string, waits: string, retries: string }
 
-/** A merge request answered retry because its merge agent did not answer or failed. */
+/** A merge request answered retry: no answer from its merge agent, a failed one, or a lane definition not read from the stored plan. */
 interface Retry { id: string, notes: string }
 
 const str = (v: unknown): string => (v === null || v === undefined ? '' : pyStr(v))
@@ -44,7 +44,7 @@ function snapshot(ctx: Ctx, run: unknown, st: Obj, stateOf: ReadonlyMap<string, 
   }
 }
 
-/** The merge requests of a run answered retry for a merge agent that did not answer, by lane. */
+/** The merge requests of a run answered retry with one of MERGE_RETRY_NOTES, by lane. */
 function mergeRetries(ctx: Ctx, run: unknown): Map<string, Retry[]> {
   const by = new Map<string, Retry[]>()
   const run_ = runDir(ctx, run)
@@ -99,7 +99,7 @@ function diff(ctx: Ctx, run: unknown, states: ReadonlyArray<[string, Obj]>, curs
 /**
  * Wait up to --wait seconds for a lane to reach a status other than active/claimed, an active lane to
  * get its first PR, a lane to wait on an unmerged holder (lw status's waits_on), a merge request answered retry because
- * its merge agent did not answer or failed (event merge_retry; an active lane's status does not change), the base branch
+ * its merge agent did not answer or failed, or the lane definition was not read from the stored plan (event merge_retry; an active lane's status does not change), the base branch
  * to turn red (event base_red, once per spell, no lane), a lane to record that it has no advisor tool
  * (event advisor_unavailable, once per run), an open PR to conflict (event conflict, once per spell) or
  * its head to have no run of a required check (event no_ci, once per head), or the run to end;

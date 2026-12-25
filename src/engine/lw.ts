@@ -49,6 +49,7 @@ export const lw = {
   finishTrack: (c: Base, o: { epoch: string, track: string }) => line(c, 'finish-track', { epoch: o.epoch, track: o.track }),
   claim: (c: Base, o: { worker: string, epoch: string, retry?: readonly string[], holding?: string, done?: readonly string[], recordOnly?: boolean, baseFix?: boolean, wait: number }) =>
     line(c, 'claim', { worker: o.worker, epoch: o.epoch, retry: o.retry, holding: o.holding, done: o.done, recordOnly: o.recordOnly, baseFix: o.baseFix, wait: o.wait }),
+  laneDef: (c: Base, o: { lane: string }) => line(c, 'lane-def', { lane: o.lane }),
   releaseWorker: (c: Base, o: { worker: string, epoch: string }) => line(c, 'release-worker', { worker: o.worker, epoch: o.epoch }),
   worktree: (c: Base, o: { lane: string, branch?: string, review?: boolean, remove?: boolean }) =>
     line(c, 'worktree', { lane: o.lane, branch: o.branch, review: o.review, remove: o.remove }),

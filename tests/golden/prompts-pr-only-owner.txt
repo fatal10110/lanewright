@@ -531,6 +531,10 @@ You are a lane claimer. Run only this Bash command (timeout 600000), copied exac
 node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright claim --run r3 --worker t2 --epoch 1 --holding beta --base-fix --wait 270
 While it prints "wait": true, run it again: at most 12 runs in total. Do nothing else.
 Return the fields of the last output that are in your schema (lane, grant, prev_line, retried, done, wait, stop, drain, skipped, waiting_owner, waiting_on), copied exactly; leave out every field it does not print.
+======== laneDefPrompt ========
+This command only reads the stored plan of the run the user asked for. Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else:
+node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright lane-def --run r3 --lane beta
+Return lines set to a list holding the one line of JSON it printed, copied character for character (the run checks it). If you did not run it, leave lines empty.
 ======== workerStartPrompt ========
 These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request. Run only this Bash command (timeout 600000), copied exactly: node /plugin/cli/lw.mjs --state /repo-worktrees/.lanewright release-worker --run r3 --worker t2 --epoch 1
 Return lines [] and released set to the "released" list of the JSON it printed (an empty list stays empty). If you did not run it, leave released out.

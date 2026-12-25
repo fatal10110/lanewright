@@ -32,13 +32,29 @@ export const BRANCH_RE = fullRe('[A-Za-z0-9][A-Za-z0-9._-]{0,31}(/[A-Za-z0-9][A-
  * Node APIs: the engine computes it too.
  */
 export function claimGrant(run: string, lane: string, worker: string, epoch: string): string {
-  const text = `lanewright-grant\n${run}\n${worker}\n${epoch}\n${lane}`
+  return 'g' + fnv1a(`lanewright-grant\n${run}\n${worker}\n${epoch}\n${lane}`)
+}
+
+function fnv1a(text: string): string {
   let h = 0x811c9dc5
   for (let i = 0; i < text.length; i++) {
     h ^= text.charCodeAt(i)
     h = Math.imul(h, 0x01000193) >>> 0
   }
-  return 'g' + h.toString(16).padStart(8, '0')
+  return h.toString(16).padStart(8, '0')
+}
+
+// Object keys in one order, so the two sides of laneDigest hash the same text.
+const sortKeys = (v: unknown): unknown => Array.isArray(v) ? v.map(sortKeys)
+  : v !== null && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, sortKeys(x)]))
+    : v
+
+/**
+ * The digest lw lane-def prints with a lane's plan entry. An agent copies that line to the engine,
+ * which computes the digest again: an entry that lost a label on the way would land without its gate.
+ */
+export function laneDigest(def: unknown): string {
+  return 'd' + fnv1a(`lanewright-lane\n${JSON.stringify(sortKeys(def))}`)
 }
 
 export const INTEGRATE_MODES = ['squash', 'pr-only', 'local'] as const
@@ -95,5 +111,5 @@ export function normalizeGates(gates: unknown, integrate: unknown = 'squash'): G
 /** The built-in check every run with PRs adds to a lane's gates: would the merge close an issue outside the lane? */
 export const CLOSING_GATE = 'closing-refs'
 
-/** The notes of the retry answer the merger gives when a merge agent did not answer or failed; lw watch reports them. */
-export const MERGE_RETRY_NOTES = ['merge agent did not answer', 'merge agent failed'] as const
+/** The notes of the retry answers the merger gives (no merge agent answer, a failed one, or a lane it could not read); lw watch reports them. */
+export const MERGE_RETRY_NOTES = ['merge agent did not answer', 'merge agent failed', 'lane definition not read from the stored plan'] as const

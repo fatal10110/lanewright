@@ -6,7 +6,8 @@ import { run, plan } from '../harness.ts'
 
 test("5. Merger: merges run one at a time; an unanswered request gets a retry answer.", async () => {
   const { res, w } = await run({ run: 'sim', role: 'merger', plan }, {
-    $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }, { id: 'm2', type: 'merge', from: 'nope/review' }]],
+    $take: [[{ id: 'm1', type: 'merge', from: 'a/review' }, { id: 'm2', type: 'merge', from: 'n/review' }]],
+    $mergeResult: (prompt: string) => ({ status: 'merged', answered: !/lane "n"/.test(prompt), notes: '' }),
   })
   assert.equal(res.handled.length, 2)
   assert.deepEqual(w.labels.filter(l => l.startsWith('deliver:')), ['deliver:m2'])
