@@ -160,6 +160,13 @@ export class Case {
     this.env = { ...process.env, ...env }
   }
 
+  /** A `gh` that answers 404 to everything, so that the case never reaches GitHub. */
+  noGh() {
+    const gh = join(this.tmp, 'no-gh.cjs')
+    writeFakeGh(gh, { missing: '404' })
+    Object.assign(this.env, { LW_GH: gh, FAKE_GH: join(this.tmp, 'no-gh') })
+  }
+
   addCleanup(fn: () => void) {
     this.cleanups.push(fn)
   }

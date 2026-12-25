@@ -12,6 +12,7 @@ import { ID_RE, MERGE_RETRY_NOTES, NAME_RE, SLUG_RE, fullmatch } from '../shared
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
 import { readBaseRed, refreshBaseRed, tellHeld } from './basered.ts'
+import { refreshPrHealth } from './prhealth.ts'
 import { CliError } from './errors.ts'
 import { exists, listSorted, readJson, otherBoot, readStdin, touchAlive, writeAtomic } from './fsx.ts'
 import { check, out, runDir, scratchDir, stopRequested } from './io.ts'
@@ -285,8 +286,12 @@ export async function cmdTake(a: Args, ctx: Ctx): Promise<void> {
     touchAlive(alive)
     const events: Obj[] = []
     let helperWaits = false
-    // A base that is green again queues the merge requests held for it.
-    if (a.broker === 'merge') await refreshBaseRed(ctx, a.run)
+    // A base that is green again queues the merge requests held for it, and a lane whose PR now
+    // conflicts (a sibling landed, or it was pushed that way) is told at once.
+    if (a.broker === 'merge') {
+      await refreshBaseRed(ctx, a.run)
+      await refreshPrHealth(ctx, a.run)
+    }
     const fresh = reqDir(ctx, a.run, 'new')
     for (const name of listSorted(fresh).filter((x) => x.endsWith('.json'))) {
       const p = join(fresh, name)
