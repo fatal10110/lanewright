@@ -17,6 +17,7 @@ class WatchCase extends Case {
     writeJson(join(this.state, 'profile.json'), { repo: 'acme/widgets', root: '/nonexistent' })
     this.env.LW_STATE = this.state
     this.env.LW_POLL = '0.05'
+    this.noGh()
   }
 
   plan(...slugs: string[]) {

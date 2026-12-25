@@ -125,7 +125,52 @@ test('ready on a conflicting PR sends nothing and says to merge the base', (t) =
   assert.ok(r.notes[0].answer)
   assert.deepEqual(c.inbox('a', 'review'), [])
   c.take()
-  assert.deepEqual(c.inbox(), [], 'the send told it already (and set no pr in the state)')
+  assert.deepEqual(c.inbox(), [], 'the send told it already')
+})
+
+test('a PR held at its first ready is shown by status and watch', (t) => {
+  const c = new PrCase(t)
+  c.lane('a', ['status=active', 'stage=impl'])
+  c.pr(5, 'dirty')
+  assert.equal(c.ready().held, true)
+  assert.deepEqual(c.status().conflicts, { a: { pr: 5, head: HEAD, base: 'main' } })
+  assert.deepEqual(c.watch().map((x) => [x.lane, x.event, x.pr]), [['a', 'conflict', 5]])
+  assert.deepEqual(c.watch(), [])
+  assert.equal(c.cli(['state', '--run', 'r', '--lane', 'a']).stage, 'impl', 'only the PR is recorded')
+})
+
+test('a ready for a new head retires the message about the old one while GitHub still shows it', (t) => {
+  const c = new PrCase(t)
+  c.lane('a', ['status=active', 'pr=5'])
+  c.checks(NEXT, ['unit'])
+  c.pr(5, 'dirty')
+  c.take()
+  assert.equal(c.inbox().length, 1)
+  assert.deepEqual(c.ready('a', 5, NEXT), { seq: 1 })
+  assert.deepEqual(c.cli(['recv', '--run', 'r', '--lane', 'a', '--box', 'impl', '--wait', '0']).messages, [])
+})
+
+test('a reading older than a ready sent meanwhile is dropped', (t) => {
+  const c = new PrCase(t)
+  c.lane('a', ['status=active', 'pr=5'])
+  c.checks(HEAD, ['unit'])
+  c.pr(5, 'clean')
+  c.take()
+  c.pr(5, 'dirty')
+  // While gh answers with the old head, the record moves on, as a concurrent ready would move it.
+  const gh = join(c.tmp, 'racing.cjs')
+  const record = join(c.state, 'r', 'pr-health.json')
+  writeFileSync(gh, `#!/usr/bin/env node
+const fs = require('node:fs')
+const h = JSON.parse(fs.readFileSync(${JSON.stringify(record)}))
+h.lanes.a.head = '${NEXT}'
+fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify(h))
+require(${JSON.stringify(c.env.LW_GH)})
+`)
+  chmodSync(gh, 0o755)
+  c.env.LW_GH = gh
+  c.take()
+  assert.deepEqual(c.inbox(), [])
 })
 
 test('a clean ready is sent and retires the conflict message about the old head', (t) => {

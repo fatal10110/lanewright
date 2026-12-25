@@ -2694,6 +2694,7 @@ function merged(prev, pr, r, missing) {
     told: old?.told ?? ""
   };
 }
+var sameSha = (a, b) => a.startsWith(b) || b.startsWith(a);
 var key = (r) => `${r.head}:${r.base}`;
 var conflictText = (pr, r) => `PR #${pr} conflicts with ${r.baseRef} (head ${r.head.slice(0, 12)}): GitHub starts no pull_request CI on it. git fetch origin, merge origin/${r.baseRef} into the branch (never rebase, never force-push), resolve, run the checks, push`;
 function openPrs(ctx, run) {
@@ -2717,7 +2718,9 @@ async function refreshPrHealth(ctx, run) {
       const r = readPr(ctx, pr);
       const old = seen.lanes[slug];
       const started = old?.pr === pr && old.head === r.head && old.missing?.length === 0;
-      got.push({ slug, pr, r, missing: r.open && required.length && !started ? missingChecks(ctx, r.head, required) : null });
+      const entry = { slug, pr, r, missing: null };
+      got.push(entry);
+      if (r.open && required.length && !started) entry.missing = missingChecks(ctx, r.head, required);
     } catch (e) {
       if (isGhFailure(e)) continue;
       if (!(e instanceof CliError)) throw e;
@@ -2730,6 +2733,7 @@ async function refreshPrHealth(ctx, run) {
     for (const { slug, pr, r, missing } of got) {
       const lane2 = open.get(slug);
       if (!lane2 || lane2.pr !== pr) continue;
+      if (h.lanes[slug]?.head !== seen.lanes[slug]?.head) continue;
       if (!r.open) {
         delete h.lanes[slug];
         continue;
@@ -2757,7 +2761,7 @@ async function checkReady(ctx, run, lane2, data, sets) {
   try {
     for (let again = false; ; again = true) {
       r = readPr(ctx, pr);
-      current = r.head.startsWith(head) || head.startsWith(r.head);
+      current = sameSha(r.head, head);
       if (current && r.mergeable === "dirty") break;
       missing = required.length ? missingChecks(ctx, current ? r.head : head, required) : [];
       if (again || current && r.mergeable !== "unknown" && !missing.length) break;
@@ -2775,10 +2779,11 @@ async function checkReady(ctx, run, lane2, data, sets) {
       h.lanes[slug] = next;
     });
   }
-  await drainMessages(ctx, run, slug, "impl", (m) => m.kind === "conflict" && asObj(m.data).by === SENDER && (conflict2 || asObj(m.data).head !== r.head));
+  await drainMessages(ctx, run, slug, "impl", (m) => m.kind === "conflict" && asObj(m.data).by === SENDER && (conflict2 || !sameSha(String(asObj(m.data).head), head)));
   if (conflict2) {
     const answer = join11(laneDir(ctx, run, slug), "pr-conflict.impl.md");
     return {
+      pr,
       held: {
         held: true,
         reason: "nothing was sent: the PR conflicts with its base; do what the note says, then run the same line again with the new head",
@@ -3574,6 +3579,7 @@ async function cmdSend(a, ctx) {
   }
   const pr = a.box === "review" && a.kind === "ready" ? await checkReady(ctx, a.run, a.lane, data, parseSets(a.set)) : {};
   if (pr.held) {
+    await updateState(ctx, a.run, a.lane, { pr: pr.pr }, budget);
     out(ctx, pr.held);
     return;
   }

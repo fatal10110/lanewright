@@ -203,6 +203,7 @@ export async function cmdSend(a: Args, ctx: Ctx): Promise<void> {
   // A ready for a conflicting PR is held too: the reviewer would review a head that runs no CI.
   const pr = a.box === 'review' && a.kind === 'ready' ? await checkReady(ctx, a.run, a.lane, data, parseSets(a.set as string[] | null)) : {}
   if (pr.held) {
+    await updateState(ctx, a.run, a.lane, { pr: pr.pr }, budget)
     out(ctx, pr.held)
     return
   }

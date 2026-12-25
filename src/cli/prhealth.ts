@@ -95,6 +95,9 @@ function merged(prev: LaneHealth | undefined, pr: number, r: Reading, missing: s
   }
 }
 
+/** Whether two SHAs, either of them maybe abbreviated, name one commit. */
+const sameSha = (a: string, b: string) => a.startsWith(b) || b.startsWith(a)
+
 const key = (r: { head: string, base: string }) => `${r.head}:${r.base}`
 
 const conflictText = (pr: number, r: Reading) =>
@@ -132,7 +135,9 @@ export async function refreshPrHealth(ctx: Ctx, run: unknown): Promise<void> {
       const r = readPr(ctx, pr)
       const old = seen.lanes[slug]
       const started = old?.pr === pr && old.head === r.head && old.missing?.length === 0
-      got.push({ slug, pr, r, missing: r.open && required.length && !started ? missingChecks(ctx, r.head, required) : null })
+      const entry = { slug, pr, r, missing: null as string[] | null }
+      got.push(entry) // the PR's own reading stands even when the check lookup fails
+      if (r.open && required.length && !started) entry.missing = missingChecks(ctx, r.head, required)
     } catch (e) {
       if (isGhFailure(e)) continue
       if (!(e instanceof CliError)) throw e
@@ -145,6 +150,8 @@ export async function refreshPrHealth(ctx: Ctx, run: unknown): Promise<void> {
     for (const { slug, pr, r, missing } of got) {
       const lane = open.get(slug)
       if (!lane || lane.pr !== pr) continue
+      // A `ready` sent meanwhile read a newer head: this reading is older than the record.
+      if (h.lanes[slug]?.head !== seen.lanes[slug]?.head) continue
       if (!r.open) {
         delete h.lanes[slug]
         continue
@@ -159,8 +166,11 @@ export async function refreshPrHealth(ctx: Ctx, run: unknown): Promise<void> {
   })
 }
 
-/** What a `ready` send must know: `held` sends nothing, `warning` goes with a sent one. */
-export interface ReadyCheck { held?: Obj, warning?: string }
+/**
+ * What a `ready` send must know: `held` sends nothing (`pr` is then recorded in the lane state, as
+ * the skipped `--set` would have, so status and watch see the PR), `warning` goes with a sent one.
+ */
+export interface ReadyCheck { held?: Obj, pr?: number, warning?: string }
 
 /**
  * Before a `ready` is sent: read the PR of the pushed head, after one short wait (a CI poll) when
@@ -182,7 +192,7 @@ export async function checkReady(ctx: Ctx, run: unknown, lane: unknown, data: un
     for (let again = false; ; again = true) {
       r = readPr(ctx, pr)
       // Right after a push GitHub may still show the old head: what it says is not about this one.
-      current = r.head.startsWith(head) || head.startsWith(r.head)
+      current = sameSha(r.head, head)
       if (current && r.mergeable === 'dirty') break
       missing = required.length ? missingChecks(ctx, current ? r.head : head, required) : []
       if (again || (current && r.mergeable !== 'unknown' && !missing.length)) break
@@ -200,12 +210,13 @@ export async function checkReady(ctx: Ctx, run: unknown, lane: unknown, data: un
       h.lanes[slug] = next
     })
   }
-  // Messages about another head are old news now; a held send also carries this head's itself.
+  // Messages about another head than the pushed one are old news now; a held send also carries this head's itself.
   await drainMessages(ctx, run, slug, 'impl', (m) => m.kind === 'conflict' && asObj(m.data).by === SENDER
-    && (conflict || asObj(m.data).head !== r.head))
+    && (conflict || !sameSha(String(asObj(m.data).head), head)))
   if (conflict) {
     const answer = join(laneDir(ctx, run, slug), 'pr-conflict.impl.md')
     return {
+      pr,
       held: {
         held: true,
         reason: 'nothing was sent: the PR conflicts with its base; do what the note says, then run the same line again with the new head',
