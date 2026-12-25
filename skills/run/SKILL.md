@@ -272,8 +272,11 @@ the first push), `maxImplMin` (720: minutes before the first push), `restarts` (
   lists the added lanes no worker has claimed under `added_unclaimed`. A worker that finished does
   not come back: once every worker has, `lw plan add`, `status` and `watch` (event
   `added_unclaimed`) give `relaunch` (`epoch`, `workers`, `note`): write the engine copy it names
-  and start its Workflows (merger first). The same holds if every Workflow has returned and
-  `added_unclaimed` still lists lanes.
+  and start its Workflows (merger first). After `lw stop` or `lw stop --drain`, run
+  `lw resume --run <run>` before that (the note says so). No `relaunch` is given while no new launch
+  could claim any of the lanes (a dep or an overlapping PR waits for its owner, or a dep never
+  lands): `waiting` names what each waits on, and `relaunch` appears once that has landed. The same
+  holds if every Workflow has returned and `added_unclaimed` still lists lanes.
   A worker launched before the plan had a `fixesBase` lane is never told its lanes are held for a
   red base. A fix added then takes a free slot of such a worker; while held lanes fill every slot of
   every worker, nothing claims it and nothing changes by itself: `lw stop --run <run>`, wait for the

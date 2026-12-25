@@ -410,7 +410,7 @@ interface Foreign { name: string, span: Obj, running: boolean, waitsForBase: boo
  * with nothing running holds nothing, so an ended or abandoned run never blocks a later one. Reads
  * only.
  */
-function otherRunLanes(ctx: Ctx, run: unknown): Foreign[] {
+export function otherRunLanes(ctx: Ctx, run: unknown): Foreign[] {
   const root = dirname(runDir(ctx, run))
   const res: Foreign[] = []
   for (const other of listSorted(root)) {
@@ -471,7 +471,8 @@ export async function cmdReleaseWorker(a: Args, ctx: Ctx): Promise<void> {
   if (Object.hasOwn(plan, 'lanes')) {
     const file = launchedFile(ctx, a.run, a.epoch, a.worker)
     mkdirSync(dirname(file), { recursive: true })
-    writeAtomic(file, pyJson({ base_fix: planLanes(plan).filter(isObj).some((l) => l.fixesBase === true) }))
+    // started: which launch is the latest (lw plan add); an epoch name says nothing about that.
+    writeAtomic(file, pyJson({ base_fix: planLanes(plan).filter(isObj).some((l) => l.fixesBase === true), started: nowSecs() }))
   }
   await budget.with(join(runDir(ctx, a.run), '.claim.lock'), async () => {
     for (const [slug, st] of laneStates(ctx, a.run)) {

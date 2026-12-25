@@ -2,14 +2,15 @@
 // lw watch say about the added lanes no worker has claimed yet.
 import { join } from 'node:path'
 import { NAME_RE, fullmatch } from '../shared/names.ts'
+import { FINISHED, SATISFIED } from '../shared/status.ts'
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
 import { exists, listSorted, readJson, writeAtomic } from './fsx.ts'
-import { check, laneDir, out, runDir } from './io.ts'
+import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { asObj, allStates, unclaimed } from './mailbox.ts'
-import { addedFile, addedLanes, planLanes, readPlan, runPlan, validate } from './plan.ts'
-import { pyJson } from './pycompat.ts'
+import { addedFile, addedLanes, conflict, otherRunLanes, planLanes, readPlan, runPlan, validate, withTouched } from './plan.ts'
+import { pyGet, pyJson, pyTruthy } from './pycompat.ts'
 import { nextEpoch, usedEpochs } from './recover.ts'
 import { LockBudget } from './wait.ts'
 
@@ -59,41 +60,98 @@ export async function cmdPlan(a: Args, ctx: Ctx): Promise<number> {
 /**
  * The workers of the run's latest launch, when every one of them has finished; null while one runs,
  * or when no worker has started yet. A worker records itself at its start (lw release-worker) and
- * at its end (lw finish-track).
+ * at its end (lw finish-track). The latest launch is the one a worker started in last: an epoch is
+ * any name, so its spelling gives no order.
  */
 function finishedWorkers(ctx: Ctx, run: unknown): string[] | null {
   const launched = join(runDir(ctx, run), 'launched')
   const epochs = listSorted(launched).filter((e) => fullmatch(NAME_RE, e))
   if (!epochs.length) return null
-  // Numeric epochs are compared as numbers (10 is after 9); any other name keeps its name order.
-  const epoch = epochs.sort((x, y) => (Number(x) || 0) - (Number(y) || 0)).at(-1)!
-  const workers = listSorted(join(launched, epoch)).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -'.json'.length))
+  const workersOf = (e: string) => listSorted(join(launched, e)).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -'.json'.length))
+  const started = new Map(epochs.map((e) => [e, Math.max(0, ...workersOf(e).map((w) => Number(asObj(readJson(join(launched, e, `${w}.json`), {})).started) || 0))]))
+  // A marker without a start time (an older plugin's) counts as oldest; those go by number.
+  const epoch = epochs.sort((x, y) => started.get(x)! - started.get(y)! || (Number(x) || 0) - (Number(y) || 0)).at(-1)!
+  const workers = workersOf(epoch)
   const done = (w: string) => exists(join(runDir(ctx, run), 'tracks', epoch, `${check(w, NAME_RE, 'worker')}.finished`))
   return workers.length && workers.every(done) ? workers : null
 }
 
-export interface Unclaimed { lanes: string[], relaunch?: Obj }
+/**
+ * What keeps a new launch from claiming a lane: a dep that waits for its owner or never lands, or
+ * an overlap with the unlanded PR of a lane no launch runs again (both transitive, naming the root
+ * cause); null when nothing does. Running lanes (of this run or another) and a red base are left
+ * out: a worker waits for those.
+ */
+function launchBlockers(lanes: Obj[], stateOf: ReadonlyMap<string, Obj>, others: ReturnType<typeof otherRunLanes>): (slug: string) => string | null {
+  const by = new Map(lanes.map((l) => [String(l.slug), l]))
+  const state = (s: string) => stateOf.get(s) ?? {}
+  const status = (s: string) => (pyTruthy(state(s).status) ? String(state(s).status) : '')
+  const holds = (s: string) => !SATISFIED.has(status(s)) && (pyTruthy(state(s).pr) || pyTruthy(state(s).head))
+  // The claim order, which says which of two holders goes first.
+  const order = new Map([...lanes].sort((x, y) => Number(y.urgent === true) - Number(x.urgent === true)).map((l, i) => [String(l.slug), i]))
+  const span = (s: string) => withTouched(by.get(s)!, state(s))
+  const memo = new Map<string, string | null>()
+  // Why no launch ever runs s again, or why it cannot claim it now; null when it can.
+  const stuck = (s: string): string | null =>
+    FINISHED.has(status(s)) && status(s) !== 'skipped' ? `${s} is ${status(s)}` : why(s)
+  const why = (s: string): string | null => {
+    const known = memo.get(s)
+    if (known !== undefined) return known
+    memo.set(s, null) // a cycle among holders blocks nothing
+    let res: string | null = null
+    for (const d of pyGet(by.get(s) ?? {}, 'deps', []) as string[]) {
+      if (SATISFIED.has(status(d))) continue
+      res = stuck(d)
+      if (res) break
+    }
+    for (const h of res ? [] : by.keys()) {
+      if (h === s || !holds(h) || (holds(s) && order.get(s)! < order.get(h)!) || !conflict(span(s), span(h))) continue
+      const cause = stuck(h)
+      if (!cause) continue
+      res = `${cause}, and ${h} holds an unlanded PR that overlaps ${s}`
+      break
+    }
+    // As a claim does: it waits for a running lane of another run, not for an open PR of one.
+    const overlapping = res || holds(s) ? [] : others.filter((o) => conflict(span(s), o.span))
+    if (overlapping.length && !overlapping.some((o) => o.running)) res = `${overlapping[0]!.name} holds an unlanded PR that overlaps ${s}`
+    memo.set(s, res)
+    return res
+  }
+  return why
+}
+
+export interface Unclaimed { lanes: string[], waiting?: Obj, relaunch?: Obj }
 
 /**
- * The added lanes no worker has claimed; with `relaunch` when no worker is left to claim them.
+ * The added lanes no worker has claimed. Once no worker is left to claim them: `relaunch` when a
+ * new launch could claim at least one, and `waiting` with what keeps each of the others from it.
  * null when there are none.
  */
 export function addedUnclaimed(ctx: Ctx, run: unknown, states: ReadonlyArray<[string, Obj]> = allStates(ctx, run)): Unclaimed | null {
   const added = new Set(addedLanes(ctx, run))
   if (!added.size) return null
   const stateOf = new Map(states)
-  const lanes = planLanes(runPlan(ctx, run)).map((l) => String(asObj(l).slug))
-    .filter((s) => added.has(s) && unclaimed(stateOf.get(s) ?? {}))
+  const planned = planLanes(runPlan(ctx, run)).map(asObj)
+  const lanes = planned.map((l) => String(l.slug)).filter((s) => added.has(s) && unclaimed(stateOf.get(s) ?? {}))
   if (!lanes.length) return null
   const workers = finishedWorkers(ctx, run)
   if (!workers) return { lanes }
+  const blockedBy = launchBlockers(planned, stateOf, otherRunLanes(ctx, run))
+  const waiting = Object.fromEntries(lanes.flatMap((s) => {
+    const why = blockedBy(s)
+    return why ? [[s, why]] : []
+  }))
+  const res: Unclaimed = { lanes, ...(Object.keys(waiting).length ? { waiting } : {}) }
+  // Nothing a launch could claim: following `relaunch` would only start workers that finish at once.
+  if (Object.keys(waiting).length === lanes.length) return res
   const epoch = nextEpoch(usedEpochs(ctx, run))
-  return {
-    lanes,
-    relaunch: {
-      epoch,
-      workers,
-      note: `every worker has finished: run \`lw engine --run ${String(run)} --epoch ${epoch} --workers ${workers.join(',')} --out <file>\` and start the Workflows it prints, in order`,
-    },
+  // A stopped or drained run claims nothing until its marker is cleared.
+  const marked = stopRequested(ctx, run) || exists(join(runDir(ctx, run), 'DRAIN'))
+  const resume = marked ? `the run is stopped or draining: run \`lw resume --run ${String(run)}\` first, then ` : ''
+  res.relaunch = {
+    epoch,
+    workers,
+    note: `every worker has finished: ${resume}run \`lw engine --run ${String(run)} --epoch ${epoch} --workers ${workers.join(',')} --out <file>\` and start the Workflows it prints, in order`,
   }
+  return res
 }

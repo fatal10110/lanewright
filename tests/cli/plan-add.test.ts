@@ -141,6 +141,59 @@ test('status and watch count added lanes; one added after the last worker finish
   assert.equal(s.status().added_unclaimed.relaunch, undefined)
 })
 
+test('the latest launch is the one a worker started in last, whatever its epoch is called', (t) => {
+  const s = setup(t)
+  for (const [first, last] of [['2', 'retry'], ['e9', 'e10']]) {
+    s.start('w1', first)
+    s.finish('w1', first)
+    s.start('w1', last)
+    s.add([{ slug: `b-${last}`, issues: [2] }])
+    assert.equal(s.status().added_unclaimed.relaunch, undefined, `${last} still runs`)
+    s.finish('w1', last)
+    assert.ok(s.status().added_unclaimed.relaunch)
+  }
+})
+
+test('no relaunch for lanes a new launch could not claim, until what they wait on lands', (t) => {
+  const s = setup(t, [{ slug: 'a', issues: [1], touches: ['src'] }])
+  s.start('w1')
+  s.claim()
+  s.c.cli(['state', '--run', 'r', '--lane', 'a', '--set', 'status=awaiting_owner', '--set', 'pr=5'])
+  s.claim('w1', '--done', 'a=awaiting_owner')
+  s.finish('w1')
+  const got = s.add([{ slug: 'dep', issues: [2], deps: ['a'] }, { slug: 'next', issues: [3], deps: ['dep'] }, { slug: 'over', issues: [4], touches: ['src/x.ts'] }])
+  assert.equal(got.relaunch, undefined)
+  const held = s.status().added_unclaimed
+  assert.equal(held.relaunch, undefined)
+  assert.deepEqual(held.lanes, ['dep', 'next', 'over'])
+  assert.equal(held.waiting.dep, 'a is awaiting_owner')
+  assert.equal(held.waiting.next, 'a is awaiting_owner')
+  assert.match(held.waiting.over, /a is awaiting_owner, and a holds an unlanded PR/)
+  assert.deepEqual(s.watch().changes.filter((c: Json) => c.event === 'added_unclaimed'), [])
+  s.merged('a')
+  const landed = s.status().added_unclaimed
+  assert.equal(landed.waiting, undefined)
+  assert.equal(landed.relaunch.epoch, '2')
+  assert.deepEqual(s.watch().changes.filter((c: Json) => c.event === 'added_unclaimed').length, 1)
+})
+
+test('after a drain or a stop the relaunch note names lw resume first', (t) => {
+  for (const mode of [['--drain'], []]) {
+    const s = setup(t)
+    s.start('w1')
+    s.claim()
+    s.c.cli(['stop', '--run', 'r', ...mode])
+    s.merged('a')
+    s.claim('w1', '--done', 'a=merged')
+    s.finish('w1')
+    assert.match(s.add([{ slug: 'b', issues: [2] }]).relaunch.note, /lw resume --run r` first, then run `lw engine --run r --epoch 2/)
+    s.c.cli(['resume', '--run', 'r'])
+    assert.doesNotMatch(s.status().added_unclaimed.relaunch.note, /lw resume/)
+    s.start('w1', '2')
+    assert.equal(s.c.cli(['claim', '--run', 'r', '--worker', 'w1', '--epoch', '2', '--wait', '0']).lane, 'b')
+  }
+})
+
 test('adding lanes does not report stale_engine; another edit of the plan still does', async (t) => {
   const s = setup(t)
   const copy = join(s.c.tmp, 'lanes.js')

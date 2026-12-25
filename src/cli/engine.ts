@@ -11,7 +11,7 @@ import { CliError } from './errors.ts'
 import { exists, readJson, writeAtomic } from './fsx.ts'
 import { out, runDir } from './io.ts'
 import type { Ctx } from './io.ts'
-import { addedLanes, readPlan, validate } from './plan.ts'
+import { addedLanes, planLanes, readPlan, validate } from './plan.ts'
 import { launchEpoch, launchNames, launches } from './recover.ts'
 import { pyJson } from './pycompat.ts'
 
@@ -45,7 +45,9 @@ export async function cmdEngine(a: Args, ctx: Ctx): Promise<number> {
   const file = resolve(ctx.cwd, String(a.out))
   if (exists(file) && realpathSync(file) === realpathSync(source)) throw new CliError('engine: --out is the plugin\'s own engine; write the copy elsewhere')
   writeAtomic(file, lines.join('\n'))
-  const added = addedLanes(ctx, run)
+  // Only the lanes the copy holds: one added after the plan was read is still an addition.
+  const inCopy = new Set(planLanes(plan).map((l) => String((l as { slug?: unknown } | null)?.slug)))
+  const added = addedLanes(ctx, run).filter((s) => inCopy.has(s))
   writeAtomic(copyRecord(ctx, run), pyJson({ file, version, plan_hash: baked.planHash, ...(added.length ? { added } : {}) }, 1))
   out(ctx, {
     ok: true,

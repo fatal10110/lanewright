@@ -2104,7 +2104,7 @@ async function cmdReleaseWorker(a, ctx) {
   if (Object.hasOwn(plan, "lanes")) {
     const file3 = launchedFile(ctx, a.run, a.epoch, a.worker);
     mkdirSync5(dirname3(file3), { recursive: true });
-    writeAtomic(file3, pyJson({ base_fix: planLanes(plan).filter(isObj2).some((l) => l.fixesBase === true) }));
+    writeAtomic(file3, pyJson({ base_fix: planLanes(plan).filter(isObj2).some((l) => l.fixesBase === true), started: nowSecs() }));
   }
   await budget.with(join9(runDir(ctx, a.run), ".claim.lock"), async () => {
     for (const [slug, st] of laneStates(ctx, a.run)) {
@@ -3583,28 +3583,71 @@ function finishedWorkers(ctx, run) {
   const launched = join17(runDir(ctx, run), "launched");
   const epochs = listSorted(launched).filter((e) => fullmatch(NAME_RE, e));
   if (!epochs.length) return null;
-  const epoch2 = epochs.sort((x, y) => (Number(x) || 0) - (Number(y) || 0)).at(-1);
-  const workers = listSorted(join17(launched, epoch2)).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -".json".length));
+  const workersOf = (e) => listSorted(join17(launched, e)).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -".json".length));
+  const started = new Map(epochs.map((e) => [e, Math.max(0, ...workersOf(e).map((w) => Number(asObj(readJson(join17(launched, e, `${w}.json`), {})).started) || 0))]));
+  const epoch2 = epochs.sort((x, y) => started.get(x) - started.get(y) || (Number(x) || 0) - (Number(y) || 0)).at(-1);
+  const workers = workersOf(epoch2);
   const done = (w) => exists(join17(runDir(ctx, run), "tracks", epoch2, `${check(w, NAME_RE, "worker")}.finished`));
   return workers.length && workers.every(done) ? workers : null;
+}
+function launchBlockers(lanes, stateOf, others) {
+  const by = new Map(lanes.map((l) => [String(l.slug), l]));
+  const state = (s) => stateOf.get(s) ?? {};
+  const status = (s) => pyTruthy(state(s).status) ? String(state(s).status) : "";
+  const holds = (s) => !SATISFIED.has(status(s)) && (pyTruthy(state(s).pr) || pyTruthy(state(s).head));
+  const order = new Map([...lanes].sort((x, y) => Number(y.urgent === true) - Number(x.urgent === true)).map((l, i) => [String(l.slug), i]));
+  const span = (s) => withTouched(by.get(s), state(s));
+  const memo = /* @__PURE__ */ new Map();
+  const stuck = (s) => FINISHED.has(status(s)) && status(s) !== "skipped" ? `${s} is ${status(s)}` : why(s);
+  const why = (s) => {
+    const known = memo.get(s);
+    if (known !== void 0) return known;
+    memo.set(s, null);
+    let res = null;
+    for (const d of pyGet(by.get(s) ?? {}, "deps", [])) {
+      if (SATISFIED.has(status(d))) continue;
+      res = stuck(d);
+      if (res) break;
+    }
+    for (const h of res ? [] : by.keys()) {
+      if (h === s || !holds(h) || holds(s) && order.get(s) < order.get(h) || !conflict(span(s), span(h))) continue;
+      const cause = stuck(h);
+      if (!cause) continue;
+      res = `${cause}, and ${h} holds an unlanded PR that overlaps ${s}`;
+      break;
+    }
+    const overlapping = res || holds(s) ? [] : others.filter((o) => conflict(span(s), o.span));
+    if (overlapping.length && !overlapping.some((o) => o.running)) res = `${overlapping[0].name} holds an unlanded PR that overlaps ${s}`;
+    memo.set(s, res);
+    return res;
+  };
+  return why;
 }
 function addedUnclaimed(ctx, run, states = allStates(ctx, run)) {
   const added = new Set(addedLanes(ctx, run));
   if (!added.size) return null;
   const stateOf = new Map(states);
-  const lanes = planLanes(runPlan(ctx, run)).map((l) => String(asObj(l).slug)).filter((s) => added.has(s) && unclaimed(stateOf.get(s) ?? {}));
+  const planned = planLanes(runPlan(ctx, run)).map(asObj);
+  const lanes = planned.map((l) => String(l.slug)).filter((s) => added.has(s) && unclaimed(stateOf.get(s) ?? {}));
   if (!lanes.length) return null;
   const workers = finishedWorkers(ctx, run);
   if (!workers) return { lanes };
+  const blockedBy = launchBlockers(planned, stateOf, otherRunLanes(ctx, run));
+  const waiting = Object.fromEntries(lanes.flatMap((s) => {
+    const why = blockedBy(s);
+    return why ? [[s, why]] : [];
+  }));
+  const res = { lanes, ...Object.keys(waiting).length ? { waiting } : {} };
+  if (Object.keys(waiting).length === lanes.length) return res;
   const epoch2 = nextEpoch(usedEpochs(ctx, run));
-  return {
-    lanes,
-    relaunch: {
-      epoch: epoch2,
-      workers,
-      note: `every worker has finished: run \`lw engine --run ${String(run)} --epoch ${epoch2} --workers ${workers.join(",")} --out <file>\` and start the Workflows it prints, in order`
-    }
+  const marked = stopRequested(ctx, run) || exists(join17(runDir(ctx, run), "DRAIN"));
+  const resume = marked ? `the run is stopped or draining: run \`lw resume --run ${String(run)}\` first, then ` : "";
+  res.relaunch = {
+    epoch: epoch2,
+    workers,
+    note: `every worker has finished: ${resume}run \`lw engine --run ${String(run)} --epoch ${epoch2} --workers ${workers.join(",")} --out <file>\` and start the Workflows it prints, in order`
   };
+  return res;
 }
 
 // src/cli/baked.ts
@@ -3998,7 +4041,8 @@ async function cmdEngine(a, ctx) {
   const file3 = resolve3(ctx.cwd, String(a.out));
   if (exists(file3) && realpathSync2(file3) === realpathSync2(source)) throw new CliError("engine: --out is the plugin's own engine; write the copy elsewhere");
   writeAtomic(file3, lines.join("\n"));
-  const added = addedLanes(ctx, run);
+  const inCopy = new Set(planLanes(plan).map((l) => String(l?.slug)));
+  const added = addedLanes(ctx, run).filter((s) => inCopy.has(s));
   writeAtomic(copyRecord(ctx, run), pyJson({ file: file3, version, plan_hash: baked.planHash, ...added.length ? { added } : {} }, 1));
   out(ctx, {
     ok: true,
