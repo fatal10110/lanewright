@@ -5,6 +5,7 @@ import { NAME_RE, fullmatch } from '../shared/names.ts'
 import { FINISHED, SATISFIED } from '../shared/status.ts'
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
+import { readBaseRed } from './basered.ts'
 import { exists, listSorted, readJson, writeAtomic } from './fsx.ts'
 import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
@@ -53,7 +54,8 @@ export async function cmdPlan(a: Args, ctx: Ctx): Promise<number> {
   })
   if (errors.length) return refuse(errors)
   const unstarted = addedUnclaimed(ctx, run)
-  out(ctx, { ok: true, added: lanes.map((l) => asObj(l).slug), ...(unstarted?.relaunch ? { relaunch: unstarted.relaunch } : {}) })
+  const { waiting, relaunch } = unstarted ?? {}
+  out(ctx, { ok: true, added: lanes.map((l) => asObj(l).slug), ...(waiting ? { waiting } : {}), ...(relaunch ? { relaunch } : {}) })
   return 0
 }
 
@@ -80,9 +82,10 @@ function finishedWorkers(ctx: Ctx, run: unknown): string[] | null {
  * What keeps a new launch from claiming a lane: a dep that waits for its owner or never lands, or
  * an overlap with the unlanded PR of a lane no launch runs again (both transitive, naming the root
  * cause); null when nothing does. Running lanes (of this run or another) and a red base are left
- * out: a worker waits for those.
+ * out: a worker waits for those. While the base is red (`waitingForBase`: the lanes that wait for it),
+ * its fix does not wait on them, as in a claim.
  */
-function launchBlockers(lanes: Obj[], stateOf: ReadonlyMap<string, Obj>, others: ReturnType<typeof otherRunLanes>): (slug: string) => string | null {
+function launchBlockers(lanes: Obj[], stateOf: ReadonlyMap<string, Obj>, others: ReturnType<typeof otherRunLanes>, waitingForBase: readonly string[] | null): (slug: string) => string | null {
   const by = new Map(lanes.map((l) => [String(l.slug), l]))
   const state = (s: string) => stateOf.get(s) ?? {}
   const status = (s: string) => (pyTruthy(state(s).status) ? String(state(s).status) : '')
@@ -104,15 +107,17 @@ function launchBlockers(lanes: Obj[], stateOf: ReadonlyMap<string, Obj>, others:
       res = stuck(d)
       if (res) break
     }
+    const fixes = by.get(s)?.fixesBase === true
+    const passes = (name: string) => fixes && !!waitingForBase?.includes(name)
     for (const h of res ? [] : by.keys()) {
-      if (h === s || !holds(h) || (holds(s) && order.get(s)! < order.get(h)!) || !conflict(span(s), span(h))) continue
+      if (h === s || passes(h) || !holds(h) || (holds(s) && order.get(s)! < order.get(h)!) || !conflict(span(s), span(h))) continue
       const cause = stuck(h)
       if (!cause) continue
       res = `${cause}, and ${h} holds an unlanded PR that overlaps ${s}`
       break
     }
     // As a claim does: it waits for a running lane of another run, not for an open PR of one.
-    const overlapping = res || holds(s) ? [] : others.filter((o) => conflict(span(s), o.span))
+    const overlapping = res || holds(s) ? [] : others.filter((o) => !(fixes && o.waitsForBase) && !passes(o.name) && conflict(span(s), o.span))
     if (overlapping.length && !overlapping.some((o) => o.running)) res = `${overlapping[0]!.name} holds an unlanded PR that overlaps ${s}`
     memo.set(s, res)
     return res
@@ -136,7 +141,7 @@ export function addedUnclaimed(ctx: Ctx, run: unknown, states: ReadonlyArray<[st
   if (!lanes.length) return null
   const workers = finishedWorkers(ctx, run)
   if (!workers) return { lanes }
-  const blockedBy = launchBlockers(planned, stateOf, otherRunLanes(ctx, run))
+  const blockedBy = launchBlockers(planned, stateOf, otherRunLanes(ctx, run), readBaseRed(ctx, run)?.waiting ?? null)
   const waiting = Object.fromEntries(lanes.flatMap((s) => {
     const why = blockedBy(s)
     return why ? [[s, why]] : []

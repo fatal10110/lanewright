@@ -3576,7 +3576,8 @@ async function cmdPlan(a, ctx) {
   });
   if (errors.length) return refuse3(errors);
   const unstarted = addedUnclaimed(ctx, run);
-  out(ctx, { ok: true, added: lanes.map((l) => asObj(l).slug), ...unstarted?.relaunch ? { relaunch: unstarted.relaunch } : {} });
+  const { waiting, relaunch } = unstarted ?? {};
+  out(ctx, { ok: true, added: lanes.map((l) => asObj(l).slug), ...waiting ? { waiting } : {}, ...relaunch ? { relaunch } : {} });
   return 0;
 }
 function finishedWorkers(ctx, run) {
@@ -3590,7 +3591,7 @@ function finishedWorkers(ctx, run) {
   const done = (w) => exists(join17(runDir(ctx, run), "tracks", epoch2, `${check(w, NAME_RE, "worker")}.finished`));
   return workers.length && workers.every(done) ? workers : null;
 }
-function launchBlockers(lanes, stateOf, others) {
+function launchBlockers(lanes, stateOf, others, waitingForBase) {
   const by = new Map(lanes.map((l) => [String(l.slug), l]));
   const state = (s) => stateOf.get(s) ?? {};
   const status = (s) => pyTruthy(state(s).status) ? String(state(s).status) : "";
@@ -3609,14 +3610,16 @@ function launchBlockers(lanes, stateOf, others) {
       res = stuck(d);
       if (res) break;
     }
+    const fixes = by.get(s)?.fixesBase === true;
+    const passes = (name) => fixes && !!waitingForBase?.includes(name);
     for (const h of res ? [] : by.keys()) {
-      if (h === s || !holds(h) || holds(s) && order.get(s) < order.get(h) || !conflict(span(s), span(h))) continue;
+      if (h === s || passes(h) || !holds(h) || holds(s) && order.get(s) < order.get(h) || !conflict(span(s), span(h))) continue;
       const cause = stuck(h);
       if (!cause) continue;
       res = `${cause}, and ${h} holds an unlanded PR that overlaps ${s}`;
       break;
     }
-    const overlapping = res || holds(s) ? [] : others.filter((o) => conflict(span(s), o.span));
+    const overlapping = res || holds(s) ? [] : others.filter((o) => !(fixes && o.waitsForBase) && !passes(o.name) && conflict(span(s), o.span));
     if (overlapping.length && !overlapping.some((o) => o.running)) res = `${overlapping[0].name} holds an unlanded PR that overlaps ${s}`;
     memo.set(s, res);
     return res;
@@ -3632,7 +3635,7 @@ function addedUnclaimed(ctx, run, states = allStates(ctx, run)) {
   if (!lanes.length) return null;
   const workers = finishedWorkers(ctx, run);
   if (!workers) return { lanes };
-  const blockedBy = launchBlockers(planned, stateOf, otherRunLanes(ctx, run));
+  const blockedBy = launchBlockers(planned, stateOf, otherRunLanes(ctx, run), readBaseRed(ctx, run)?.waiting ?? null);
   const waiting = Object.fromEntries(lanes.flatMap((s) => {
     const why = blockedBy(s);
     return why ? [[s, why]] : [];

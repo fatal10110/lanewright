@@ -163,6 +163,7 @@ test('no relaunch for lanes a new launch could not claim, until what they wait o
   s.finish('w1')
   const got = s.add([{ slug: 'dep', issues: [2], deps: ['a'] }, { slug: 'next', issues: [3], deps: ['dep'] }, { slug: 'over', issues: [4], touches: ['src/x.ts'] }])
   assert.equal(got.relaunch, undefined)
+  assert.deepEqual(Object.keys(got.waiting), ['dep', 'next', 'over'])
   const held = s.status().added_unclaimed
   assert.equal(held.relaunch, undefined)
   assert.deepEqual(held.lanes, ['dep', 'next', 'over'])
@@ -175,6 +176,26 @@ test('no relaunch for lanes a new launch could not claim, until what they wait o
   assert.equal(landed.waiting, undefined)
   assert.equal(landed.relaunch.epoch, '2')
   assert.deepEqual(s.watch().changes.filter((c: Json) => c.event === 'added_unclaimed').length, 1)
+})
+
+test('an added base fix is not held by a finished lane that waits for the base', (t) => {
+  const s = setup(t, [{ slug: 'a', issues: [1], touches: ['src'] }])
+  const other = join(s.state, 'o')
+  mkdirSync(other)
+  writeJson(join(other, 'plan.json'), { lanes: [{ slug: 'x', issues: [7], touches: ['lib'] }, { slug: 'busy', issues: [8] }] })
+  s.c.cli(['state', '--run', 'o', '--lane', 'x', '--set', 'status=failed', '--set', 'pr=9'])
+  s.c.cli(['claim', '--run', 'o', '--worker', 'w1', '--epoch', '1', '--wait', '0'])
+  s.start('w1')
+  s.claim()
+  s.c.cli(['state', '--run', 'r', '--lane', 'a', '--set', 'status=failed', '--set', 'pr=5'])
+  s.claim('w1', '--done', 'a=failed')
+  s.finish('w1')
+  const red = (run: string, waiting: string[]) => writeJson(join(s.state, run, 'base-red.json'), { base: 'main', sha: 'b'.repeat(40), checks: ['unit'], waiting, since: 1, checked: 0 })
+  red('r', ['a'])
+  red('o', ['x'])
+  const got = s.add([{ slug: 'fix', issues: [2], touches: ['src/x', 'lib/y'], fixesBase: true }, { slug: 'plain', issues: [3], touches: ['src/z'] }])
+  assert.ok(got.relaunch, 'the fix can start')
+  assert.deepEqual(Object.keys(got.waiting), ['plain'])
 })
 
 test('after a drain or a stop the relaunch note names lw resume first', (t) => {
