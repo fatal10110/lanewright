@@ -75,7 +75,8 @@ so it needs a larger bound or must count only failures and rounds.
 ### Who asks for the merge and routes the answer
 
 The coordinator asks, as `<lane>/review` so that the pending-request lookup (`lane.ts:152`) and the
-delivery label (`src/cli/metrics-report.ts`, `DELIVER_LABEL_RE`) keep working. It runs one new
+delivery label (`src/cli/metrics-report.ts`, `DELIVER_LABEL_RE`) keep working, and above all because
+`tellHeld` answers `held` only to the role `review` (`src/cli/basered.ts:61`). It runs one new
 command, for example `lw merge-step`, which:
 
 - sets `round` and `stage=merge`, reattaches to a pending request or asks
@@ -86,8 +87,9 @@ command, for example `lw merge-step`, which:
   compares only the kind of the box's newest message, read or not (`src/cli/mailbox.ts:212-222`),
   and would drop a second real `ci` failure.
 
-The answer statuses are the merge agent's (`src/engine/prompts/broker.ts:68`), not only the success
-statuses of `ANSWERS` (`context.ts:305`).
+The answer statuses are those of `ANSWERS` (`context.ts:305-306`), the same list the merge agent is
+given (`src/engine/prompts/broker.ts:68`). The table adds what a waiter can get outside it:
+`base_red`, `held`, `stop`, `pending` and `error`.
 
 | answer | routed by | writes and messages | next |
 |---|---|---|---|
@@ -110,7 +112,7 @@ statuses of `ANSWERS` (`context.ts:305`).
 | unreadable answer | engine | none | treated as `retry` |
 
 The "end step" already exists: `endIdle` sends the final and removes a merged lane's worktrees
-through a coordinator (`lifecycle.ts:240-247`, `src/engine/prompts/coord.ts:44-49`). In `round` mode
+through a coordinator (`lifecycle.ts:240-247`, `src/engine/prompts/coord.ts:43-48`). In `round` mode
 it must also remove the review worktree of a lane that did not merge, which the reviewer does today
 (`lane.ts:99`). Between rounds the review worktree stays, so its setup runs once.
 
@@ -120,6 +122,10 @@ it must also remove the review worktree of a lane that did not merge, which the 
 prompt made the normal path:
 
 - `lw state` for the stage, PR, round and head;
+- the `ready` message, by one `recv` of the review box: its `reason` and `semantic` decide between a
+  delta and a resolution review (`lane.ts:118-120`), and no state or round file holds them. A
+  reviewer started for `head_moved` or `threads_open` has no `ready`; the engine's prompt says why
+  it started;
 - every `reviews/r<N>.md` (verdict, reviewed head, action items, status of earlier items). The next N
   is the highest plus 1 and the last reviewed head is in the newest file;
 - `notes/<n>.json` of the lane. A note that an earlier reviewer consumed is not delivered again by
@@ -133,6 +139,12 @@ check result that did not reach a round file. The round file would need two more
 and accepted", "checks run") to narrow this. How much review quality this costs is not measured.
 
 Early gates (`lane.ts:112`) stay with the reviewer: each round starts them for its head.
+
+Today the first watcher also drains `no_change` and `blocked` left in the review box by an earlier run
+(`src/engine/prompts/coord.ts:8-9`), so that the reviewer's `recv` cannot return them
+(`lane.ts:103`). In `round` mode the engine reads those two statuses from the implementation agent's
+return (`lifecycle.ts:179`), so the round reviewer takes only `ready` and `note` from the box and
+ignores the two kinds. No drain has to move; a retried lane keeps its own (`lifecycle.ts:138-141`).
 
 ## Slots per lane
 
@@ -153,16 +165,22 @@ Removing the watchers also removes the lane's two idle timers: `MAX_IMPL_MIN` be
 (`lifecycle.ts:227`) and the reviewer's `MAX_IDLE_MIN` while a fix is under way (`lane.ts:137`).
 `lw-impl` has no turn cap. A prototype has to accept that or find another guard.
 
-Agent count rises: per round one implementation agent, one reviewer and at least one coordinator
-(one per about 57 minutes of waiting, `context.ts:136-137`). The run limit is 1000 agents
-(`context.ts:164`).
+The agent count changes. `round` mode starts one implementation agent and one reviewer per round,
+and at least one coordinator per `clean` verdict (one more per about 57 minutes of waiting,
+`context.ts:136-137`; a round that ends in `changes` has none). It drops the `watch:` and
+`implwatch:` coordinators, which today also cost one agent per about 57 minutes of their waiting, and
+the long-lived reviewer. The net therefore depends on the number of rounds and the length of the
+waits; it rises with the rounds. The run limit is 1000 agents (`context.ts:164`).
 
 ## Failure and resume cases
 
 | case | handling |
 |---|---|
 | reviewer dies before its round file | replaced (counts `fails.review`). It may have posted the GitHub review already: check for one on that head before posting |
+| reviewer dies after its `recv`, before the round file | the cursor has moved (`src/cli/mailbox.ts:252`), but the message file stays: the replacement runs `lw recv --after 0`, which leaves the cursor alone (`mailbox.ts:247-252`), and takes the newest `ready` |
+| reviewer dies after writing `r<N>.md`, before its `review` send or its return | the replacement finds that the newest round file covers the current head and finishes that round instead of waiting: `changes` with `stage` still `review`: send `review`, then return `changes`; `clean` or `unresolved`: record the state if it is missing, then return that verdict. Only a replacement does this, so a `threads_open` reviewer at an unchanged head still triages |
 | reviewer dies after sending `review` | state is `stage=fix`; the replacement returns `changes` at once and does not wait |
+| `no_change` or `blocked` left in the review box by an earlier run | ignored by the round reviewer (above) |
 | implementation agent returns without a `ready` | the reviewer's one `recv` times out on an unchanged head; it says so and the engine restarts implementation, counting a failure |
 | coordinator dies after asking | the next one finds the pending request (`lane.ts:152`) and never asks twice |
 | coordinator dies while routing | the command is idempotent per request id |
@@ -187,8 +205,9 @@ fake merge wait. Scenarios, from `73` on:
 5. Owner lane, `pr-only` and local runs.
 6. Coordinator turn cap with a pending request; coordinator death after asking and while routing (two
    `ci` failures in a row both arrive).
-7. Reviewer death before and after its `review` send; implementation return without a `ready`;
-   implementation gives up.
+7. Reviewer death after its `recv`, after its round file (with a `changes` and with a `clean`
+   verdict) and after its `review` send; a stale `blocked` in the review box; implementation return
+   without a `ready`; implementation gives up.
 8. `held` for a red base; merge broker not running; `stop` at each step, then resume by each stage.
 9. A note consumed by an earlier reviewer reaches a later one.
 10. Two lanes at `slots: 2` run at the same time and neither stalls.
