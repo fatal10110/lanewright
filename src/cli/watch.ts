@@ -13,6 +13,7 @@ import { readJson, writeAtomic } from './fsx.ts'
 import { out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { runEnded } from './coord.ts'
+import { addedUnclaimed } from './planadd.ts'
 import { prHealth, refreshPrHealth } from './prhealth.ts'
 import { blockerStatus } from './plan.ts'
 import { advisorUnavailable, allStates, asObj, unclaimed } from './mailbox.ts'
@@ -102,7 +103,8 @@ function diff(ctx: Ctx, run: unknown, states: ReadonlyArray<[string, Obj]>, curs
  * its merge agent did not answer or failed, or the lane definition was not read from the stored plan (event merge_retry; an active lane's status does not change), the base branch
  * to turn red (event base_red, once per spell, no lane), a lane to record that it has no advisor tool
  * (event advisor_unavailable, once per run), an open PR to conflict (event conflict, once per spell) or
- * its head to have no run of a required check (event no_ci, once per head), or the run to end;
+ * its head to have no run of a required check (event no_ci, once per head), added lanes that no
+ * worker is left to claim (event added_unclaimed), or the run to end;
  * print {changes, ended, timeout} once. The first call reports every lane already past active.
  */
 export async function cmdWatch(a: Args, ctx: Ctx): Promise<void> {
@@ -142,6 +144,13 @@ export async function cmdWatch(a: Args, ctx: Ctx): Promise<void> {
           next['@advisor'] = true
           changes.push({ event: 'advisor_unavailable', lanes })
         }
+      }
+      // Added lanes no worker is left to claim: once per set of them.
+      const added = addedUnclaimed(ctx, a.run, states)
+      if (added?.relaunch) {
+        const spell = added.lanes.join(',')
+        next['@added'] = spell
+        if (cursor['@added'] !== spell) changes.push({ event: 'added_unclaimed', ...added })
       }
       const ended = runEnded(ctx, a.run, new Map(states))
       // Store every difference, not only the reported ones: a lane that went back to active (or whose

@@ -77,6 +77,8 @@ A lane is one PR, reviewed as one change.
 - `fixesBase: true`: the lane repairs a red base branch. While the base is red, it is the only kind
   of new lane that starts, and its own failed checks are fixed like any lane's. Set it only on such a
   lane.
+- `urgent: true`: the lane is claimed before the other pending ones; its deps, its overlaps and a
+  red base still hold it. Unset: lanes are claimed in plan order.
 - `brief: false`: no brief agent for this lane; its implementation agent reads the issues and finds the
   code itself. Unset: the run arg `brief` decides (on by default), and `brief: false` there switches it
   off for every lane, whatever a lane sets.

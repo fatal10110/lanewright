@@ -245,7 +245,9 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--w-cache-write', type: 'float', default: 1.25, help: 'weight of a 5-minute cache write token' },
     { name: '--w-cache-write-1h', type: 'float', default: 2, help: 'weight of a 1-hour cache write token' },
     { name: '--w-output', type: 'float', default: 5, help: 'weight of an output token' }] },
-  { name: 'watch', help: 'wait for the next change of a run (a lane ended, its first PR, a PR with a merge conflict, a head with no run of a required check (missing CI), a wait on a holder, a merge agent that did not answer, a red base, the run end)', args: [wait()] },
+  { name: 'plan', help: 'add lanes to a running dependency-graph run', args: [{ name: 'action', choices: ['add'] },
+    { name: 'file', help: 'a JSON file: a list of lanes, or {"lanes": [...]}' }] },
+  { name: 'watch', help: 'wait for the next change of a run (a lane ended, its first PR, a PR with a merge conflict, a head with no run of a required check (missing CI), a wait on a holder, a merge agent that did not answer, a red base, added lanes no worker is left to claim, the run end)', args: [wait()] },
   { name: 'ask', help: 'ask a helper agent through the helper broker', args: [
     { name: '--from', dest: 'sender', required: true, help: '<lane>/<role>' }, { name: '--type', required: true },
     { name: '--question', required: true, help: 'text, or - for stdin' }, { name: '--worktree' }, wait(), { name: '--nowait', type: 'flag' }] },

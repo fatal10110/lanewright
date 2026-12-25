@@ -16,7 +16,7 @@ import { runPlan } from './plan.ts'
 import { pyTruthy } from './pycompat.ts'
 
 /** The epochs the run used: the claims' and the track directories'. */
-function usedEpochs(ctx: Ctx, run: unknown): string[] {
+export function usedEpochs(ctx: Ctx, run: unknown): string[] {
   const seen = new Set<string>()
   for (const [, st] of allStates(ctx, run)) {
     const e = asObj(st.claim).epoch

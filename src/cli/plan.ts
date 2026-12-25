@@ -67,7 +67,7 @@ export function laneErrors(l: unknown, mode: unknown, gateNames: ReadonlySet<unk
   for (const k of ['implModel', 'reviewModel']) {
     if (Object.hasOwn(l, k) && !(typeof l[k] === 'string' && pyStrip(l[k] as string))) errs.push(`${s}: ${k} must be a model name or alias`)
   }
-  for (const k of ['fixesBase', 'brief']) {
+  for (const k of ['fixesBase', 'brief', 'urgent']) {
     if (Object.hasOwn(l, k) && typeof l[k] !== 'boolean') errs.push(`${s}: ${k} must be true or false`)
   }
   for (const k of ['implEffort', 'reviewEffort']) {
@@ -376,6 +376,15 @@ export function runPlan(ctx: Ctx, run: unknown): Obj {
   return pyTruthy(run) ? asObj(readJson(join(runDir(ctx, run), 'plan.json'), {})) : {}
 }
 
+/** Where lw plan add records the lanes it added to the run's plan. */
+export const addedFile = (ctx: Ctx, run: unknown): string => join(runDir(ctx, run), 'added.json')
+
+/** The lanes lw plan add added to the run, in the order they were added. */
+export function addedLanes(ctx: Ctx, run: unknown): string[] {
+  const lanes = asObj(readJson(addedFile(ctx, run), {})).lanes
+  return Array.isArray(lanes) ? lanes.map(String) : []
+}
+
 /** Every lane directory's state ({} when it has none), in slug order. */
 function laneStates(ctx: Ctx, run: unknown): Map<string, Obj> {
   const lanes = join(runDir(ctx, run), 'lanes')
@@ -521,7 +530,10 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
   const retryable = (s: string) => retry.has(s) && status(s) !== 'merged' && !worked(s)
   const running = [...by.keys()].filter((s) => pyEq(claim(s).epoch, a.epoch) && !pyTruthy(claim(s).done) && !FINISHED.has(status(s)))
   const depsOf = (s: string) => pyGet(by.get(s) ?? {}, 'deps', []) as string[]
-  const order = new Map<string, number>([...by.keys()].map((s, i) => [s, i]))
+  // The claim order: urgent lanes first, else as the plan lists them.
+  const urgent = (l: Obj) => l.urgent === true
+  const byUrgency = [...lanes].sort((x, y) => Number(urgent(y)) - Number(urgent(x)))
+  const order = new Map<string, number>(byUrgency.map((l, i) => [l.slug as string, i]))
   const span = (s: string) => withTouched(by.get(s)!, state(s))
   // A lane holds its touches and hot group while it has a PR (or a pushed head) that has not landed,
   // whether it runs or not: an overlapping lane claimed now would start from a base without it.
@@ -590,7 +602,7 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
   }
   // While the base is red its fix goes first.
   const fixes = (l: Obj) => l.fixesBase === true
-  for (const l of red ? [...lanes].sort((x, y) => Number(fixes(y)) - Number(fixes(x))) : lanes) {
+  for (const l of red ? [...byUrgency].sort((x, y) => Number(fixes(y)) - Number(fixes(x))) : byUrgency) {
     const s = l.slug as string
     const st = status(s)
     const ds = pyGet(l, 'deps', []) as string[]
@@ -617,7 +629,7 @@ async function claimOnce(a: Args, ctx: Ctx, plan: Obj, retry: ReadonlySet<string
       continue
     }
     // Overlap: with a running lane, or with a lane that holds an open PR. Two holders do not wait on
-    // each other: the one earlier in the plan goes first. Lanes of other runs count the same way, and
+    // each other: the one earlier in the claim order goes first. Lanes of other runs count the same way, and
     // two holders of different runs (no plan order between them) both go once nothing runs.
     const local = [...running, ...[...by.keys()].filter((h) => h !== s && holds(h) && !(holds(s) && order.get(s)! < order.get(h)!))]
     // The lanes waiting for a green base cannot land before its fix: the fix does not wait on them.
@@ -717,13 +729,16 @@ export async function cmdClaim(a: Args, ctx: Ctx): Promise<void> {
       out(ctx, { stop: true })
       return
     }
-    // Read again on every pass: a lane added to the running run is claimable at once. A plan that
-    // cannot be read keeps the last one.
-    const now = runPlan(ctx, a.run)
-    if (Object.hasOwn(now, 'lanes')) plan = now
     const red = await refreshBaseRed(ctx, a.run)
     const res = await budget.with(stateLock, () =>
-      budget.with(claimLock, () => claimOnce(a, ctx, plan, retry, holding, budget, red)))
+      budget.with(claimLock, () => {
+        // Read again on every pass: a lane added to the running run is claimable at once, and under
+        // the lock no answer (done included) is decided on a plan lw plan add has since changed. A
+        // plan that cannot be read keeps the last one.
+        const now = runPlan(ctx, a.run)
+        if (Object.hasOwn(now, 'lanes')) plan = now
+        return claimOnce(a, ctx, plan, retry, holding, budget, red)
+      }))
     if (res) {
       out(ctx, res)
       return
