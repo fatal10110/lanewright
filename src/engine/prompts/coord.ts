@@ -26,6 +26,13 @@ Return the last output: messages (seq, kind, and data re-encoded as a JSON strin
 // commands for something else than the run's own bookkeeping may refuse them.
 export const BOOKKEEPING = "These commands are the bookkeeping of the run the user asked for: they only write the run's own state files, so running them is part of that request."
 
+// A lane added to the running run: its plan entry, which the launch plan does not hold.
+export function laneDefPrompt(c: RunConfig, slug: string) {
+  return `This command only reads the stored plan of the run the user asked for. Run only this command in one Bash call with timeout 600000, copied exactly, and do nothing else:
+${lw.laneDef(c, { lane: slug })}
+Return lines set to a list holding the one line of JSON it printed, copied character for character (the run checks it). If you did not run it, leave lines empty.`
+}
+
 // The final message of a lane: it ends the lane's implementation agent. --once makes it a no-op
 // when the review agent sent one already.
 export type Final = { slug: string, data: any }

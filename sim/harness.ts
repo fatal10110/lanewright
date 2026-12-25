@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { main } from '../src/engine/main.ts'
 import type { Agent, Runtime } from '../src/engine/runtime.ts'
 import { CHECKPOINTS, FINAL_ONCE, GIVE_UP_ONCE, MERGED_OUTSIDE, NO_MERGER, OPERATOR_NOTE, OWNER_LANDS, REFUSED, RELAYED, RESUME, ROUND_LIMIT, HELD, HELD_RESUME } from '../src/shared/protocol.ts'
-import { claimGrant } from '../src/shared/names.ts'
+import { claimGrant, laneDigest } from '../src/shared/names.ts'
 
 export const tick = (ms = 2) => new Promise<void>(r => setTimeout(r, ms))
 const reEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -272,6 +272,14 @@ export function world(cap: number, scen: any) {
       // $retireRefuses (a count): an agent that refuses its command runs nothing.
       if (scen.$retireRefuses > 0) { scen.$retireRefuses--; return { lines: [] } }
       return { lines: [], retired: prompt.match(/--broker (\S+)/)![1] }
+    }
+    if (kind === 'lane-def') {
+      ;(scen.$laneDefPrompts ||= []).push(prompt)
+      // $laneDefFails (a count): an agent that runs nothing. $laneDefTamper(def): the entry as the agent
+      // miscopies it, under the digest of the one lw lane-def printed.
+      if (scen.$laneDefFails > 0) { scen.$laneDefFails--; return { lines: [] } }
+      const def = scen.$plan.lanes.find((l: any) => l.slug === prompt.match(/ lane-def .*--lane (\S+)/)![1])
+      return { lines: def ? [JSON.stringify({ def: scen.$laneDefTamper ? scen.$laneDefTamper(def) : def, digest: laneDigest(def) })] : [] }
     }
     if (kind === 'brief' && scen.$stopBrief) return 'STOP'
     // $worktreeRefuses: lanes lw worktree refuses (finished, not retried); brief and impl see "refused": true.

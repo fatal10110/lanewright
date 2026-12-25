@@ -1,5 +1,5 @@
 // Roles: the track (waves) and the worker (dependency graph).
-import { BARRIER_SCHEMA, CLAIM_SCHEMA, FINISH_SCHEMA, LINES_SCHEMA, RELEASE_SCHEMA, REPORT_SCHEMA, agentAs, confirmedStep, echoed } from './agents.ts'
+import { BARRIER_SCHEMA, CLAIM_SCHEMA, FINISH_SCHEMA, LINES_SCHEMA, RELEASE_SCHEMA, REPORT_SCHEMA, agentAs, confirmedStep, echoed, laneOf } from './agents.ts'
 import { claimGrant } from '../shared/names.ts'
 import { DONE_BEFORE, SATISFIED } from '../shared/status.ts'
 import type { RunContext } from './context.ts'
@@ -99,13 +99,15 @@ async function deliverFinals(ctx: RunContext, undelivered: Final[], list: Final[
 }
 
 export async function workerMain(ctx: RunContext) {
-  const { EPOCH, LANES, LANE_BY, M, RUN, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx
+  const { EPOCH, LANES, M, RUN, TRACK, WAIT_CALLS, rt: { log, phase } } = ctx
   // The lane a claim answer may start: one lw claim granted to this worker in this epoch. An answer
   // that carries the grant starts it even when the agent also added done or stop: a run-ending field
   // an agent adds never beats what the CLI printed (#148). A lane name without its grant (copied by
   // the claim agent from elsewhere, e.g. its own --done argument) is no grant.
-  const grantedLane = (c: any) => c && typeof c.lane === 'string' && LANE_BY[c.lane]
-    && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? LANE_BY[c.lane] : null
+  // A lane added to the running run is not in the launch plan: the grant proves the claim, and its
+  // definition is read from the run's stored plan.
+  const grantedLane = async (c: any) => c && typeof c.lane === 'string' && c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH)
+    ? laneOf(ctx, c.lane, 'Coordinate', `worker ${TRACK}`) : null
   phase('Coordinate')
   // The release answer must carry the list lw release-worker printed ({"released":[...]}). A release that
   // never ran is not fatal: lw claim offers this worker's own unstarted claim again before anything else,
@@ -196,11 +198,11 @@ export async function workerMain(ctx: RunContext) {
       claim = null
       claimed = null
       reportFails = 0
-      const L = grantedLane(c)
+      const L = await grantedLane(c)
       // Held lanes waiting on a --base-fix claim: until the lane it started ends, else no longer.
       const behind = forFix && L ? resumes.splice(0) : []
       resumeAll()
-      if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} without its grant for this worker and epoch${c.done || c.stop ? ' and says it is done' : ''}: not started`)
+      if (c && c.lane && !L) log(`worker ${TRACK}: the claim answer names lane ${String(c.lane)} ${c.grant === claimGrant(RUN, c.lane, TRACK, EPOCH) ? 'whose definition was not read' : 'without its grant for this worker and epoch'}${c.done || c.stop ? ' and says it is done' : ''}: not started`)
       if (!c || !(L || c.stop || c.done || c.wait)) {
         // No answer, or one this worker cannot use (an unknown or ungranted lane): report the lanes
         // again next time, and never loop on it. A lane the CLI claimed but the answer lost is offered again.

@@ -3,6 +3,8 @@
 import type { RunContext } from './context.ts'
 import { NO_ADVISOR } from './prompts/common.ts'
 import { RELAYED } from '../shared/protocol.ts'
+import { SLUG_RE, fullmatch, laneDigest } from '../shared/names.ts'
+import { laneDefPrompt } from './prompts/coord.ts'
 
 export const MISSING = 'lanewright: missing agent type. '
 export const MISSING_TYPES = (ctx: Pick<RunContext, 'TRIED'>, role: any) => `no agent type for the ${role} role is installed in this session (tried ${ctx.TRIED[role]!.join(', ')}). ${ctx.TRIED[role]!.some((t: any) => /lw-/.test(t)) ? 'Install the lanewright plugin, or copy its agents into the project with lw agents --install' : 'Install that project agent'}, start a new session, run lw resume and relaunch. To run ${role} agents on the default subagent with every tool anyway, set agentTypes.${role} to [] in the profile.`
@@ -150,6 +152,7 @@ export const CLAIM_SCHEMA = {
     waiting_on: { type: 'array', items: { type: 'string' } },
   },
 }
+export const LANE_DEF_SCHEMA = { type: 'object', properties: { lines: { type: 'array', items: { type: 'string' } } }, required: ['lines'] }
 export const WRITTEN_SCHEMA = { type: 'object', properties: { written: { type: 'boolean' } }, required: ['written'] }
 export const TAKE_SCHEMA = {
   type: 'object',
@@ -188,4 +191,24 @@ export async function confirmedStep(ctx: RunContext, o: { label: string, phase: 
     if (label === o.label) ctx.rt.log(`${o.who}: the ${o.label.split(':')[0]} agent did not return the ${o.output} output (${end && end.error ? String(end.error).slice(0, 200) : `no "${o.field}" answer`}); running the step again`)
   }
   return { end, confirmed: false }
+}
+
+// The entry of lane `slug` in an answer that carries what lw lane-def printed: its digest must match.
+function readLaneDef(end: any, slug: string): any {
+  for (const line of end && Array.isArray(end.lines) ? end.lines : []) {
+    try {
+      const { def, digest } = JSON.parse(String(line))
+      if (def && def.slug === slug && digest === laneDigest(def)) return def
+    } catch { /* not the printed line */ }
+  }
+  return null
+}
+
+// The definition of a lane: the launch plan's, or for a lane added to the running run the one in the
+// run's stored plan, read once and kept in LANE_BY. null: it could not be read.
+export async function laneOf(ctx: RunContext, slug: string, phase: string, who: string): Promise<any> {
+  if (Object.hasOwn(ctx.LANE_BY, slug)) return ctx.LANE_BY[slug]
+  if (!fullmatch(SLUG_RE, slug)) return null
+  const r = await confirmedStep(ctx, { label: `lane-def:${slug}`, phase, model: ctx.M.coord, who, output: 'lw lane-def', field: 'def', prompt: laneDefPrompt(ctx, slug), schema: LANE_DEF_SCHEMA, check: end => !!readLaneDef(end, slug) })
+  return r.confirmed ? (ctx.LANE_BY[slug] = readLaneDef(r.end, slug)) : null
 }

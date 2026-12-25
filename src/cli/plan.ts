@@ -3,23 +3,23 @@
 // `lw release-worker`).
 // Slugs may look numeric (`101`), so every slug-keyed table is a Map: a plain object would list
 // such keys first and change which cycle or level order is reported.
-import { readFileSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DEAD, FINISHED, SATISFIED, TERMINAL_STATUSES, WAITING } from '../shared/status.ts'
 import { EFFORTS, laneExecutors, resolveLaneModels } from '../shared/models.ts'
-import { BRANCH_RE, INTEGRATE_MODES, NAME_RE, SLUG_RE, claimGrant, fullmatch, laneBranch, normalizeGates } from '../shared/names.ts'
+import { BRANCH_RE, INTEGRATE_MODES, NAME_RE, SLUG_RE, claimGrant, fullmatch, laneBranch, laneDigest, normalizeGates } from '../shared/names.ts'
 import { refuseNewWork } from './adopt.ts'
 import type { Args } from './args.ts'
 import { readBaseRed, refreshBaseRed } from './basered.ts'
 import type { BaseRed } from './basered.ts'
 import type { Config } from './config.ts'
 import { CliError } from './errors.ts'
-import { exists, listSorted, readJson } from './fsx.ts'
+import { exists, listSorted, readJson, writeAtomic } from './fsx.ts'
 import { check, laneDir, out, runDir, stopRequested } from './io.ts'
 import type { Ctx } from './io.ts'
 import { asObj, setKeys, statusLine, unclaimed, updateState } from './mailbox.ts'
 import { LockBudget, nowRounded, nowSecs, poll, waitSecs } from './wait.ts'
-import { cmpCodePoints, pyEq, pyGet, pyIn, pyRepr, pyStr, pyStrip, pyTruthy } from './pycompat.ts'
+import { cmpCodePoints, pyEq, pyGet, pyIn, pyJson, pyRepr, pyStr, pyStrip, pyTruthy } from './pycompat.ts'
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -434,6 +434,19 @@ export function blockerStatus(ctx: Ctx, run: unknown, stateOf: ReadonlyMap<strin
   return st?.status as string
 }
 
+/** What lw release-worker saw when a worker (re)started. */
+export function launchedFile(ctx: Ctx, run: unknown, epoch: unknown, worker: unknown): string {
+  return join(runDir(ctx, run), 'launched', check(epoch, NAME_RE, 'epoch'), `${check(worker, NAME_RE, 'worker')}.json`)
+}
+
+/** `lw lane-def`: a lane's entry in the run's stored plan, with the digest the engine checks it by. */
+export async function cmdLaneDef(a: Args, ctx: Ctx): Promise<void> {
+  const slug = check(a.lane, SLUG_RE, 'lane slug')
+  const def = planLanes(runPlan(ctx, a.run)).filter(isObj).find((l) => l.slug === slug)
+  if (!def) throw new CliError(`${runDir(ctx, a.run)}/plan.json has no lane ${slug}`)
+  out(ctx, { def, digest: laneDigest(def) })
+}
+
 /** A worker (re)starts: the lanes its earlier instance claimed in this epoch become claimable. */
 export async function cmdReleaseWorker(a: Args, ctx: Ctx): Promise<void> {
   check(a.worker, NAME_RE, 'worker')
@@ -443,6 +456,14 @@ export async function cmdReleaseWorker(a: Args, ctx: Ctx): Promise<void> {
   // A relaunch with the same epoch is a new instance of the worker: its own finished marker (left by
   // the earlier instance) must not make the barrier or a status read it as finished (#148).
   rmSync(join(runDir(ctx, a.run), 'tracks', check(a.epoch, NAME_RE, 'epoch'), `${a.worker}.finished`), { force: true })
+  // Whether this instance of the worker was launched with a base fix lane, which its review prompts
+  // then know how to hear about (tellHeld): the plan can gain one later.
+  const plan = runPlan(ctx, a.run)
+  if (Object.hasOwn(plan, 'lanes')) {
+    const file = launchedFile(ctx, a.run, a.epoch, a.worker)
+    mkdirSync(dirname(file), { recursive: true })
+    writeAtomic(file, pyJson({ base_fix: planLanes(plan).filter(isObj).some((l) => l.fixesBase === true) }))
+  }
   await budget.with(join(runDir(ctx, a.run), '.claim.lock'), async () => {
     for (const [slug, st] of laneStates(ctx, a.run)) {
       const c = asObj(st.claim)
@@ -674,7 +695,7 @@ export async function cmdClaim(a: Args, ctx: Ctx): Promise<void> {
   check(a.worker, NAME_RE, 'worker')
   check(a.epoch, NAME_RE, 'epoch')
   const budget = new LockBudget(a.wait as number)
-  const plan = runPlan(ctx, a.run)
+  let plan = runPlan(ctx, a.run)
   if (!Object.hasOwn(plan, 'lanes')) throw new CliError(`${runDir(ctx, a.run)}/plan.json is not a dependency-graph plan (it needs lanes)`)
   const retry = new Set(String(a.retry ?? '').split(',').filter((x) => x))
   const holding = new Set(String(a.holding ?? '').split(',').filter((x) => x && x !== '-'))
@@ -696,6 +717,10 @@ export async function cmdClaim(a: Args, ctx: Ctx): Promise<void> {
       out(ctx, { stop: true })
       return
     }
+    // Read again on every pass: a lane added to the running run is claimable at once. A plan that
+    // cannot be read keeps the last one.
+    const now = runPlan(ctx, a.run)
+    if (Object.hasOwn(now, 'lanes')) plan = now
     const red = await refreshBaseRed(ctx, a.run)
     const res = await budget.with(stateLock, () =>
       budget.with(claimLock, () => claimOnce(a, ctx, plan, retry, holding, budget, red)))

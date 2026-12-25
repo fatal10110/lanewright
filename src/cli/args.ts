@@ -324,6 +324,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     { name: '--record-only', type: 'flag', help: 'only record --done; claim nothing' },
     { name: '--holding', help: 'lanes this worker is running (comma-separated, or -); its other open claims are offered again' },
     { name: '--base-fix', type: 'flag', help: 'claim only the base fix lane (fixesBase), beyond the lanes held for a red base; done when there is none to start' }, wait()] },
+  { name: 'lane-def', help: "print a lane's entry in the run's stored plan, with its digest", args: [{ name: '--lane', required: true }] },
   { name: 'release-worker', help: "release a worker's claims", args: [{ name: '--worker', required: true }, epoch] },
   { name: 'agents', run: false, help: 'list the slim agent types, or install them into a project', args: [
     { name: '--install', type: 'flag', help: 'copy the agent types into the project (default <root>/.claude/agents)' },

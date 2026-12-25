@@ -29,7 +29,7 @@ import { LockError } from './lock.ts'
 import { beginCall } from './metrics.ts'
 import { cmdMetrics } from './metrics-report.ts'
 import { cmdDrain, cmdNote, cmdRecv, cmdSend, cmdState, cmdStatus } from './mailbox.ts'
-import { cmdClaim, cmdGraph, cmdReleaseWorker, cmdValidate } from './plan.ts'
+import { cmdClaim, cmdGraph, cmdLaneDef, cmdReleaseWorker, cmdValidate } from './plan.ts'
 import { cmdProfile } from './profile.ts'
 import { pyTruthy } from './pycompat.ts'
 import { cmdWatch } from './watch.ts'
@@ -64,6 +64,7 @@ export const HANDLERS: Readonly<Record<string, Handler>> = {
   validate: cmdValidate,
   graph: cmdGraph,
   claim: cmdClaim,
+  'lane-def': cmdLaneDef,
   'release-worker': cmdReleaseWorker,
   agents: cmdAgents,
   metrics: cmdMetrics,

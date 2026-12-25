@@ -9,14 +9,14 @@ import { ID_RE, fullmatch } from '../shared/names.ts'
 import { answerPath, reqDir } from './brokers.ts'
 import { ciPollSecs } from './config.ts'
 import { exists, readJson, writeAtomic } from './fsx.ts'
-import { planLanes, runPlan } from './plan.ts'
+import { launchedFile, planLanes, runPlan } from './plan.ts'
 import { SATISFIED } from '../shared/status.ts'
 import { runBase } from './git.ts'
 import { checkSummary, ghApi, ghRepo, isGhFailure } from './github.ts'
 import { runDir } from './io.ts'
 import type { Ctx } from './io.ts'
 import { asObj, isObj } from './mailbox.ts'
-import { pyEq, pyJson, pyStr } from './pycompat.ts'
+import { pyEq, pyJson, pyStr, pyTruthy } from './pycompat.ts'
 import { LockBudget, nowSecs } from './wait.ts'
 
 /** How many base commits are searched for a check's latest finished run. */
@@ -64,7 +64,9 @@ export function tellHeld(ctx: Ctx, run: unknown, rid: string, from: unknown): bo
   const state = (slug: unknown) => asObj(readJson(join(runDir(ctx, run), 'lanes', String(slug), 'state.json'), {}))
   // lw claim grants a lane once per epoch: a claim of the held lane's epoch, running or ended, rules
   // the fix out; an older one was left by an earlier launch.
-  const { epoch } = asObj(state(lane).claim)
+  const { epoch, worker } = asObj(state(lane).claim)
+  // A worker launched before the plan had a base fix lane has review agents that do not know held.
+  if (pyTruthy(worker) && asObj(readJson(launchedFile(ctx, run, epoch, worker), {})).base_fix === false) return false
   const startable = planLanes(runPlan(ctx, run)).map(asObj).some((l) => {
     if (l.fixesBase !== true) return false
     const st = state(l.slug)

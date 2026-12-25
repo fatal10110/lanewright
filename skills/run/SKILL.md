@@ -30,7 +30,9 @@ project-specific comes from the project's profile, `.lanewright/profile.json` (r
   final message, reports the lane (`--done`) and claims the next. While a lane runs and a slot is free, one claim agent keeps polling for the next lane
   for up to `WAIT_CALLS` x `WAIT_SECS` (about 57 minutes at the defaults) instead of one agent per wait;
   a lane that ends meanwhile is reported at once by a short agent (its final and `--done`), never by a
-  second claim. Lanes whose deps will not land are skipped. Or, for a waves plan, a **track**
+  second claim. Lanes whose deps will not land are skipped. `lw claim` reads the stored plan again on
+  every pass, and a worker or the merger reads a lane its launch plan does not hold with
+  `lw lane-def` (the merger answers `retry`, and never merges, while it cannot). Or, for a waves plan, a **track**
   (one Workflow per track) works its lanes wave by wave, and every track meets at a barrier after
   each wave. Per lane (one PR), either way:
   1. a **brief** agent gathers the issues, references, code anchors and commands into

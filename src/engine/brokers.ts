@@ -6,7 +6,7 @@
 // A take that reports stop without events may come from a poller that never ran take; one short
 // take confirms it before the broker ends. Returns null when the stop is real.
 // A deliver agent, tried twice; a request whose answer still could not be written is taken again.
-import { LINES_SCHEMA, MERGE_SCHEMA, RETIRE_SCHEMA, TAKE_SCHEMA, WRITTEN_SCHEMA, agentAs, atAgentLimit, callAgent, confirmedStep, echoed } from './agents.ts'
+import { LINES_SCHEMA, MERGE_SCHEMA, RETIRE_SCHEMA, TAKE_SCHEMA, WRITTEN_SCHEMA, agentAs, atAgentLimit, callAgent, confirmedStep, echoed, laneOf } from './agents.ts'
 import { needsOwner, type RunContext } from './context.ts'
 import { deliverPrompt, helperPrompt, mergePrompt, retirePrompt, takePrompt } from './prompts/broker.ts'
 import { stopPrompt } from './prompts/coord.ts'
@@ -93,7 +93,7 @@ export async function serve(ctx: RunContext, broker: any, phaseName: any, onEven
 // merge loop on the first helper request (and again if that broker ended while requests still come),
 // with its own retake set so the two loops never re-serve each other's requests.
 export async function mergerMain(ctx: RunContext) {
-  const { HELPER_NAMES, LANE_BY, M, TRACKS, rt: { log, phase } } = ctx
+  const { HELPER_NAMES, M, TRACKS, rt: { log, phase } } = ctx
   phase('Merge')
   const handled: any = []
   const helped: any = []
@@ -111,7 +111,14 @@ export async function mergerMain(ctx: RunContext) {
   const limit = await serve(ctx, 'merge', 'Merge', async (events: any) => {
     for (const ev of events) {
       const slug = String(ev.from).split('/')[0]
-      const L = LANE_BY[slug] || { slug, issues: [] }
+      // Its labels and gates decide how it merges, so a lane that cannot be read is never merged.
+      const L = await laneOf(ctx, slug, 'Merge', 'merger')
+      if (!L) {
+        await deliverAnswer(ctx, ev.id, JSON.stringify({ status: 'retry', notes: MERGE_RETRY_NOTES[2] }), 'Merge')
+        handled.push(`${slug}: retry`)
+        log(`merger: ${slug} retry: ${MERGE_RETRY_NOTES[2]}`)
+        continue
+      }
       // An owner-approval lane merges only on the request lw owner-approve queues (<lane>/owner);
       // any other request of such a lane only runs its other gates (the reviewer's gate check).
       const role = String(ev.from).split('/')[1]
